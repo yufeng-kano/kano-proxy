@@ -11,6 +11,7 @@
  * a flip and the page writes it.
  */
 import { computed, ref } from "vue"
+import RequestBodyEditor from "@/components/providers/RequestBodyEditor.vue"
 import RequestEditSwitches from "@/components/providers/RequestEditSwitches.vue"
 import ActionIcon from "@/components/ui/ActionIcon.vue"
 import AppButton from "@/components/ui/AppButton.vue"
@@ -160,6 +161,7 @@ async function runTest() {
           <Badge v-if="provider.strip_fast_mode">{{ t("providers.edits.fastModeOn") }}</Badge>
           <Badge v-if="provider.strip_claude_code_line">{{ t("providers.edits.lineOn") }}</Badge>
           <Badge v-if="provider.force_cache_ttl_1h">{{ t("providers.edits.cacheOn") }}</Badge>
+          <Badge v-if="provider.request_body">{{ t("providers.edits.bodyOn") }}</Badge>
           <!-- A word, not a tint: the drag state has to survive a color-blind
                reader and a high-contrast mode. -->
           <span v-if="dragging" class="moving">{{ t("custom.reorder.moving") }}</span>
@@ -284,6 +286,11 @@ async function runTest() {
         :busy="busy"
         @change="emit('edits', $event)"
       />
+      <RequestBodyEditor
+        :value="provider.request_body"
+        :busy="busy"
+        @save="emit('edits', { request_body: $event })"
+      />
     </div>
 
     <Banner v-if="testResult" :tone="testResult.ok ? 'ok' : 'error'">
@@ -407,6 +414,8 @@ async function runTest() {
 }
 
 .edits {
+  display: grid;
+  gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius);

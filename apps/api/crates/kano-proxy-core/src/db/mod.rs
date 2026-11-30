@@ -52,6 +52,7 @@ pub const CORE_MIGRATIONS: &[Migration] = &[
     },
     Migration { name: "0009_sign_in_state", sql: include_str!("../../migrations/0009_sign_in_state.sql") },
     Migration { name: "0010_account_cache_ttl", sql: include_str!("../../migrations/0010_account_cache_ttl.sql") },
+    Migration { name: "0011_account_request_body", sql: include_str!("../../migrations/0011_account_request_body.sql") },
 ];
 
 pub async fn connect(database_url: &str) -> Result<PgPool, sqlx::Error> {
@@ -143,6 +144,7 @@ mod tests {
                 "0008_account_request_edits",
                 "0009_sign_in_state",
                 "0010_account_cache_ttl",
+                "0011_account_request_body",
             ]
         );
         let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM cli_devices").fetch_all(&pool).await.unwrap();
@@ -194,6 +196,7 @@ mod tests {
                 "0008_account_request_edits",
                 "0009_sign_in_state",
                 "0010_account_cache_ttl",
+                "0011_account_request_body",
             ]
         );
         let old = crate::db::keys::list_keys(&pool, &user.id).await.unwrap();
@@ -242,6 +245,7 @@ mod tests {
                 "0008_account_request_edits",
                 "0009_sign_in_state",
                 "0010_account_cache_ttl",
+                "0011_account_request_body",
             ]
         );
         let row = crate::db::accounts::get_account(&pool, &user.id, "acc_old").await.unwrap().expect("the row type reads");
@@ -280,7 +284,7 @@ mod tests {
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
         assert_eq!(
             applied,
-            ["0005_account_allow_credits", "0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl"]
+            ["0005_account_allow_credits", "0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body"]
         );
         let row = crate::db::accounts::get_account(&pool, &user.id, "acc_old").await.unwrap().expect("the row type reads");
         assert!(!row.allow_credits, "existing accounts never start spending credits");
@@ -309,7 +313,7 @@ mod tests {
         let session = crate::db::sessions::insert_session(&pool, &user.id, "2030-01-01T00:00:00.000Z").await.expect("existing session");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl"]);
+        assert_eq!(applied, ["0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body"]);
         let row = crate::db::users::find_user_by_id(&pool, &user.id).await.unwrap().expect("the row type reads");
         assert_eq!((row.email.as_str(), row.created_at.as_str()), ("upgrade6@example.com", user.created_at.as_str()));
         assert_eq!((row.notice_version, row.notice_accepted_at), (None, None), "nobody has accepted yet");
@@ -341,7 +345,7 @@ mod tests {
         .expect("existing settings");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl"]);
+        assert_eq!(applied, ["0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body"]);
         let rows: Vec<(String, String, bool, bool)> = sqlx::query_as(
             "SELECT provider, strategy, strip_fast_mode, strip_claude_code_line FROM provider_settings
              WHERE user_id = $1 ORDER BY provider",
@@ -396,7 +400,7 @@ mod tests {
         .expect("existing switches");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl"]);
+        assert_eq!(applied, ["0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body"]);
         let switches = |row: &crate::db::AccountRow| (row.id.clone(), row.strip_fast_mode, row.strip_claude_code_line);
         let mut mine = Vec::new();
         for provider in ["claude-code", "codex", "my-endpoint"] {
@@ -451,7 +455,7 @@ mod tests {
         .expect("existing accounts");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0009_sign_in_state", "0010_account_cache_ttl"]);
+        assert_eq!(applied, ["0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body"]);
         let benched = crate::db::accounts::get_account(&pool, &user.id, "acc_benched").await.unwrap().expect("the row type reads");
         assert_eq!(
             (benched.bench_until.as_deref(), benched.bench_reason.as_deref(), benched.refreshing_at.as_deref()),
@@ -490,7 +494,7 @@ mod tests {
         .expect("existing accounts");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0010_account_cache_ttl"]);
+        assert_eq!(applied, ["0010_account_cache_ttl", "0011_account_request_body"]);
         let cc = crate::db::accounts::get_account(&pool, &user.id, "acc_cc").await.unwrap().expect("the row type reads");
         assert!(!cc.force_cache_ttl_1h);
         assert_eq!(
@@ -507,6 +511,56 @@ mod tests {
             .unwrap()
             .expect("own row");
         assert!(stored.force_cache_ttl_1h && !stored.strip_fast_mode, "the new column takes a write and only that one");
+        assert!(migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.unwrap().is_empty(), "a restart applies nothing");
+    }
+
+    /// Upgrading a deployed 0010 schema: every existing account starts with `request_body_json`
+    /// NULL and keeps all existing switches; writes touch only the new column and clear cleanly.
+    #[tokio::test]
+    async fn upgrading_to_0011_leaves_every_existing_account_with_null_request_body() {
+        let Some(pool) = test_pool_at(&CORE_MIGRATIONS[..10]).await else { return skip_without_db() };
+        let user = insert_user_without_notice(&pool, "upgrade11@example.com").await;
+        sqlx::query(
+            "INSERT INTO upstream_accounts (id, user_id, provider, label, priority, encrypted_payload, strip_fast_mode,
+                                            strip_claude_code_line, force_cache_ttl_1h, created_at, updated_at)
+             VALUES ('acc_gw', $1, 'venice', NULL, 1, 'blob', TRUE, FALSE, TRUE, 'x', 'x')",
+        )
+        .bind(&user.id)
+        .execute(&pool)
+        .await
+        .expect("existing account");
+
+        let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
+        assert_eq!(applied, ["0011_account_request_body"]);
+        let gw = crate::db::accounts::get_account(&pool, &user.id, "acc_gw").await.unwrap().expect("the row type reads");
+        assert_eq!(gw.request_body_json, None);
+        assert_eq!((gw.strip_fast_mode, gw.strip_claude_code_line, gw.force_cache_ttl_1h), (true, false, true));
+
+        let payload = r#"{"prompt_cache_retention":"24h"}"#;
+        let saved = crate::db::accounts::update_account_settings(
+            &pool,
+            &user.id,
+            "acc_gw",
+            Some("venice"),
+            crate::db::accounts::AccountSettingsUpdate { request_body_json: Some(Some(payload)), ..Default::default() },
+        )
+        .await
+        .unwrap()
+        .expect("own row");
+        assert_eq!(saved.request_body_json.as_deref(), Some(payload));
+        assert!(saved.strip_fast_mode && saved.force_cache_ttl_1h, "existing switches stay untouched");
+
+        let cleared = crate::db::accounts::update_account_settings(
+            &pool,
+            &user.id,
+            "acc_gw",
+            Some("venice"),
+            crate::db::accounts::AccountSettingsUpdate { request_body_json: Some(None), ..Default::default() },
+        )
+        .await
+        .unwrap()
+        .expect("cleared");
+        assert_eq!(cleared.request_body_json, None);
         assert!(migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.unwrap().is_empty(), "a restart applies nothing");
     }
 }

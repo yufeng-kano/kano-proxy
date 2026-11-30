@@ -77,14 +77,56 @@ Where the boxes are, in edit mode:
 - **Claude Code** accounts: all three boxes, under **Request edits for this account** at the bottom of each of your own rows.
 - **Codex** accounts: **Remove fast mode** and **Hide Claude Code identity**, in the same place.
 - **Grok** and **Antigravity** accounts: **Hide Claude Code identity** only, in the same place. Kano Proxy never sends fast mode to these providers.
-- Each custom endpoint: **Remove fast mode** and **Hide Claude Code identity** on its row under its details, plus **Keep prompt cache for 1 hour** on an Anthropic-format endpoint.
-- Each CLI provider: the same boxes as a custom endpoint, in its own group under the **CLI providers** table.
+- Each custom endpoint: **Remove fast mode**, **Hide Claude Code identity**, **Keep prompt cache for 1 hour** (Anthropic format only), and **Custom request fields (JSON)** on its row under its details.
+- Each CLI provider: the same controls as a custom endpoint, in its own group under the **CLI providers** table.
 
-A selected box shows a tag: **Fast mode removed**, **Claude Code identity hidden** or **Cache kept 1 hour**. A subscription account shows it on its row, after its status and plan. A custom endpoint shows it beside its status and format, under its name. A CLI provider shows it beside its prefix and format. The tag stays visible with edit mode open or closed.
+A selected box shows a tag: **Fast mode removed**, **Claude Code identity hidden** or **Cache kept 1 hour**; a custom endpoint or CLI provider with custom request fields saved shows **Custom request fields**. A subscription account shows tags on its row, after its status and plan. A custom endpoint shows them beside its status and format, under its name. A CLI provider shows them beside its prefix and format. Tags stay visible with edit mode open or closed.
 
-Each account applies only its own boxes. When a request moves on to the next account in the pool, or a [group](/app/groups) falls back from one provider to another, the next account applies its own boxes. With a box selected, a provider may answer differently or refuse the request.
+Each account applies only its own edits. When a request moves on to the next account in the pool, or a [group](/app/groups) falls back from one provider to another, the next account applies its own edits. With an edit set, a provider may answer differently or refuse the request.
 
-An account shared with you follows its owner's boxes only. Its row shows the owner's tags but no checkboxes: only the owner can change them, on their own Providers page.
+An account shared with you follows its owner's edits only. Its row shows the owner's tags (including **Custom request fields** when set, without revealing the JSON) and no controls: only the owner can change them, on their own Providers page.
+
+### Custom request fields {#request-body-fields}
+
+Custom endpoints and CLI providers (both OpenAI and Anthropic formats) have a **Custom request fields (JSON)** editor in edit mode. It lets you merge arbitrary top-level JSON fields into every generation request sent to that endpoint — useful for vendor-specific parameters such as prompt cache retention, provider routing hints, or chat-template options. Leave it empty (or choose **Clear**) to send requests unchanged.
+
+#### Format and merge rules
+
+- **Valid JSON object**, up to 16 KiB serialized. Any JSON value types are allowed (strings, numbers, booleans, `null`, nested objects and arrays). `{}` clears the setting.
+- **Merged last, top-level overwrite.** Fields are written into the outgoing JSON body after Kano Proxy's own conversions and request-edit switches, right before the upstream HTTP call. If a key already exists on the request, your value overwrites it (`null` is sent as `null`, not removed).
+- **No blocked keys and no silent retries.** Kano Proxy does not block field names and does not retry on `400`. If an upstream or a specific model rejects a field, you see the upstream `400` directly. When one vendor supports a field only on some models, add a second custom endpoint for the models that should not receive it.
+- **Generation requests only.** Applied to `/chat/completions` and `/v1/messages` calls (including converted requests from `/anthropic`, `/openai/v1/chat/completions` and `/openai/v1/responses`). Never applied to `count_tokens` or audio transcriptions.
+
+#### Template variables
+
+Strings anywhere inside your JSON object — standalone values, embedded inside longer strings, or inside nested objects and arrays — can use template variables. Client messages and prompts are never scanned for variables.
+
+| Variable | Meaning | When unavailable |
+| --- | --- | --- |
+| `{{session_id}}` | Stable conversation id derived from the request (`prompt_cache_key` on OpenAI/Responses requests, or `metadata.user_id` on Anthropic requests such as Claude Code). Normalized to at most 64 characters: a Claude Code `_session_<uuid>` suffix becomes the 36-character UUID, other values ≤ 64 characters pass through as-is, and longer strings become a deterministic 64-character SHA-256 hex digest. | Any string containing `{{session_id}}` is omitted along with its object key (or array item), instead of sending an empty string or literal placeholder. A non-empty nested object or array emptied by omissions is omitted too; explicit `{}` or `[]` literals are kept. |
+
+#### Examples
+
+Extend prompt cache retention on an OpenAI-compatible provider (such as Venice) while passing each Claude Code session's id as `prompt_cache_key`:
+
+```json
+{
+  "prompt_cache_key": "{{session_id}}",
+  "prompt_cache_retention": "24h"
+}
+```
+
+Disable a vendor's default injected system prompt alongside cache settings:
+
+```json
+{
+  "prompt_cache_key": "cc-{{session_id}}",
+  "prompt_cache_retention": "24h",
+  "venice_parameters": {
+    "include_venice_system_prompt": false
+  }
+}
+```
 
 ## Common tasks
 

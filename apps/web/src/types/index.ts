@@ -134,16 +134,20 @@ export type AccountsResponse = {
   strategy: RoutingStrategy
 }
 
+/** Arbitrary JSON object merged into outgoing generation bodies (docs/providers.md § Request edits). */
+export type RequestBodyFields = Record<string, unknown>
+
 /**
- * One account's request-edit switches as
+ * One account's request edits as
  * `PATCH /api/providers/:provider/accounts/:id` stores and returns them
- * (docs/auth.md). Every builtin account, custom endpoint and CLI provider has
- * its own pair.
+ * (docs/auth.md). Builtin accounts carry only the switches; custom endpoints
+ * and CLI providers also carry `request_body`.
  */
 export type RequestEdits = {
   strip_fast_mode: boolean
   strip_claude_code_line: boolean
   force_cache_ttl_1h: boolean
+  request_body: RequestBodyFields | null
 }
 
 /** Reset window for a key's spend limit (docs/pricing.md). */
@@ -258,10 +262,11 @@ export type CliProvider = {
   models: string[]
   models_updated_at: string | null
   device_name: string | null
-  /** The switches on its account row; off when it has none (`account_id` null). */
+  /** The request edits on its account row; off / null when it has none (`account_id` null). */
   strip_fast_mode: boolean
   strip_claude_code_line: boolean
   force_cache_ttl_1h: boolean
+  request_body: RequestBodyFields | null
 }
 
 /** A pending `kano-proxy login` login, as the authorize view reads it. */
@@ -296,10 +301,11 @@ export type CustomProvider = {
    */
   account_id: string | null
   status: CustomProviderStatus
-  /** The switches on its account row; off when it has none (`account_id` null). */
+  /** The request edits on its account row; off / null when it has none (`account_id` null). */
   strip_fast_mode: boolean
   strip_claude_code_line: boolean
   force_cache_ttl_1h: boolean
+  request_body: RequestBodyFields | null
 }
 
 /**
@@ -321,10 +327,11 @@ export type SharedCustomProvider = {
   usage: { windows: UsageWindow[] } | null
   /** The viewer owns a provider with this slug, so requests to it go to their own. */
   shadowed: boolean
-  /** The owner's request-edit switches, shown as tags only. */
+  /** The owner's request edits, shown as tags only (never the JSON payload). */
   strip_fast_mode: boolean
   strip_claude_code_line: boolean
   force_cache_ttl_1h: boolean
+  has_request_body: boolean
 }
 
 /** `GET /api/custom-providers` — the viewer's own endpoints, then the ones shared with them. */

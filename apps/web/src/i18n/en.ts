@@ -367,6 +367,19 @@ export const en = {
   "providers.edits.cacheHintEndpoint":
     "Every cache point in requests to this endpoint lasts an hour instead of five minutes. Writing the cache costs more.",
   "providers.edits.cacheOn": "Cache kept 1 hour",
+  "providers.edits.body": "Custom request fields (JSON)",
+  "providers.edits.bodyDocs": "Format & variables docs",
+  "providers.edits.bodyHint":
+    "Merged into outgoing generation bodies (overwrites matching keys). Supports {{session_id}} anywhere in strings; leave empty to disable.",
+  "providers.edits.bodyPlaceholder":
+    '{\n  "prompt_cache_key": "{{session_id}}",\n  "prompt_cache_retention": "24h"\n}',
+  "providers.edits.bodySave": "Save fields",
+  "providers.edits.bodyClear": "Clear",
+  "providers.edits.bodyInsertSession": "Insert {{session_id}}",
+  "providers.edits.bodyInvalidJson": "Enter a valid JSON object.",
+  "providers.edits.bodyNotObject": "Top-level value must be a JSON object ({ ... }).",
+  "providers.edits.bodyTooLarge": "Custom request fields must be 16 KiB or smaller.",
+  "providers.edits.bodyOn": "Custom request fields",
 
   // --- Routing strategy ---------------------------------------------------
   // How a pool or a group decides what a request runs on. One option ships

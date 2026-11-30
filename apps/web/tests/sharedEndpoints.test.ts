@@ -22,6 +22,7 @@ function shared(overrides: Partial<SharedCustomProvider> = {}): SharedCustomProv
     strip_fast_mode: true,
     strip_claude_code_line: false,
     force_cache_ttl_1h: false,
+    has_request_body: false,
     ...overrides,
   }
 }
@@ -39,10 +40,15 @@ it("shows a borrowed endpoint's prefix, lender, owner's edits and bars, with no 
   expect(html).toContain("Shared by owner@example.com")
   expect(html).toContain("Fast mode removed")
   expect(html).not.toContain("Claude Code identity hidden")
+  expect(html).not.toContain("Custom request fields")
   expect(html).toContain("Allowance")
   expect(html).toContain("Active")
   expect(html).not.toContain("<button")
   expect(html).not.toContain("Unavailable")
+
+  const withBody = await render({ provider: shared({ has_request_body: true }), editing: true })
+  expect(withBody).toContain("Custom request fields")
+  expect(withBody).not.toContain("<textarea")
 })
 
 it("reads Unavailable with its one reason when the viewer's own prefix shadows it", async () => {

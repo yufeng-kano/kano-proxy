@@ -3,6 +3,12 @@ import { createSSRApp, h, type Component } from "vue"
 import { renderToString } from "vue/server-renderer"
 import AccountCard from "@/components/providers/AccountCard.vue"
 import CustomProviderCard from "@/components/providers/CustomProviderCard.vue"
+import RequestBodyEditor from "@/components/providers/RequestBodyEditor.vue"
+import {
+  MAX_REQUEST_BODY_BYTES,
+  parseRequestBodyDraft,
+  requestBodyDocsHref,
+} from "@/components/providers/requestBody"
 import RequestEditSwitches from "@/components/providers/RequestEditSwitches.vue"
 import { updateAccountEdits } from "@/services/api"
 import type { CustomProvider, ProviderAccount } from "@/types"
@@ -30,6 +36,7 @@ function endpoint(overrides: Partial<CustomProvider> = {}): CustomProvider {
     strip_fast_mode: false,
     strip_claude_code_line: false,
     force_cache_ttl_1h: false,
+    request_body: null,
     ...overrides,
   }
 }
@@ -191,6 +198,7 @@ it("sends only the switch that changed, to that account's own row", async () => 
         strip_fast_mode: true,
         strip_claude_code_line: false,
         force_cache_ttl_1h: false,
+        request_body: null,
       }),
       { status: 200 },
     ),
@@ -205,5 +213,50 @@ it("sends only the switch that changed, to that account's own row", async () => 
   // A write that also carried the other switch would overwrite a value the
   // user did not touch.
   expect(JSON.parse(init.body as string)).toEqual({ strip_fast_mode: true })
-  expect(stored).toEqual({ strip_fast_mode: true, strip_claude_code_line: false, force_cache_ttl_1h: false })
+  expect(stored).toEqual({
+    strip_fast_mode: true,
+    strip_claude_code_line: false,
+    force_cache_ttl_1h: false,
+    request_body: null,
+  })
+})
+
+it("shows the custom request fields editor behind edit mode and tags non-empty values", async () => {
+  const saved = { prompt_cache_key: "{{session_id}}", prompt_cache_retention: "24h" }
+  const closed = await render(CustomProviderCard, {
+    provider: endpoint({ format: "openai", request_body: saved }),
+  })
+  expect(closed).toContain("Custom request fields")
+  expect(closed).not.toContain("Custom request fields (JSON)")
+
+  const open = await render(CustomProviderCard, {
+    provider: endpoint({ format: "openai", request_body: saved }),
+    editing: true,
+  })
+  expect(open).toContain("Custom request fields (JSON)")
+  expect(open).toContain('href="/docs/app/providers#request-body-fields"')
+  expect(open).toContain("prompt_cache_retention")
+  expect(open).toContain("Insert {{session_id}}")
+
+  const editor = await render(RequestBodyEditor, { value: null })
+  expect(editor).toContain("Format &amp; variables docs")
+  expect(editor).not.toContain(">Clear<")
+})
+
+it("validates custom request body drafts and picks the locale-matching docs URL", () => {
+  expect(parseRequestBodyDraft("")).toEqual({ ok: true, value: null })
+  expect(parseRequestBodyDraft("   {}  ")).toEqual({ ok: true, value: null })
+  expect(parseRequestBodyDraft('{"prompt_cache_retention":"24h"}')).toEqual({
+    ok: true,
+    value: { prompt_cache_retention: "24h" },
+  })
+  expect(parseRequestBodyDraft("{bad")).toEqual({ ok: false, code: "invalid_json" })
+  expect(parseRequestBodyDraft("[1,2]")).toEqual({ ok: false, code: "not_object" })
+  expect(parseRequestBodyDraft('"str"')).toEqual({ ok: false, code: "not_object" })
+  expect(
+    parseRequestBodyDraft(JSON.stringify({ big: "x".repeat(MAX_REQUEST_BODY_BYTES + 1) })),
+  ).toEqual({ ok: false, code: "too_large" })
+
+  expect(requestBodyDocsHref("en")).toBe("/docs/app/providers#request-body-fields")
+  expect(requestBodyDocsHref("zh-TW")).toBe("/docs/zh-TW/app/providers#request-body-fields")
 })

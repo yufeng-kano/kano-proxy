@@ -30,6 +30,7 @@ use super::types::{
 };
 use crate::db::custom_providers::CustomProviderRow;
 use crate::pool::acquire::AcquiredAccount;
+use crate::proxy::request_edits::apply_request_body_template;
 use crate::upstream::transport::{UpstreamRequest, UpstreamResponse, UpstreamTransport};
 use crate::AppState;
 
@@ -89,7 +90,10 @@ impl ProviderAdapter for CustomOpenAiAdapter {
         extras: &CallExtras,
     ) -> Result<Response, AdapterError> {
         let url = format!("{}/chat/completions", self.base);
-        let upstream_body = outgoing_body(req);
+        let mut upstream_body = outgoing_body(req);
+        if let Some(template) = extras.edits.request_body.as_deref() {
+            apply_request_body_template(&mut upstream_body, template, req.prompt_cache_key.as_deref());
+        }
         let res = self
             .transport(cx)
             .send(post_json(&url, &account.credential.access_token, &upstream_body, extras))
@@ -385,6 +389,7 @@ pub(crate) mod test_support {
                 strip_fast_mode: false,
                 strip_claude_code_line: false,
                 force_cache_ttl_1h: false,
+                request_body_json: None,
                 created_at: "2026-01-01T00:00:00.000Z".into(),
                 updated_at: "2026-01-01T00:00:00.000Z".into(),
             },
@@ -953,5 +958,50 @@ mod tests {
             .expect("count tokens");
         assert_eq!(res.headers().get("x-upstream").unwrap(), "yes");
         assert_eq!(body_json(res).await, json!({ "input_tokens": 42 }));
+    }
+
+    #[tokio::test]
+    async fn custom_request_body_merges_into_chat_completions_with_session_id_but_not_count_tokens() {
+        let transport = MockTransport::new();
+        transport.respond_json(StatusCode::OK, json!({ "id": "c1" }));
+        transport.respond_json(StatusCode::OK, json!({ "input_tokens": 10 }));
+        let state = adapter_state(transport.clone());
+
+        let template = json!({
+            "prompt_cache_key": "cc-{{session_id}}",
+            "prompt_cache_retention": "24h",
+            "venice_parameters": { "include_venice_system_prompt": false },
+        })
+        .as_object()
+        .cloned()
+        .unwrap();
+        let extras = CallExtras {
+            edits: crate::providers::types::RequestEdits { request_body: Some(Arc::new(template)), ..Default::default() },
+            ..Default::default()
+        };
+
+        let uuid = "0e35a1af-fe45-49c8-b0cc-fb1c58b1b06e";
+        let mut req = chat_request(
+            json!({ "model": "venice/deepseek-v4", "messages": [{ "role": "user", "content": "hi" }] }),
+            "deepseek-v4",
+        );
+        req.prompt_cache_key = Some(format!("user_1_account_2_session_{uuid}"));
+
+        adapter_with_count_tokens()
+            .chat_completions(&state, &account(KEY), &req, &extras)
+            .await
+            .expect("chat completions");
+        let sent_chat = transport.requests()[0].json();
+        assert_eq!(sent_chat["prompt_cache_key"], format!("cc-{uuid}"));
+        assert_eq!(sent_chat["prompt_cache_retention"], "24h");
+        assert_eq!(sent_chat["venice_parameters"], json!({ "include_venice_system_prompt": false }));
+
+        adapter_with_count_tokens()
+            .count_tokens(&state, &account(KEY), &json!({ "model": "deepseek-v4", "messages": [] }), &HeaderMap::new(), &extras)
+            .await
+            .expect("count tokens");
+        let sent_count = transport.requests()[1].json();
+        assert!(sent_count.get("prompt_cache_retention").is_none(), "count_tokens must not merge custom body");
+        assert!(sent_count.get("prompt_cache_key").is_none());
     }
 }

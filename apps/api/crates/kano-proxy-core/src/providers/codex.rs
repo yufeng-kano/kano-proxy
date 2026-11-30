@@ -16,8 +16,6 @@ use axum::response::Response;
 use base64::Engine;
 use bytes::Bytes;
 use http::StatusCode;
-use once_cell::sync::Lazy;
-use regex::Regex;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -26,6 +24,7 @@ use crate::ids::random_uuid;
 use crate::pool::{AcquiredAccount, StoredCredential};
 use crate::proxy::codex_openai::{codex_sse_to_openai_stream, collect_codex_sse, CodexSseOptions};
 use crate::proxy::dispatch::json_response;
+use crate::proxy::request_edits::{extract_session_uuid, fit_session_id};
 use crate::proxy::responses_openai::collect_responses_sse;
 use crate::upstream::{UpstreamRequest, UpstreamResponse};
 use crate::utils::reasoning::map_reasoning;
@@ -54,12 +53,6 @@ const CODEX_RESPONSES_URL: &str = "https://chatgpt.com/backend-api/codex/respons
 const CODEX_USER_AGENT: &str =
     "codex-tui/0.165.0 (Mac OS 26.5.0; arm64) iTerm.app/3.6.10 (codex-tui; 0.165.0)";
 const CODEX_ORIGINATOR: &str = "codex-tui";
-
-/// OpenAI's documented `prompt_cache_key` ceiling; over it is a hard 400.
-const CODEX_PROMPT_CACHE_KEY_MAX: usize = 64;
-
-static SESSION_UUID_SUFFIX: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"_session_([0-9a-fA-F-]{36})$").expect("static regex compiles"));
 
 // ---------------------------------------------------------------------------
 // Credential refresh
@@ -158,11 +151,7 @@ fn chatgpt_account_id(credential: &StoredCredential) -> String {
 /// this header; any other non-empty key is used as-is. The caller still fits the winner.
 fn codex_session_id(prompt_cache_key: Option<&str>) -> Option<String> {
     let key = prompt_cache_key.map(str::trim).filter(|s| !s.is_empty())?;
-    Some(session_uuid(key).unwrap_or_else(|| key.to_string()))
-}
-
-fn session_uuid(key: &str) -> Option<String> {
-    SESSION_UUID_SUFFIX.captures(key).map(|c| c[1].to_string())
+    Some(extract_session_uuid(key).unwrap_or_else(|| key.to_string()))
 }
 
 /// Fit a cache/session identifier into the Responses `prompt_cache_key` 64-char limit.
@@ -173,13 +162,7 @@ fn session_uuid(key: &str) -> Option<String> {
 /// long fixed prefixes, so a prefix cut would collapse every session of one account onto a
 /// single cache shard.
 fn fit_codex_prompt_cache_key(key: &str) -> String {
-    if let Some(uuid) = session_uuid(key) {
-        return uuid;
-    }
-    if key.chars().count() <= CODEX_PROMPT_CACHE_KEY_MAX {
-        return key.to_string();
-    }
-    hex::encode(Sha256::digest(key.as_bytes()))
+    fit_session_id(key)
 }
 
 /// The `session_id` header value actually sent upstream: client affinity ids first, then the

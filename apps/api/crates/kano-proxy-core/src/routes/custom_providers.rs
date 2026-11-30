@@ -116,11 +116,12 @@ fn list_item(row: &CustomProviderRow, accounts: &[AccountRow], now_ms: i64) -> V
         // null if the account row is somehow missing.
         "account_id": account.map(|a| a.id.clone()),
         "status": compute_status(accounts, now_ms),
-        // The request-edit switches on that account row (docs/providers.md § Request edits),
+        // The request edits on that account row (docs/providers.md § Request edits),
         // written through `PATCH /api/providers/:slug/accounts/:account_id`.
         "strip_fast_mode": account.is_some_and(|a| a.strip_fast_mode),
         "strip_claude_code_line": account.is_some_and(|a| a.strip_claude_code_line),
         "force_cache_ttl_1h": account.is_some_and(|a| a.force_cache_ttl_1h),
+        "request_body": account.and_then(|a| crate::proxy::request_edits::parse_request_body_json(a.request_body_json.as_deref())).map(Value::Object),
     })
 }
 
@@ -154,9 +155,11 @@ fn to_shared_item(shared: &SharedCustomProvider, shadowed: bool, now_ms: i64) ->
         // The viewer's own custom or CLI provider of the same slug wins every request.
         "shadowed": shadowed,
         // The owner's request edits, read-only here: they are the ones that apply.
+        // Only a boolean for custom request fields — never the owner's JSON payload.
         "strip_fast_mode": shared.account.strip_fast_mode,
         "strip_claude_code_line": shared.account.strip_claude_code_line,
         "force_cache_ttl_1h": shared.account.force_cache_ttl_1h,
+        "has_request_body": crate::proxy::request_edits::parse_request_body_json(shared.account.request_body_json.as_deref()).is_some(),
     })
 }
 
@@ -993,8 +996,8 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "account_id", "force_cache_ttl_1h", "format", "id", "name", "shadowed", "share", "slug", "status", "strip_claude_code_line",
-                "strip_fast_mode", "usage",
+                "account_id", "force_cache_ttl_1h", "format", "has_request_body", "id", "name", "shadowed", "share", "slug", "status",
+                "strip_claude_code_line", "strip_fast_mode", "usage",
             ]
         );
         assert_eq!(shared[0]["id"], lent[0].provider.id);

@@ -24,6 +24,7 @@ use crate::pool::extension::{settle_lease, AttemptLease, LeaseOutcome, ReserveCo
 use crate::pool::sign_in::{clear_sign_in_failure, mark_sign_in_rejected, read_refresh_failure};
 use crate::providers::types::{AdapterError, CallExtras, RequestEdits};
 use crate::providers::ProviderId;
+use crate::proxy::request_edits::parse_request_body_json;
 use crate::routing::facts::{candidate_facts_list, earliest_unusable_until};
 use crate::routing::feedback::{
     agent_fault_verdict, is_edge_timeout_status, is_overloaded_status, penalty_for_outcome, EDGE_TIMEOUT_COOLDOWN_MS,
@@ -486,12 +487,13 @@ pub async fn walk_candidates(cx: &AppState, opts: WalkOpts<'_>) -> WalkOutcome {
             ran_out_of_candidates = true;
             break;
         };
-        // The candidate's own account switches (docs/providers.md § Request edits); on a shared
-        // row the account is the owner's, so these are the owner's switches.
+        // The candidate's own account edits (docs/providers.md § Request edits); on a shared
+        // row the account is the owner's, so these are the owner's edits.
         let edits = RequestEdits {
             strip_fast_mode: candidate.account.strip_fast_mode,
             strip_claude_code_line: candidate.account.strip_claude_code_line,
             force_cache_ttl_1h: candidate.account.force_cache_ttl_1h,
+            request_body: parse_request_body_json(candidate.account.request_body_json.as_deref()).map(Arc::new),
         };
         let extras = CallExtras { edits, ..base_extras.clone() };
         idx += 1;

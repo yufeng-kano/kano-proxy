@@ -95,11 +95,12 @@ fn cli_provider_list_item(
         "models": exposed_cli_models(row.models_json.as_deref(), row.model_filter_json.as_deref()),
         "models_updated_at": row.models_updated_at,
         "device_name": row.device_id.as_ref().and_then(|id| device_names.get(id).cloned()),
-        // The request-edit switches on that account row (docs/providers.md § Request edits),
+        // The request edits on that account row (docs/providers.md § Request edits),
         // written through `PATCH /api/providers/:slug/accounts/:account_id`.
         "strip_fast_mode": account.is_some_and(|a| a.strip_fast_mode),
         "strip_claude_code_line": account.is_some_and(|a| a.strip_claude_code_line),
         "force_cache_ttl_1h": account.is_some_and(|a| a.force_cache_ttl_1h),
+        "request_body": account.and_then(|a| crate::proxy::request_edits::parse_request_body_json(a.request_body_json.as_deref())).map(Value::Object),
     })
 }
 

@@ -14,6 +14,7 @@
  * user's cache.
  */
 import { computed, ref } from "vue"
+import RequestBodyEditor from "@/components/providers/RequestBodyEditor.vue"
 import RequestEditSwitches from "@/components/providers/RequestEditSwitches.vue"
 import ActionIcon from "@/components/ui/ActionIcon.vue"
 import AppButton from "@/components/ui/AppButton.vue"
@@ -178,6 +179,7 @@ function modelsCell(provider: CliProvider): string {
             <Badge v-if="row.strip_fast_mode">{{ t("providers.edits.fastModeOn") }}</Badge>
             <Badge v-if="row.strip_claude_code_line">{{ t("providers.edits.lineOn") }}</Badge>
             <Badge v-if="row.force_cache_ttl_1h">{{ t("providers.edits.cacheOn") }}</Badge>
+            <Badge v-if="row.request_body">{{ t("providers.edits.bodyOn") }}</Badge>
           </span>
         </div>
       </template>
@@ -246,6 +248,11 @@ function modelsCell(provider: CliProvider): string {
             :cache-hint="row.format === 'anthropic' ? t('providers.edits.cacheHintEndpoint') : undefined"
             :busy="settingsBusyId === row.id"
             @change="onEdits(row, row.account_id, $event)"
+          />
+          <RequestBodyEditor
+            :value="row.request_body"
+            :busy="settingsBusyId === row.id"
+            @save="onEdits(row, row.account_id, { request_body: $event })"
           />
         </div>
       </template>

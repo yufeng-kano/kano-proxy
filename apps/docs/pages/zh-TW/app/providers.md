@@ -77,14 +77,56 @@ Providers 是連接帳號和端點的地方，負責回應你的請求。你能�
 - **Claude Code** 帳號：三個都有，在你自己每個帳號那一列最下面的 **Request edits for this account**。
 - **Codex** 帳號：**Remove fast mode** 和 **Hide Claude Code identity**，位置一樣。
 - **Grok** 和 **Antigravity** 帳號：只有 **Hide Claude Code identity**，位置一樣。Kano Proxy 本來就不會把 fast mode 送給這兩個供應商。
-- 每個自訂端點：**Remove fast mode** 和 **Hide Claude Code identity**，在該列的端點資訊下方。Anthropic 格式的端點另外多一個 **Keep prompt cache for 1 hour**。
+- 每個自訂端點：**Remove fast mode**、**Hide Claude Code identity**、**Keep prompt cache for 1 hour**（僅 Anthropic 格式），以及 **Custom request fields (JSON)**，在該列的端點資訊下方。
 - 每個 CLI 供應商：跟自訂端點一樣，在 **CLI providers** 表格下方，每個供應商一組。
 
-勾選後會出現標記：**Fast mode removed**、**Claude Code identity hidden** 或 **Cache kept 1 hour**。訂閱帳號顯示在該列的狀態和方案後面，自訂端點顯示在名稱下方的狀態和格式旁，CLI 供應商顯示在前綴和格式旁。不管編輯模式開著還是關著，標記都會一直顯示。
+勾選後會出現標記：**Fast mode removed**、**Claude Code identity hidden** 或 **Cache kept 1 hour**；有儲存自訂請求欄位的自訂端點或 CLI 供應商會顯示 **Custom request fields**。訂閱帳號顯示在該列的狀態和方案後面，自訂端點顯示在名稱下方的狀態和格式旁，CLI 供應商顯示在前綴和格式旁。不管編輯模式開著還是關著，標記都會一直顯示。
 
-每個帳號只套用自己的勾選項。請求換到帳號池的下一個帳號，或[群組](/zh-TW/app/groups)從一個供應商備援到另一個時，下一個帳號套用它自己的勾選項。勾選之後，供應商的回應可能不一樣，也可能直接拒絕請求。
+每個帳號只套用自己的設定。請求換到帳號池的下一個帳號，或[群組](/zh-TW/app/groups)從一個供應商備援到另一個時，下一個帳號套用它自己的設定。套用之後，供應商的回應可能不一樣，也可能直接拒絕請求。
 
-分享給你的帳號只看擁有者的勾選項。那一列會顯示擁有者的標記，但沒有勾選項：只有擁有者能在自己的 Providers 頁面修改。
+分享給你的帳號只看擁有者的設定。那一列會顯示擁有者的標記（有設自訂請求欄位時只顯示 **Custom request fields** 標記，不會公開 JSON 內容），沒有編輯控制項：只有擁有者能在自己的 Providers 頁面修改。
+
+### 自訂請求欄位 {#request-body-fields}
+
+自訂端點和 CLI 供應商（OpenAI 與 Anthropic 格式皆支援）在編輯模式下都有 **Custom request fields (JSON)** 編輯框，可在送出生成請求前把任意頂層 JSON 欄位合併進去——適合用來傳遞各供應商的延伸參數（例如 prompt cache 保留時間、路由提示或 chat template 設定）。留空或按 **Clear** 即停用，不更動原請求。
+
+#### 格式與合併規則
+
+- **合法的 JSON 物件**，序列化後上限 16 KiB。值可以是任何 JSON 型別（字串、數字、布林、`null`、巢狀物件或陣列）。輸入 `{}` 視為清除。
+- **最後合併、頂層覆寫**：在 Kano Proxy 完成格式轉換與上述勾選項後、送出上游 HTTP 請求前的最後一步，將頂層欄位寫入請求 body。若原請求已有同名欄位，以這裡的值覆寫（`null` 會原樣送出，不會當成刪除）。
+- **不擋欄位名、不靜默重試**：Kano Proxy 不限制你能寫哪些欄位，遇到上游回 `400` 也不會偷偷拿掉重試，讓你第一時間知道端點或模型不支援。若同一供應商只有部分模型支援某欄位，請另建一個自訂端點分開設定。
+- **僅套用於生成請求**：套用於 `/chat/completions` 與 `/v1/messages`（涵蓋從 `/anthropic`、`/openai/v1/chat/completions`、`/openai/v1/responses` 進來或轉換後的請求）。不套用於 `count_tokens` 或語音轉錄。
+
+#### 模板變數
+
+JSON 物件裡任何位置的字串——獨立值、內嵌在較長字串裡、或巢狀物件與陣列裡——都可以使用模板變數。不會掃描或改動客戶端原本的對話內容。
+
+| 變數 | 說明 | 請求沒有該值時 |
+| --- | --- | --- |
+| `{{session_id}}` | 從該請求取得的穩定對話識別碼（OpenAI / Responses 請求取 `prompt_cache_key`，Anthropic 請求如 Claude Code 取 `metadata.user_id`）。正規化為最多 64 字元：Claude Code 的 `_session_<uuid>` 結尾會抽出 36 字元 UUID；其他 ≤ 64 字元的字串原樣保留；更長的字串改取確定性的 64 字元 SHA-256 hex。 | 包含 `{{session_id}}` 的字串會連同其物件欄位（或陣列元素）一起略過，不會送出空字串或字面上的佔位符。原本非空的巢狀物件或陣列若因此被清空，也會一併略過；原本明確寫出的 `{}` 或 `[]` 則保留。 |
+
+#### 範例
+
+在 OpenAI 相容端點（例如 Venice）延長 prompt cache 保留時間，並把 Claude Code 的對話識別碼帶入 `prompt_cache_key`：
+
+```json
+{
+  "prompt_cache_key": "{{session_id}}",
+  "prompt_cache_retention": "24h"
+}
+```
+
+同時設定快取與巢狀的供應商參數（並示範內嵌前綴）：
+
+```json
+{
+  "prompt_cache_key": "cc-{{session_id}}",
+  "prompt_cache_retention": "24h",
+  "venice_parameters": {
+    "include_venice_system_prompt": false
+  }
+}
+```
 
 ## 常見操作
 

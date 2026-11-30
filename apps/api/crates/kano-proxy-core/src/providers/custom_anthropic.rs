@@ -30,8 +30,9 @@ use crate::db::custom_providers::CustomProviderRow;
 use crate::pool::acquire::AcquiredAccount;
 use crate::proxy::openai_anthropic::{
     add_conversion_cache_control, anthropic_sse_to_openai_stream, anthropic_to_openai_response,
-    openai_to_anthropic_messages, AnthropicMessagesInput,
+    openai_to_anthropic_messages, prompt_cache_key_from_anthropic_metadata, AnthropicMessagesInput,
 };
+use crate::proxy::request_edits::apply_request_body_template;
 use crate::upstream::transport::{UpstreamRequest, UpstreamTransport};
 use crate::AppState;
 
@@ -153,7 +154,17 @@ impl ProviderAdapter for CustomAnthropicAdapter {
         headers: &HeaderMap,
         extras: &CallExtras,
     ) -> Result<Response, AdapterError> {
-        self.forward_native(cx, format!("{}/v1/messages", self.base), account, body, headers, extras).await
+        let merged;
+        let outgoing = if let Some(template) = extras.edits.request_body.as_deref() {
+            let mut raw = object_or_empty(body);
+            let session = prompt_cache_key_from_anthropic_metadata(&raw);
+            apply_request_body_template(&mut raw, template, session.as_deref());
+            merged = Value::Object(raw);
+            &merged
+        } else {
+            body
+        };
+        self.forward_native(cx, format!("{}/v1/messages", self.base), account, outgoing, headers, extras).await
     }
 
     fn has_count_tokens(&self) -> bool {
@@ -198,7 +209,10 @@ impl ProviderAdapter for CustomAnthropicAdapter {
         // Proxy-placed cache breakpoints (docs/api.md § Prompt cache); "Keep prompt cache for 1
         // hour" gives the message markers the conversation TTL too.
         let conversation = req.prompt_cache_key.is_some() || extras.edits.force_cache_ttl_1h;
-        let outgoing = add_conversion_cache_control(anthropic_body, conversation);
+        let mut outgoing = add_conversion_cache_control(anthropic_body, conversation);
+        if let Some(template) = extras.edits.request_body.as_deref() {
+            apply_request_body_template(&mut outgoing, template, req.prompt_cache_key.as_deref());
+        }
 
         let mut request = UpstreamRequest::post(format!("{}/v1/messages", self.base))
             .header("x-api-key", &account.credential.access_token)
@@ -758,5 +772,57 @@ mod tests {
             result.models,
             vec![UpstreamModel { id: "claude-3".into(), display_name: Some("Claude 3".into()) }]
         );
+    }
+
+    #[tokio::test]
+    async fn custom_request_body_merges_into_messages_and_chat_completions_but_not_count_tokens() {
+        let transport = MockTransport::new();
+        transport.respond_json(StatusCode::OK, json!({ "id": "m1", "content": [] }));
+        transport.respond_json(StatusCode::OK, json!({ "content": [], "usage": { "input_tokens": 1, "output_tokens": 1 } }));
+        transport.respond_json(StatusCode::OK, json!({ "input_tokens": 5 }));
+        let state = adapter_state(transport.clone());
+
+        let template = json!({
+            "extra_flag": true,
+            "nested": { "sid": "{{session_id}}" },
+        })
+        .as_object()
+        .cloned()
+        .unwrap();
+        let extras = CallExtras {
+            edits: crate::providers::types::RequestEdits { request_body: Some(Arc::new(template)), ..Default::default() },
+            ..Default::default()
+        };
+
+        let uuid = "0e35a1af-fe45-49c8-b0cc-fb1c58b1b06e";
+        let claude_id = format!("user_x_account_y_session_{uuid}");
+        adapter()
+            .messages(
+                &state,
+                &account(KEY),
+                &json!({ "model": "claude-3", "messages": [], "metadata": { "user_id": claude_id } }),
+                &HeaderMap::new(),
+                &extras,
+            )
+            .await
+            .expect("messages");
+        let sent_msg = transport.requests()[0].json();
+        assert_eq!(sent_msg["extra_flag"], true);
+        assert_eq!(sent_msg["nested"], json!({ "sid": uuid }));
+
+        let mut req = chat(json!([{ "role": "user", "content": "hi" }]));
+        req.prompt_cache_key = Some("thread-42".into());
+        adapter().chat_completions(&state, &account(KEY), &req, &extras).await.expect("chat completions");
+        let sent_chat = transport.requests()[1].json();
+        assert_eq!(sent_chat["extra_flag"], true);
+        assert_eq!(sent_chat["nested"], json!({ "sid": "thread-42" }));
+
+        adapter()
+            .count_tokens(&state, &account(KEY), &json!({ "model": "claude-3", "messages": [] }), &HeaderMap::new(), &extras)
+            .await
+            .expect("count tokens");
+        let sent_count = transport.requests()[2].json();
+        assert!(sent_count.get("extra_flag").is_none(), "count_tokens must not merge custom body");
+        assert!(sent_count.get("nested").is_none());
     }
 }

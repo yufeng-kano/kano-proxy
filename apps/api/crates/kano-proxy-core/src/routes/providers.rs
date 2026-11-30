@@ -564,7 +564,23 @@ async fn patch_account(
         };
     }
     let [allow_credits, strip_fast_mode, strip_claude_code_line, force_cache_ttl_1h] = flags;
-    if custom_label.is_none() && flags.iter().all(Option::is_none) {
+    // Outer `None` = field absent, keep stored value; `Some(None)` = clear (`null` or `{}`).
+    let request_body_json: Option<Option<String>> = match body.get("request_body") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::Object(map)) if map.is_empty() => Some(None),
+        Some(Value::Object(map)) => {
+            let Ok(serialized) = serde_json::to_string(map) else {
+                return error(StatusCode::BAD_REQUEST, "invalid request_body");
+            };
+            if serialized.len() > crate::proxy::request_edits::MAX_REQUEST_BODY_BYTES {
+                return error(StatusCode::BAD_REQUEST, "request_body too large");
+            }
+            Some(Some(serialized))
+        }
+        Some(_) => return error(StatusCode::BAD_REQUEST, "invalid request_body"),
+    };
+    if custom_label.is_none() && flags.iter().all(Option::is_none) && request_body_json.is_none() {
         return error(StatusCode::BAD_REQUEST, "nothing to update");
     }
     let builtin = ProviderId::parse(&provider);
@@ -577,6 +593,11 @@ async fn patch_account(
     // so the switch would promise something it cannot do (docs/providers.md § Request edits).
     if strip_fast_mode.is_some() && matches!(builtin, Some(ProviderId::Grok | ProviderId::Antigravity)) {
         return error(StatusCode::BAD_REQUEST, "strip_fast_mode is not supported for this provider");
+    }
+    // Custom request fields are for custom endpoints and CLI providers only — builtin adapters
+    // own their upstream wire shape (docs/providers.md § Request edits).
+    if request_body_json.is_some() && builtin.is_some() {
+        return error(StatusCode::BAD_REQUEST, "request_body is not supported for this provider");
     }
     // Only an upstream that reads Anthropic `cache_control` gets anything from the cache TTL: a
     // conversion to any other wire drops the markers (docs/providers.md § Request edits). A slug
@@ -602,16 +623,17 @@ async fn patch_account(
         }
     }
 
-    // A flag is checked against the path's provider above, so the row must be that provider's
-    // too. For a custom endpoint or CLI provider the path is its slug, which only its owner's
-    // rows carry.
-    let provider_scope = flags.iter().any(Option::is_some).then_some(provider.as_str());
+    // A flag or custom body is checked against the path's provider above, so the row must be
+    // that provider's too. For a custom endpoint or CLI provider the path is its slug, which
+    // only its owner's rows carry.
+    let provider_scope = (flags.iter().any(Option::is_some) || request_body_json.is_some()).then_some(provider.as_str());
     let update = AccountSettingsUpdate {
         custom_label: custom_label.as_ref().map(Option::as_deref),
         allow_credits,
         strip_fast_mode,
         strip_claude_code_line,
         force_cache_ttl_1h,
+        request_body_json: request_body_json.as_ref().map(Option::as_deref),
     };
     match update_account_settings(state.pool(), &session.user.id, &id, provider_scope, update).await {
         Err(_) => internal_error(),
@@ -622,6 +644,7 @@ async fn patch_account(
             "strip_fast_mode": stored.strip_fast_mode,
             "strip_claude_code_line": stored.strip_claude_code_line,
             "force_cache_ttl_1h": stored.force_cache_ttl_1h,
+            "request_body": crate::proxy::request_edits::parse_request_body_json(stored.request_body_json.as_deref()).map(Value::Object),
         }))
         .into_response(),
         // A row the viewer borrows exists, but changing it is the owner's right.
@@ -1580,7 +1603,7 @@ mod tests {
         )
         .await;
         assert_eq!(patch.status(), StatusCode::OK);
-        assert_eq!(body_json(patch).await, json!({ "ok": true, "custom_label": "Work Claude", "allow_credits": false, "strip_fast_mode": false, "strip_claude_code_line": false, "force_cache_ttl_1h": false }));
+        assert_eq!(body_json(patch).await, json!({ "ok": true, "custom_label": "Work Claude", "allow_credits": false, "strip_fast_mode": false, "strip_claude_code_line": false, "force_cache_ttl_1h": false, "request_body": null }));
 
         let after = stored_row(&pool, &user.id, "acc_1").await;
         assert_eq!(after.custom_label.as_deref(), Some("Work Claude"));
@@ -1645,7 +1668,7 @@ mod tests {
         );
         let cleared = call(&state, request("PATCH", uri, Some(&cookie), Some(json!({ "custom_label": null })))).await;
         assert_eq!(cleared.status(), StatusCode::OK);
-        assert_eq!(body_json(cleared).await, json!({ "ok": true, "custom_label": null, "allow_credits": false, "strip_fast_mode": false, "strip_claude_code_line": false, "force_cache_ttl_1h": false }));
+        assert_eq!(body_json(cleared).await, json!({ "ok": true, "custom_label": null, "allow_credits": false, "strip_fast_mode": false, "strip_claude_code_line": false, "force_cache_ttl_1h": false, "request_body": null }));
         let listed = call(&state, request("GET", "/api/providers/claude-code/accounts", Some(&cookie), None)).await;
         let json = body_json(listed).await;
         assert_eq!(json["accounts"][0]["label"], "fallback@example.com");
@@ -1657,7 +1680,7 @@ mod tests {
         );
         let cleared = call(&state, request("PATCH", uri, Some(&cookie), Some(json!({ "custom_label": "" })))).await;
         assert_eq!(cleared.status(), StatusCode::OK);
-        assert_eq!(body_json(cleared).await, json!({ "ok": true, "custom_label": null, "allow_credits": false, "strip_fast_mode": false, "strip_claude_code_line": false, "force_cache_ttl_1h": false }));
+        assert_eq!(body_json(cleared).await, json!({ "ok": true, "custom_label": null, "allow_credits": false, "strip_fast_mode": false, "strip_claude_code_line": false, "force_cache_ttl_1h": false, "request_body": null }));
         let listed = call(&state, request("GET", "/api/providers/claude-code/accounts?refresh=true", Some(&cookie), None)).await;
         let json = body_json(listed).await;
         assert_eq!(json["accounts"][0]["label"], "fallback@example.com");
@@ -1711,7 +1734,7 @@ mod tests {
 
         let on = call(&state, request("PATCH", uri, Some(&cookie), Some(json!({ "allow_credits": true })))).await;
         assert_eq!(on.status(), StatusCode::OK);
-        assert_eq!(body_json(on).await, json!({ "ok": true, "custom_label": "Work", "allow_credits": true, "strip_fast_mode": false, "strip_claude_code_line": false, "force_cache_ttl_1h": false }));
+        assert_eq!(body_json(on).await, json!({ "ok": true, "custom_label": "Work", "allow_credits": true, "strip_fast_mode": false, "strip_claude_code_line": false, "force_cache_ttl_1h": false, "request_body": null }));
         let after = stored_row(&pool, &user.id, "acc_1").await;
         assert!(after.allow_credits);
         assert_eq!(after.custom_label.as_deref(), Some("Work"));
@@ -1719,12 +1742,12 @@ mod tests {
 
         // And the reverse: a rename alone leaves the opt-in as stored.
         let renamed = call(&state, request("PATCH", uri, Some(&cookie), Some(json!({ "custom_label": null })))).await;
-        assert_eq!(body_json(renamed).await, json!({ "ok": true, "custom_label": null, "allow_credits": true, "strip_fast_mode": false, "strip_claude_code_line": false, "force_cache_ttl_1h": false }));
+        assert_eq!(body_json(renamed).await, json!({ "ok": true, "custom_label": null, "allow_credits": true, "strip_fast_mode": false, "strip_claude_code_line": false, "force_cache_ttl_1h": false, "request_body": null }));
         assert!(stored_row(&pool, &user.id, "acc_1").await.allow_credits);
 
         let both =
             call(&state, request("PATCH", uri, Some(&cookie), Some(json!({ "custom_label": "Both", "allow_credits": false })))).await;
-        assert_eq!(body_json(both).await, json!({ "ok": true, "custom_label": "Both", "allow_credits": false, "strip_fast_mode": false, "strip_claude_code_line": false, "force_cache_ttl_1h": false }));
+        assert_eq!(body_json(both).await, json!({ "ok": true, "custom_label": "Both", "allow_credits": false, "strip_fast_mode": false, "strip_claude_code_line": false, "force_cache_ttl_1h": false, "request_body": null }));
 
         for (body, message) in [
             (json!({}), "nothing to update"),
@@ -2399,7 +2422,7 @@ mod tests {
         assert_eq!(fast.status(), StatusCode::OK);
         assert_eq!(
             body_json(fast).await,
-            json!({ "ok": true, "custom_label": null, "allow_credits": false, "strip_fast_mode": true, "strip_claude_code_line": false, "force_cache_ttl_1h": false })
+            json!({ "ok": true, "custom_label": null, "allow_credits": false, "strip_fast_mode": true, "strip_claude_code_line": false, "force_cache_ttl_1h": false, "request_body": null })
         );
         let line = call(&state, patch(json!({ "strip_claude_code_line": true }))).await;
         assert_eq!(body_json(line).await["strip_fast_mode"], true, "a write keeps the switch it was not sent");
@@ -2563,6 +2586,111 @@ mod tests {
         )
         .await;
         assert_eq!(unknown.status(), StatusCode::NOT_FOUND, "a slug that is none of the caller's goes on to the row lookup");
+    }
+
+    #[tokio::test]
+    async fn request_body_accepts_custom_and_cli_accounts_in_both_formats_and_refuses_builtins() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let state = test_state(pool.clone(), MockTransport::new());
+        let (user, cookie) = signed_in(&state, "user_1@example.com").await;
+
+        for (slug, format) in [("gw-openai", "openai"), ("gw-anthropic", "anthropic")] {
+            sqlx::query(
+                "INSERT INTO custom_providers (id, user_id, slug, name, format, base_url, models_mode, sort_order, created_at, updated_at)
+                 VALUES ($1, $2, $3, $3, $4, 'https://example.test/v1', 'auto', 0, $5, $5)",
+            )
+            .bind(format!("cp_{slug}")).bind(&user.id).bind(slug).bind(format).bind(NOW)
+            .execute(&pool).await.unwrap();
+        }
+        for (slug, format) in [("box-openai", "openai"), ("box-anthropic", "anthropic")] {
+            sqlx::query(
+                "INSERT INTO cli_providers (id, user_id, slug, name, format, sort_order, created_at, updated_at)
+                 VALUES ($1, $2, $3, $3, $4, 0, $5, $5)",
+            )
+            .bind(format!("clip_{slug}")).bind(&user.id).bind(slug).bind(format).bind(NOW)
+            .execute(&pool).await.unwrap();
+        }
+        let rows = [
+            ("claude-code", "acc_claude", false),
+            ("codex", "acc_codex", false),
+            ("grok", "acc_grok", false),
+            ("antigravity", "acc_ag", false),
+            ("gw-openai", "acc_gw_o", true),
+            ("gw-anthropic", "acc_gw_a", true),
+            ("box-openai", "acc_box_o", true),
+            ("box-anthropic", "acc_box_a", true),
+        ];
+        for (provider, id, _) in rows {
+            seed_account(&pool, &user.id, id, provider, 1, json!({})).await;
+        }
+
+        let payload = json!({
+            "prompt_cache_key": "{{session_id}}",
+            "prompt_cache_retention": "24h",
+            "nested": { "flag": false },
+        });
+        for (provider, id, accepted) in rows {
+            let res = call(
+                &state,
+                request(
+                    "PATCH",
+                    &format!("/api/providers/{provider}/accounts/{id}"),
+                    Some(&cookie),
+                    Some(json!({ "request_body": payload })),
+                ),
+            )
+            .await;
+            if accepted {
+                assert_eq!(res.status(), StatusCode::OK, "{provider}");
+                assert_eq!(body_json(res).await["request_body"], payload);
+            } else {
+                assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{provider}");
+                assert_eq!(body_json(res).await["error"], "request_body is not supported for this provider");
+            }
+        }
+
+        // Empty object and null both clear; absent keeps the stored value.
+        let untouched = call(
+            &state,
+            request("PATCH", "/api/providers/gw-openai/accounts/acc_gw_o", Some(&cookie), Some(json!({ "strip_fast_mode": true }))),
+        )
+        .await;
+        assert_eq!(body_json(untouched).await["request_body"], payload, "omitting request_body keeps it");
+
+        let cleared_empty = call(
+            &state,
+            request("PATCH", "/api/providers/gw-openai/accounts/acc_gw_o", Some(&cookie), Some(json!({ "request_body": {} }))),
+        )
+        .await;
+        assert_eq!(cleared_empty.status(), StatusCode::OK);
+        assert_eq!(body_json(cleared_empty).await["request_body"], Value::Null);
+
+        let cleared_null = call(
+            &state,
+            request("PATCH", "/api/providers/gw-anthropic/accounts/acc_gw_a", Some(&cookie), Some(json!({ "request_body": null }))),
+        )
+        .await;
+        assert_eq!(cleared_null.status(), StatusCode::OK);
+        assert_eq!(body_json(cleared_null).await["request_body"], Value::Null);
+
+        // Non-object and >16 KiB payloads are refused.
+        for bad in [json!("text"), json!([1, 2]), json!(42), json!(true)] {
+            let res = call(
+                &state,
+                request("PATCH", "/api/providers/gw-openai/accounts/acc_gw_o", Some(&cookie), Some(json!({ "request_body": bad }))),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(body_json(res).await["error"], "invalid request_body");
+        }
+        let oversized = json!({ "big": "x".repeat(crate::proxy::request_edits::MAX_REQUEST_BODY_BYTES + 1) });
+        let too_large = call(
+            &state,
+            request("PATCH", "/api/providers/gw-openai/accounts/acc_gw_o", Some(&cookie), Some(json!({ "request_body": oversized }))),
+        )
+        .await;
+        assert_eq!(too_large.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_json(too_large).await["error"], "request_body too large");
     }
 
     #[tokio::test]
@@ -2933,6 +3061,7 @@ mod tests {
             strip_fast_mode: false,
             strip_claude_code_line: false,
             force_cache_ttl_1h: false,
+            request_body_json: None,
             created_at: NOW.into(),
             updated_at: NOW.into(),
         }

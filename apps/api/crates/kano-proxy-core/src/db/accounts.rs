@@ -43,6 +43,8 @@ pub struct AccountRow {
     pub strip_fast_mode: bool,
     pub strip_claude_code_line: bool,
     pub force_cache_ttl_1h: bool,
+    /// Optional JSON object merged into outgoing generation bodies for custom/CLI accounts.
+    pub request_body_json: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -169,6 +171,7 @@ pub struct AccountSettingsUpdate<'a> {
     pub strip_fast_mode: Option<bool>,
     pub strip_claude_code_line: Option<bool>,
     pub force_cache_ttl_1h: Option<bool>,
+    pub request_body_json: Option<Option<&'a str>>,
 }
 
 /// The operator's own settings on one account, as that write stored them.
@@ -179,6 +182,7 @@ pub struct AccountSettings {
     pub strip_fast_mode: bool,
     pub strip_claude_code_line: bool,
     pub force_cache_ttl_1h: bool,
+    pub request_body_json: Option<String>,
 }
 
 /// Writes `update` in one statement. `provider`, when given, must match the row. `None` when
@@ -197,9 +201,11 @@ pub async fn update_account_settings(
              strip_fast_mode = COALESCE($4, strip_fast_mode),
              strip_claude_code_line = COALESCE($5, strip_claude_code_line),
              force_cache_ttl_1h = COALESCE($6, force_cache_ttl_1h),
-             updated_at = $7
-         WHERE id = $8 AND user_id = $9 AND ($10::text IS NULL OR provider = $10)
-         RETURNING custom_label, allow_credits, strip_fast_mode, strip_claude_code_line, force_cache_ttl_1h",
+             request_body_json = CASE WHEN $7 THEN $8 ELSE request_body_json END,
+             updated_at = $9
+         WHERE id = $10 AND user_id = $11 AND ($12::text IS NULL OR provider = $12)
+         RETURNING custom_label, allow_credits, strip_fast_mode, strip_claude_code_line, force_cache_ttl_1h,
+                   request_body_json",
     )
     .bind(update.custom_label.is_some())
     .bind(update.custom_label.flatten())
@@ -207,6 +213,8 @@ pub async fn update_account_settings(
     .bind(update.strip_fast_mode)
     .bind(update.strip_claude_code_line)
     .bind(update.force_cache_ttl_1h)
+    .bind(update.request_body_json.is_some())
+    .bind(update.request_body_json.flatten())
     .bind(now_iso())
     .bind(account_id)
     .bind(user_id)
@@ -277,6 +285,7 @@ pub async fn insert_account(db: &PgPool, input: NewAccount<'_>) -> Result<Accoun
         strip_fast_mode: false,
         strip_claude_code_line: false,
         force_cache_ttl_1h: false,
+        request_body_json: None,
         created_at: ts.clone(),
         updated_at: ts,
     })
@@ -609,7 +618,7 @@ mod tests {
             usage_fetched_at: None, usage_fetching_at: None, bench_until: None, bench_reason: None,
             bench_scopes_json: None,
             refreshing_at: None, refresh_failure_json: None, sign_in_rejected_at: None, edge_strikes: 0, edge_strike_at: None, allow_credits: false,
-            strip_fast_mode: false, strip_claude_code_line: false, force_cache_ttl_1h: false,
+            strip_fast_mode: false, strip_claude_code_line: false, force_cache_ttl_1h: false, request_body_json: None,
             created_at: String::new(), updated_at: String::new(),
         };
         let snap = read_usage_snapshot(&row).unwrap();

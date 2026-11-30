@@ -289,6 +289,7 @@ export async function updateAccountEdits(
     strip_fast_mode: data.strip_fast_mode,
     strip_claude_code_line: data.strip_claude_code_line,
     force_cache_ttl_1h: data.force_cache_ttl_1h,
+    request_body: data.request_body ?? null,
   }
 }
 

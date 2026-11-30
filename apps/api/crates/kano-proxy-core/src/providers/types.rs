@@ -108,14 +108,24 @@ pub struct CallExtras {
     pub edits: RequestEdits,
 }
 
-/// One candidate's request-edit switches (docs/providers.md § Request edits): the columns
-/// on its account row. A shared row is the owner's account, so it carries the owner's switches,
-/// the only ones that apply to it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// One candidate's request edits (docs/providers.md § Request edits): the columns on its
+/// account row. A shared row is the owner's account, so it carries the owner's edits, the only
+/// ones that apply to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RequestEdits {
     pub strip_fast_mode: bool,
     pub strip_claude_code_line: bool,
     pub force_cache_ttl_1h: bool,
+    /// Parsed `upstream_accounts.request_body_json` (custom endpoints and CLI providers only).
+    /// Merged into the outgoing generation body right before sending, after template expansion.
+    pub request_body: Option<Arc<Map<String, Value>>>,
+}
+
+impl RequestEdits {
+    /// Whether any switch that mutates the shared body before the adapter runs is enabled.
+    pub fn has_body_switches(&self) -> bool {
+        self.strip_fast_mode || self.strip_claude_code_line || self.force_cache_ttl_1h
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

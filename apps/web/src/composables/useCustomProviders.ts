@@ -140,6 +140,7 @@ export function useCustomProviders() {
     row.strip_fast_mode = edits.strip_fast_mode
     row.strip_claude_code_line = edits.strip_claude_code_line
     row.force_cache_ttl_1h = edits.force_cache_ttl_1h
+    row.request_body = edits.request_body
     writeCustomProvidersCache(userId.value, { providers: state.data, shared: state.shared ?? [] })
   }
 

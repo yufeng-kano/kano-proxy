@@ -1,11 +1,115 @@
 //! Per-account request edits (docs/providers.md § Request edits): "Remove fast mode", "Hide
-//! Claude Code identity" and "Keep prompt cache for 1 hour", applied by each dispatch caller to
-//! the copy of the body one candidate's call gets. The walk takes each candidate's switches from
-//! its account row.
+//! Claude Code identity", "Keep prompt cache for 1 hour", and "Custom request fields", applied
+//! by each dispatch caller or custom adapter to the copy of the body one candidate's call gets.
+//! The walk takes each candidate's edits from its account row.
 
+use once_cell::sync::Lazy;
+use regex::Regex;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::providers::types::{ChatCompletionRequest, RequestEdits};
+
+/// Serialized UTF-8 ceiling for `upstream_accounts.request_body_json` (docs/auth.md).
+pub const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;
+
+/// Template placeholder expanded inside stored custom request fields (docs/providers.md).
+pub const SESSION_ID_VAR: &str = "{{session_id}}";
+
+/// OpenAI's documented `prompt_cache_key` ceiling; reused for `{{session_id}}` normalization.
+pub const SESSION_ID_MAX_CHARS: usize = 64;
+
+static SESSION_UUID_SUFFIX: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"_session_([0-9a-fA-F-]{36})$").expect("static regex compiles"));
+
+/// Extracts the bare 36-char UUID from a Claude Code `…_session_<uuid>` identifier.
+pub fn extract_session_uuid(key: &str) -> Option<String> {
+    SESSION_UUID_SUFFIX.captures(key).map(|c| c[1].to_string())
+}
+
+/// Fits a conversation/session identifier into the 64-character ceiling shared by Codex and
+/// `{{session_id}}`: `_session_<uuid>` becomes the 36-char UUID, strings ≤ 64 chars pass through
+/// verbatim, and longer strings become a deterministic 64-char SHA-256 hex digest.
+pub fn fit_session_id(key: &str) -> String {
+    if let Some(uuid) = extract_session_uuid(key) {
+        return uuid;
+    }
+    if key.chars().count() <= SESSION_ID_MAX_CHARS {
+        return key.to_string();
+    }
+    hex::encode(Sha256::digest(key.as_bytes()))
+}
+
+/// Parses stored `request_body_json` into a non-empty JSON object; returns `None` when absent,
+/// empty (`{}`), or malformed.
+pub fn parse_request_body_json(raw: Option<&str>) -> Option<Map<String, Value>> {
+    let text = raw?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    match serde_json::from_str::<Value>(text).ok()? {
+        Value::Object(map) if !map.is_empty() => Some(map),
+        _ => None,
+    }
+}
+
+/// Merges `template` into the top level of `body` after recursively expanding `{{session_id}}`
+/// inside template strings (docs/providers.md § Request edits "Custom request fields").
+///
+/// Only `template` is scanned — existing fields on `body` (such as client messages) are never
+/// touched unless a resolved top-level key in `template` overwrites them. When `raw_session_id`
+/// is absent or blank, any template string containing `{{session_id}}` is omitted together with
+/// its enclosing object entry or array item; a non-empty nested object or array emptied by
+/// omissions is omitted in turn (explicit `{}` / `[]` literals are preserved).
+pub fn apply_request_body_template(
+    body: &mut Map<String, Value>,
+    template: &Map<String, Value>,
+    raw_session_id: Option<&str>,
+) {
+    let session = raw_session_id.map(str::trim).filter(|s| !s.is_empty()).map(fit_session_id);
+    for (key, value) in template {
+        if let Some(resolved) = expand_template_value(value, session.as_deref()) {
+            body.insert(key.clone(), resolved);
+        }
+    }
+}
+
+fn expand_template_value(value: &Value, session: Option<&str>) -> Option<Value> {
+    match value {
+        Value::String(text) => {
+            if !text.contains(SESSION_ID_VAR) {
+                return Some(Value::String(text.clone()));
+            }
+            let sid = session?;
+            Some(Value::String(text.replace(SESSION_ID_VAR, sid)))
+        }
+        Value::Object(map) => {
+            if map.is_empty() {
+                return Some(Value::Object(Map::new()));
+            }
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                if let Some(resolved) = expand_template_value(v, session) {
+                    out.insert(k.clone(), resolved);
+                }
+            }
+            (!out.is_empty()).then_some(Value::Object(out))
+        }
+        Value::Array(items) => {
+            if items.is_empty() {
+                return Some(Value::Array(Vec::new()));
+            }
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                if let Some(resolved) = expand_template_value(item, session) {
+                    out.push(resolved);
+                }
+            }
+            (!out.is_empty()).then_some(Value::Array(out))
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => Some(value.clone()),
+    }
+}
 
 /// Claude Code's identity sentences, as Claude Code 2.1.319 sends them (interactive, the Agent
 /// SDK preset, and the Agent SDK without it).
@@ -24,7 +128,7 @@ const FAST_SERVICE_TIER: &str = "priority";
 pub const BILLING_HEADER_PREFIX: &str = "x-anthropic-billing-header:";
 
 /// An Anthropic Messages / count_tokens body.
-pub fn edit_anthropic_body(body: &mut Map<String, Value>, edits: RequestEdits) {
+pub fn edit_anthropic_body(body: &mut Map<String, Value>, edits: &RequestEdits) {
     if edits.force_cache_ttl_1h {
         force_one_hour_cache(body);
     }
@@ -97,7 +201,7 @@ fn drop_leading_billing_header(body: &mut Map<String, Value>) -> bool {
 }
 
 /// A Chat Completions request, with the native Responses body it may carry for codex.
-pub fn edit_chat_request(req: &mut ChatCompletionRequest, edits: RequestEdits) {
+pub fn edit_chat_request(req: &mut ChatCompletionRequest, edits: &RequestEdits) {
     if edits.strip_fast_mode {
         strip_fast_fields(&mut req.raw_body);
         if let Some(body) = req.responses_body.as_mut() {
@@ -203,7 +307,12 @@ mod tests {
 
     const CC: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
     const BILLING: &str = "x-anthropic-billing-header: cc_version=2.1.319; cc_entrypoint=cli;";
-    const BOTH: RequestEdits = RequestEdits { strip_fast_mode: true, strip_claude_code_line: true, force_cache_ttl_1h: false };
+    const BOTH: RequestEdits = RequestEdits {
+        strip_fast_mode: true,
+        strip_claude_code_line: true,
+        force_cache_ttl_1h: false,
+        request_body: None,
+    };
 
     fn object(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap()
@@ -220,7 +329,7 @@ mod tests {
             ],
             "messages": [{ "role": "user", "content": CC }],
         }));
-        edit_anthropic_body(&mut body, BOTH);
+        edit_anthropic_body(&mut body, &BOTH);
         assert_eq!(
             Value::Object(body),
             json!({
@@ -240,12 +349,12 @@ mod tests {
                 { "type": "text", "text": BILLING },
             ],
         }));
-        edit_anthropic_body(&mut body, RequestEdits { strip_claude_code_line: true, ..Default::default() });
+        edit_anthropic_body(&mut body, &RequestEdits { strip_claude_code_line: true, ..Default::default() });
         assert_eq!(body["system"], json!([{ "type": "text", "text": "Project rules." }, { "type": "text", "text": BILLING }]));
 
         // A system left with nothing is removed entirely.
         let mut body = object(json!({ "system": [{ "type": "text", "text": BILLING }] }));
-        edit_anthropic_body(&mut body, RequestEdits { strip_claude_code_line: true, ..Default::default() });
+        edit_anthropic_body(&mut body, &RequestEdits { strip_claude_code_line: true, ..Default::default() });
         assert!(body.get("system").is_none(), "the billing block alone leaves no system");
     }
 
@@ -282,13 +391,13 @@ mod tests {
     #[test]
     fn a_system_left_empty_is_removed_and_one_that_was_empty_is_kept() {
         let mut body = object(json!({ "system": CC }));
-        edit_anthropic_body(&mut body, BOTH);
+        edit_anthropic_body(&mut body, &BOTH);
         assert!(!body.contains_key("system"));
         let mut body = object(json!({ "system": [{ "type": "text", "text": CC }] }));
-        edit_anthropic_body(&mut body, BOTH);
+        edit_anthropic_body(&mut body, &BOTH);
         assert!(!body.contains_key("system"));
         let mut body = object(json!({ "system": [] }));
-        edit_anthropic_body(&mut body, BOTH);
+        edit_anthropic_body(&mut body, &BOTH);
         assert_eq!(body.get("system"), Some(&json!([])), "nothing removed, nothing to drop");
     }
 
@@ -299,7 +408,7 @@ mod tests {
             json!({ "system": [{ "type": "text", "text": BILLING }, { "type": "text", "text": CC }] }),
         ] {
             let mut body = object(original.clone());
-            edit_anthropic_body(&mut body, RequestEdits::default());
+            edit_anthropic_body(&mut body, &RequestEdits::default());
             assert_eq!(Value::Object(body), original);
         }
         let mut req = ChatCompletionRequest {
@@ -308,7 +417,7 @@ mod tests {
             ..Default::default()
         };
         let before = req.clone();
-        edit_chat_request(&mut req, RequestEdits::default());
+        edit_chat_request(&mut req, &RequestEdits::default());
         assert_eq!((req.raw_body, req.messages), (before.raw_body, before.messages));
     }
 
@@ -334,7 +443,7 @@ mod tests {
             }))),
             ..Default::default()
         };
-        edit_chat_request(&mut req, BOTH);
+        edit_chat_request(&mut req, &BOTH);
         let kept = [json!({ "role": "system", "content": format!("{BILLING}\n\nRules.") }), user.clone()];
         assert_eq!(req.messages, kept);
         assert_eq!(req.raw_body, object(json!({ "messages": kept })));
@@ -353,12 +462,17 @@ mod tests {
     fn only_the_fast_tier_is_removed() {
         for tier in ["auto", "default", "flex"] {
             let mut req = ChatCompletionRequest { raw_body: object(json!({ "service_tier": tier })), ..Default::default() };
-            edit_chat_request(&mut req, BOTH);
+            edit_chat_request(&mut req, &BOTH);
             assert_eq!(req.raw_body.get("service_tier"), Some(&json!(tier)));
         }
     }
 
-    const ONE_HOUR: RequestEdits = RequestEdits { strip_fast_mode: false, strip_claude_code_line: false, force_cache_ttl_1h: true };
+    const ONE_HOUR: RequestEdits = RequestEdits {
+        strip_fast_mode: false,
+        strip_claude_code_line: false,
+        force_cache_ttl_1h: true,
+        request_body: None,
+    };
 
     fn cached_body() -> Map<String, Value> {
         let five = json!({ "type": "ephemeral" });
@@ -405,7 +519,7 @@ mod tests {
     #[test]
     fn the_cache_switch_gives_every_client_marker_an_hour() {
         let mut body = cached_body();
-        edit_anthropic_body(&mut body, ONE_HOUR);
+        edit_anthropic_body(&mut body, &ONE_HOUR);
         let hour = json!({ "type": "ephemeral", "ttl": "1h" });
         assert_eq!(body["cache_control"], hour, "the top-level automatic field");
         assert_eq!(body["tools"][0]["cache_control"], hour);
@@ -422,13 +536,106 @@ mod tests {
     #[test]
     fn the_cache_switch_leaves_client_data_and_everything_else_alone() {
         let mut body = cached_body();
-        edit_anthropic_body(&mut body, ONE_HOUR);
+        edit_anthropic_body(&mut body, &ONE_HOUR);
         let before = cached_body();
         assert_eq!(body["tools"][0]["input_schema"], before["tools"][0]["input_schema"], "a schema property is not a marker");
         assert_eq!(body["messages"][1], before["messages"][1], "tool_use input is the model's data");
 
         let mut untouched = cached_body();
-        edit_anthropic_body(&mut untouched, RequestEdits::default());
+        edit_anthropic_body(&mut untouched, &RequestEdits::default());
         assert_eq!(untouched, cached_body(), "off by default");
+    }
+
+    #[test]
+    fn request_body_template_expands_session_id_everywhere_and_never_touches_client_messages() {
+        let uuid = "0e35a1af-fe45-49c8-b0cc-fb1c58b1b06e";
+        let claude_code_id = format!("user_ab12_account_11111111-2222-3333-4444-555555555555_session_{uuid}");
+        let mut body = object(json!({
+            "model": "deepseek-v4",
+            "prompt_cache_retention": "5m",
+            "messages": [{ "role": "user", "content": "literal {{session_id}} in prompt" }],
+        }));
+        let template = object(json!({
+            "prompt_cache_key": "{{session_id}}",
+            "prompt_cache_retention": "24h",
+            "nested": {
+                "prefixed": "cc-{{session_id}}-end",
+                "tags": ["static", "s:{{session_id}}"],
+                "flag": false,
+                "explicit_null": null,
+            },
+        }));
+
+        apply_request_body_template(&mut body, &template, Some(&claude_code_id));
+        assert_eq!(body["prompt_cache_key"], json!(uuid));
+        assert_eq!(body["prompt_cache_retention"], json!("24h"), "top-level key overwrites existing value");
+        assert_eq!(
+            body["nested"],
+            json!({
+                "prefixed": format!("cc-{uuid}-end"),
+                "tags": ["static", format!("s:{uuid}")],
+                "flag": false,
+                "explicit_null": null,
+            })
+        );
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!("literal {{session_id}} in prompt"),
+            "client message content is never scanned"
+        );
+    }
+
+    #[test]
+    fn request_body_template_omits_unresolved_session_id_and_emptied_containers_only() {
+        let mut body = object(json!({
+            "model": "deepseek-v4",
+            "prompt_cache_key": "client-supplied",
+        }));
+        let template = object(json!({
+            "prompt_cache_key": "{{session_id}}",
+            "embedded": "prefix-{{session_id}}",
+            "prompt_cache_retention": "24h",
+            "partial_nested": { "sid": "{{session_id}}", "keep": true },
+            "only_var_nested": { "sid": "{{session_id}}" },
+            "partial_list": ["a", "{{session_id}}", "b"],
+            "only_var_list": ["{{session_id}}"],
+            "explicit_empty_obj": {},
+            "explicit_empty_list": [],
+            "explicit_null": null,
+        }));
+
+        apply_request_body_template(&mut body, &template, None);
+        assert_eq!(body["prompt_cache_key"], json!("client-supplied"), "omitted key leaves existing value untouched");
+        assert!(!body.contains_key("embedded"));
+        assert_eq!(body["prompt_cache_retention"], json!("24h"));
+        assert_eq!(body["partial_nested"], json!({ "keep": true }));
+        assert!(!body.contains_key("only_var_nested"), "non-empty object emptied by omissions is dropped");
+        assert_eq!(body["partial_list"], json!(["a", "b"]));
+        assert!(!body.contains_key("only_var_list"), "non-empty array emptied by omissions is dropped");
+        assert_eq!(body["explicit_empty_obj"], json!({}), "explicit empty object literal is preserved");
+        assert_eq!(body["explicit_empty_list"], json!([]), "explicit empty array literal is preserved");
+        assert_eq!(body["explicit_null"], Value::Null, "null is sent as null, not deletion");
+    }
+
+    #[test]
+    fn fit_session_id_matches_64_char_rule_and_hashes_long_opaque_ids() {
+        assert_eq!(fit_session_id("short-id"), "short-id");
+        let exact = "a".repeat(64);
+        assert_eq!(fit_session_id(&exact), exact);
+        let long = "x".repeat(65);
+        let hashed = fit_session_id(&long);
+        assert_eq!(hashed.len(), 64);
+        assert_eq!(hashed, fit_session_id(&long), "deterministic");
+        assert_ne!(hashed, fit_session_id(&format!("{long}y")));
+    }
+
+    #[test]
+    fn parse_request_body_json_ignores_empty_and_invalid_values() {
+        assert_eq!(parse_request_body_json(None), None);
+        assert_eq!(parse_request_body_json(Some("")), None);
+        assert_eq!(parse_request_body_json(Some("{}")), None);
+        assert_eq!(parse_request_body_json(Some("[]")), None);
+        assert_eq!(parse_request_body_json(Some("not-json")), None);
+        assert_eq!(parse_request_body_json(Some(r#"{"a":1}"#)), Some(object(json!({ "a": 1 }))));
     }
 }

@@ -26,7 +26,7 @@ use crate::logging::request_log::{log_request, LogEntry};
 use crate::logging::usage_capture::{NormalizedUsage, UsageSniffer};
 use crate::pricing::litellm::{model_price, ModelPrice};
 use crate::pool::extension::{settle_lease, AttemptLease, HeaderAudience, LeaseOutcome};
-use crate::providers::types::{AdapterError, CallExtras, ChatCompletionRequest, RequestEdits};
+use crate::providers::types::{AdapterError, CallExtras, ChatCompletionRequest};
 use crate::proxy::request_edits::{edit_anthropic_body, edit_chat_request};
 use crate::proxy::dispatch_walk::{
     recompute_unavailable_until, walk_candidates, CandidateCaller, WalkOpts, WalkOutcome,
@@ -727,11 +727,11 @@ impl CandidateCaller for ChatCaller {
     ) -> Result<Response, AdapterError> {
         // The request is copied only for a candidate that needs another model id or has request
         // edits switched on; otherwise every attempt sends the one the route built.
-        if candidate.upstream_model == self.req.upstream_model && extras.edits == RequestEdits::default() {
+        if candidate.upstream_model == self.req.upstream_model && !extras.edits.has_body_switches() {
             return candidate.adapter.chat_completions(cx, acquired, &self.req, extras).await;
         }
         let mut req = ChatCompletionRequest { upstream_model: candidate.upstream_model.clone(), ..self.req.clone() };
-        edit_chat_request(&mut req, extras.edits);
+        edit_chat_request(&mut req, &extras.edits);
         candidate.adapter.chat_completions(cx, acquired, &req, extras).await
     }
 }
@@ -817,14 +817,14 @@ impl CandidateCaller for MessagesCaller {
         // when one of those changes something.
         let edited;
         let body = if self.body.get("model").and_then(Value::as_str) == Some(candidate.upstream_model.as_str())
-            && extras.edits == RequestEdits::default()
+            && !extras.edits.has_body_switches()
         {
             &self.body
         } else {
             let mut body = self.body.clone();
             if let Value::Object(map) = &mut body {
                 map.insert("model".into(), Value::String(candidate.upstream_model.clone()));
-                edit_anthropic_body(map, extras.edits);
+                edit_anthropic_body(map, &extras.edits);
             }
             edited = body;
             &edited
