@@ -27,6 +27,7 @@ function endpoint(overrides: Partial<CustomProvider> = {}): CustomProvider {
     name: "Gateway",
     format: "anthropic",
     base_url: "https://gateway.example.com",
+    count_tokens_mode: "estimate",
     count_tokens_url: null,
     models_mode: "auto",
     manual_models: [],
@@ -259,4 +260,32 @@ it("validates custom request body drafts and picks the locale-matching docs URL"
 
   expect(requestBodyDocsHref("en")).toBe("/docs/app/providers#request-body-fields")
   expect(requestBodyDocsHref("zh-TW")).toBe("/docs/zh-TW/app/providers#request-body-fields")
+})
+
+it("shows token-count mode on OpenAI custom cards only when non-default (url or off)", async () => {
+  const est = await render(CustomProviderCard, {
+    provider: endpoint({ format: "openai", count_tokens_mode: "estimate", count_tokens_url: null }),
+  })
+  expect(est).not.toContain("Token count")
+
+  const url = await render(CustomProviderCard, {
+    provider: endpoint({
+      format: "openai",
+      count_tokens_mode: "url",
+      count_tokens_url: "https://gw.example.com/v1/messages/count_tokens",
+    }),
+  })
+  expect(url).toContain("Token count")
+  expect(url).toContain("https://gw.example.com/v1/messages/count_tokens")
+
+  const off = await render(CustomProviderCard, {
+    provider: endpoint({ format: "openai", count_tokens_mode: "off", count_tokens_url: null }),
+  })
+  expect(off).toContain("Token count")
+  expect(off).toContain(">Off<")
+
+  const anthropic = await render(CustomProviderCard, {
+    provider: endpoint({ format: "anthropic", count_tokens_mode: "off", count_tokens_url: null }),
+  })
+  expect(anthropic).not.toContain("Token count")
 })

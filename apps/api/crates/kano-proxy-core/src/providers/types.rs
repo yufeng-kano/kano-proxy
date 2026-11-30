@@ -199,6 +199,11 @@ pub trait ProviderAdapter: Send + Sync {
     fn has_count_tokens(&self) -> bool {
         false
     }
+    /// Whether Anthropic `count_tokens` should be answered locally with the in-process
+    /// `o200k_base` estimator when `has_count_tokens()` is false (docs/api.md § count_tokens).
+    fn estimate_count_tokens(&self) -> bool {
+        false
+    }
     /// Native Anthropic count_tokens (same providers as `messages`). Never streams.
     async fn count_tokens(
         &self,

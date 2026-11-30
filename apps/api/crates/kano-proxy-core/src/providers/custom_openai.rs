@@ -39,6 +39,7 @@ pub(super) const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
 pub struct CustomOpenAiAdapter {
     id: String,
     base: String,
+    count_tokens_mode: String,
     count_tokens_url: Option<String>,
     /// A CLI provider's tunnel (docs/cli.md); `None` uses `AppState::transport()`.
     transport: Option<Arc<dyn UpstreamTransport>>,
@@ -46,7 +47,13 @@ pub struct CustomOpenAiAdapter {
 
 impl CustomOpenAiAdapter {
     pub fn new(row: CustomProviderRow) -> Self {
-        Self { id: row.slug, base: row.base_url, count_tokens_url: row.count_tokens_url, transport: None }
+        Self {
+            id: row.slug,
+            base: row.base_url,
+            count_tokens_mode: row.count_tokens_mode,
+            count_tokens_url: row.count_tokens_url,
+            transport: None,
+        }
     }
 
     /// Same adapter semantics down a CLI tunnel instead of the network. A tunnel's catalog
@@ -153,7 +160,11 @@ impl ProviderAdapter for CustomOpenAiAdapter {
     }
 
     fn has_count_tokens(&self) -> bool {
-        self.count_tokens_url.is_some()
+        self.count_tokens_mode == "url" && self.count_tokens_url.is_some()
+    }
+
+    fn estimate_count_tokens(&self) -> bool {
+        self.count_tokens_mode == "estimate"
     }
 
     /// The operator's pointer to a real Anthropic-shaped count_tokens endpoint — posted to
@@ -355,6 +366,7 @@ pub(crate) mod test_support {
             name: "My Endpoint".into(),
             format: format.into(),
             base_url: base_url.into(),
+            count_tokens_mode: "estimate".into(),
             count_tokens_url: None,
             models_mode: "auto".into(),
             manual_models_json: None,
@@ -454,6 +466,7 @@ mod tests {
 
     fn adapter_with_count_tokens() -> CustomOpenAiAdapter {
         let mut row = custom_row("openai", BASE);
+        row.count_tokens_mode = "url".into();
         row.count_tokens_url = Some("https://count.example.com/anthropic/count_tokens".into());
         CustomOpenAiAdapter::new(row)
     }
@@ -886,9 +899,20 @@ mod tests {
     // count_tokens
 
     #[tokio::test]
-    async fn has_no_count_tokens_without_a_count_tokens_url() {
-        assert!(!adapter().has_count_tokens());
-        assert!(adapter_with_count_tokens().has_count_tokens());
+    async fn count_tokens_capabilities_follow_count_tokens_mode() {
+        let estimate = adapter();
+        assert!(!estimate.has_count_tokens());
+        assert!(estimate.estimate_count_tokens());
+
+        let url = adapter_with_count_tokens();
+        assert!(url.has_count_tokens());
+        assert!(!url.estimate_count_tokens());
+
+        let mut off_row = custom_row("openai", BASE);
+        off_row.count_tokens_mode = "off".into();
+        let off = CustomOpenAiAdapter::new(off_row);
+        assert!(!off.has_count_tokens());
+        assert!(!off.estimate_count_tokens());
     }
 
     #[tokio::test]

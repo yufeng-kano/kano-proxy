@@ -222,6 +222,7 @@ pub(crate) mod test_support {
                 name: &format!("{slug} endpoint"),
                 format,
                 base_url,
+                count_tokens_mode: None,
                 count_tokens_url: None,
                 models_mode: if manual_models.is_some() { "manual" } else { "auto" },
                 manual_models_json: manual_json.as_deref(),

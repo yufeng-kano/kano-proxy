@@ -53,6 +53,10 @@ pub const CORE_MIGRATIONS: &[Migration] = &[
     Migration { name: "0009_sign_in_state", sql: include_str!("../../migrations/0009_sign_in_state.sql") },
     Migration { name: "0010_account_cache_ttl", sql: include_str!("../../migrations/0010_account_cache_ttl.sql") },
     Migration { name: "0011_account_request_body", sql: include_str!("../../migrations/0011_account_request_body.sql") },
+    Migration {
+        name: "0012_custom_count_tokens_mode",
+        sql: include_str!("../../migrations/0012_custom_count_tokens_mode.sql"),
+    },
 ];
 
 pub async fn connect(database_url: &str) -> Result<PgPool, sqlx::Error> {
@@ -145,6 +149,7 @@ mod tests {
                 "0009_sign_in_state",
                 "0010_account_cache_ttl",
                 "0011_account_request_body",
+                "0012_custom_count_tokens_mode",
             ]
         );
         let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM cli_devices").fetch_all(&pool).await.unwrap();
@@ -197,6 +202,7 @@ mod tests {
                 "0009_sign_in_state",
                 "0010_account_cache_ttl",
                 "0011_account_request_body",
+                "0012_custom_count_tokens_mode",
             ]
         );
         let old = crate::db::keys::list_keys(&pool, &user.id).await.unwrap();
@@ -246,6 +252,7 @@ mod tests {
                 "0009_sign_in_state",
                 "0010_account_cache_ttl",
                 "0011_account_request_body",
+                "0012_custom_count_tokens_mode",
             ]
         );
         let row = crate::db::accounts::get_account(&pool, &user.id, "acc_old").await.unwrap().expect("the row type reads");
@@ -284,7 +291,7 @@ mod tests {
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
         assert_eq!(
             applied,
-            ["0005_account_allow_credits", "0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body"]
+            ["0005_account_allow_credits", "0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode"]
         );
         let row = crate::db::accounts::get_account(&pool, &user.id, "acc_old").await.unwrap().expect("the row type reads");
         assert!(!row.allow_credits, "existing accounts never start spending credits");
@@ -313,7 +320,7 @@ mod tests {
         let session = crate::db::sessions::insert_session(&pool, &user.id, "2030-01-01T00:00:00.000Z").await.expect("existing session");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body"]);
+        assert_eq!(applied, ["0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode"]);
         let row = crate::db::users::find_user_by_id(&pool, &user.id).await.unwrap().expect("the row type reads");
         assert_eq!((row.email.as_str(), row.created_at.as_str()), ("upgrade6@example.com", user.created_at.as_str()));
         assert_eq!((row.notice_version, row.notice_accepted_at), (None, None), "nobody has accepted yet");
@@ -345,7 +352,7 @@ mod tests {
         .expect("existing settings");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body"]);
+        assert_eq!(applied, ["0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode"]);
         let rows: Vec<(String, String, bool, bool)> = sqlx::query_as(
             "SELECT provider, strategy, strip_fast_mode, strip_claude_code_line FROM provider_settings
              WHERE user_id = $1 ORDER BY provider",
@@ -400,7 +407,7 @@ mod tests {
         .expect("existing switches");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body"]);
+        assert_eq!(applied, ["0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode"]);
         let switches = |row: &crate::db::AccountRow| (row.id.clone(), row.strip_fast_mode, row.strip_claude_code_line);
         let mut mine = Vec::new();
         for provider in ["claude-code", "codex", "my-endpoint"] {
@@ -455,7 +462,7 @@ mod tests {
         .expect("existing accounts");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body"]);
+        assert_eq!(applied, ["0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode"]);
         let benched = crate::db::accounts::get_account(&pool, &user.id, "acc_benched").await.unwrap().expect("the row type reads");
         assert_eq!(
             (benched.bench_until.as_deref(), benched.bench_reason.as_deref(), benched.refreshing_at.as_deref()),
@@ -494,7 +501,7 @@ mod tests {
         .expect("existing accounts");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0010_account_cache_ttl", "0011_account_request_body"]);
+        assert_eq!(applied, ["0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode"]);
         let cc = crate::db::accounts::get_account(&pool, &user.id, "acc_cc").await.unwrap().expect("the row type reads");
         assert!(!cc.force_cache_ttl_1h);
         assert_eq!(
@@ -531,7 +538,7 @@ mod tests {
         .expect("existing account");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0011_account_request_body"]);
+        assert_eq!(applied, ["0011_account_request_body", "0012_custom_count_tokens_mode"]);
         let gw = crate::db::accounts::get_account(&pool, &user.id, "acc_gw").await.unwrap().expect("the row type reads");
         assert_eq!(gw.request_body_json, None);
         assert_eq!((gw.strip_fast_mode, gw.strip_claude_code_line, gw.force_cache_ttl_1h), (true, false, true));
@@ -561,6 +568,44 @@ mod tests {
         .unwrap()
         .expect("cleared");
         assert_eq!(cleared.request_body_json, None);
+        assert!(migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.unwrap().is_empty(), "a restart applies nothing");
+    }
+
+    /// Upgrading a deployed 0011 schema: existing custom providers without a `count_tokens_url`
+    /// default to `'estimate'`, existing rows with a `count_tokens_url` backfill to `'url'`, and
+    /// every other column stays intact.
+    #[tokio::test]
+    async fn upgrading_to_0012_sets_estimate_default_and_backfills_url_mode() {
+        let Some(pool) = test_pool_at(&CORE_MIGRATIONS[..11]).await else { return skip_without_db() };
+        let user = insert_user_without_notice(&pool, "upgrade12@example.com").await;
+        sqlx::query(
+            "INSERT INTO custom_providers (id, user_id, slug, name, format, base_url, count_tokens_url,
+                                           models_mode, sort_order, created_at, updated_at)
+             VALUES ('cprov_est', $1, 'venice', 'Venice', 'openai', 'https://api.venice.ai/api/v1', NULL, 'auto', 1, 'x', 'x'),
+                    ('cprov_url', $1, 'gw', 'GW', 'openai', 'https://gw.example.com/v1', 'https://gw.example.com/count', 'auto', 2, 'x', 'x')",
+        )
+        .bind(&user.id)
+        .execute(&pool)
+        .await
+        .expect("existing custom providers");
+
+        let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
+        assert_eq!(applied, ["0012_custom_count_tokens_mode"]);
+
+        let est = crate::db::custom_providers::get_custom_provider_by_id(&pool, &user.id, "cprov_est")
+            .await
+            .unwrap()
+            .expect("estimate row");
+        assert_eq!(est.count_tokens_mode, "estimate");
+        assert_eq!(est.count_tokens_url, None);
+
+        let url = crate::db::custom_providers::get_custom_provider_by_id(&pool, &user.id, "cprov_url")
+            .await
+            .unwrap()
+            .expect("url row");
+        assert_eq!(url.count_tokens_mode, "url");
+        assert_eq!(url.count_tokens_url.as_deref(), Some("https://gw.example.com/count"));
+
         assert!(migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.unwrap().is_empty(), "a restart applies nothing");
     }
 }

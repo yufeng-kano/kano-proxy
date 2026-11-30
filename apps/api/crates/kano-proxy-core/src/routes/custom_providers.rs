@@ -98,6 +98,17 @@ async fn to_list_item(state: &AppState, user_id: &str, row: &CustomProviderRow) 
     Ok(list_item(row, &accounts, state.now_ms()))
 }
 
+fn is_count_tokens_mode(v: &Value) -> bool {
+    matches!(v.as_str(), Some("estimate" | "url" | "off"))
+}
+
+fn validate_count_tokens_url_value(raw: &str, opts: &UpstreamUrlCheckOpts) -> Result<String, String> {
+    if let Some(err) = validate_base_url_length(raw, "count_tokens_url") {
+        return Err(err);
+    }
+    validate_upstream_base_url(raw, &with_field(opts, "count_tokens_url"))
+}
+
 /// One provider's read shape, from its account rows (`list_accounts` order).
 fn list_item(row: &CustomProviderRow, accounts: &[AccountRow], now_ms: i64) -> Value {
     let account = accounts.first();
@@ -107,6 +118,7 @@ fn list_item(row: &CustomProviderRow, accounts: &[AccountRow], now_ms: i64) -> V
         "name": row.name,
         "format": row.format,
         "base_url": row.base_url,
+        "count_tokens_mode": row.count_tokens_mode,
         "count_tokens_url": row.count_tokens_url,
         "models_mode": row.models_mode,
         "manual_models": parse_manual_models(row.manual_models_json.as_deref()),
@@ -229,21 +241,50 @@ async fn create(
         Err(err) => return bad_request(&err),
     };
 
-    // An anthropic-format provider already derives count_tokens from base_url — setting the
-    // field there is rejected rather than silently stored.
-    let mut count_tokens_url: Option<String> = None;
-    if !count_tokens_url_raw.is_empty() {
-        if format != CustomProviderFormat::Openai {
-            return bad_request("count_tokens_url is only supported when format is \"openai\"");
+    // An anthropic-format provider already derives count_tokens from base_url — setting either
+    // count_tokens field there is rejected rather than silently stored.
+    let explicit_mode = match body.get("count_tokens_mode") {
+        None => None,
+        Some(value) => {
+            if !is_count_tokens_mode(value) {
+                return bad_request("count_tokens_mode must be 'estimate', 'url', or 'off'");
+            }
+            if format != CustomProviderFormat::Openai {
+                return bad_request("count_tokens_mode is only supported when format is \"openai\"");
+            }
+            value.as_str()
         }
-        if let Some(err) = validate_base_url_length(&count_tokens_url_raw, "count_tokens_url") {
-            return bad_request(&err);
-        }
-        match validate_upstream_base_url(&count_tokens_url_raw, &with_field(&opts, "count_tokens_url")) {
-            Ok(url) => count_tokens_url = Some(url),
-            Err(err) => return bad_request(&err),
-        }
+    };
+    if !count_tokens_url_raw.is_empty() && format != CustomProviderFormat::Openai {
+        return bad_request("count_tokens_url is only supported when format is \"openai\"");
     }
+
+    let (count_tokens_mode, count_tokens_url): (&str, Option<String>) = if format != CustomProviderFormat::Openai {
+        ("estimate", None)
+    } else {
+        match explicit_mode {
+            Some("url") => {
+                if count_tokens_url_raw.is_empty() {
+                    return bad_request("count_tokens_url is required when count_tokens_mode is \"url\"");
+                }
+                match validate_count_tokens_url_value(&count_tokens_url_raw, &opts) {
+                    Ok(url) => ("url", Some(url)),
+                    Err(err) => return bad_request(&err),
+                }
+            }
+            Some(mode) => (mode, None),
+            None => {
+                if count_tokens_url_raw.is_empty() {
+                    ("estimate", None)
+                } else {
+                    match validate_count_tokens_url_value(&count_tokens_url_raw, &opts) {
+                        Ok(url) => ("url", Some(url)),
+                        Err(err) => return bad_request(&err),
+                    }
+                }
+            }
+        }
+    };
 
     // The 20-per-user provider budget and slug namespace are shared with CLI providers — both
     // kinds resolve from the same `<slug>/<model>` position (docs/cli.md § Data model).
@@ -281,6 +322,7 @@ async fn create(
             name: &name,
             format: format.as_str(),
             base_url: &base_url,
+            count_tokens_mode: Some(count_tokens_mode),
             count_tokens_url: count_tokens_url.as_deref(),
             models_mode: models_mode.as_str().unwrap_or("auto"),
             manual_models_json: manual_models_json.as_deref(),
@@ -417,27 +459,59 @@ async fn update(
         }
     }
 
-    // Omitted keeps the stored value; "" or null clears it (the only way back to
-    // "unsupported"); a non-empty value validates and replaces it. Checked against the stored
-    // (immutable) format, not any format in this body.
-    let mut count_tokens_url: Option<Option<String>> = None;
-    if let Some(value) = body.get("count_tokens_url") {
+    // Checked against the stored (immutable) format, not any format in this body.
+    // On openai: explicit `count_tokens_mode: "url"` requires a valid `count_tokens_url` (either
+    // in this body or already stored); `"estimate"` and `"off"` clear `count_tokens_url` to null.
+    // Backward compat when `count_tokens_mode` is omitted: a non-empty `count_tokens_url` selects
+    // `"url"` and clearing it with `""`/`null` falls back to `"estimate"`.
+    let explicit_mode = match body.get("count_tokens_mode") {
+        None => None,
+        Some(value) => {
+            if !is_count_tokens_mode(value) {
+                return bad_request("count_tokens_mode must be 'estimate', 'url', or 'off'");
+            }
+            if existing.format != "openai" {
+                return bad_request("count_tokens_mode is only supported when format is \"openai\"");
+            }
+            value.as_str()
+        }
+    };
+    let parsed_url_field: Option<Option<String>> = if let Some(value) = body.get("count_tokens_url") {
         let raw = value.as_str().unwrap_or("").trim().to_string();
         if raw.is_empty() {
-            count_tokens_url = Some(None);
+            Some(None)
         } else {
             if existing.format != "openai" {
                 return bad_request("count_tokens_url is only supported when format is \"openai\"");
             }
-            if let Some(err) = validate_base_url_length(&raw, "count_tokens_url") {
-                return bad_request(&err);
-            }
-            match validate_upstream_base_url(&raw, &with_field(&opts, "count_tokens_url")) {
-                Ok(url) => count_tokens_url = Some(Some(url)),
+            match validate_count_tokens_url_value(&raw, &opts) {
+                Ok(url) => Some(Some(url)),
                 Err(err) => return bad_request(&err),
             }
         }
-    }
+    } else {
+        None
+    };
+
+    let (count_tokens_mode, count_tokens_url): (Option<&str>, Option<Option<String>>) = match explicit_mode {
+        Some("url") => {
+            let effective_url = match &parsed_url_field {
+                Some(Some(url)) => Some(url.clone()),
+                Some(None) => None,
+                None => existing.count_tokens_url.clone(),
+            };
+            if effective_url.is_none() {
+                return bad_request("count_tokens_url is required when count_tokens_mode is \"url\"");
+            }
+            (Some("url"), parsed_url_field)
+        }
+        Some(mode) => (Some(mode), Some(None)),
+        None => match parsed_url_field {
+            Some(Some(url)) => (Some("url"), Some(Some(url))),
+            Some(None) => (Some("estimate"), Some(None)),
+            None => (None, None),
+        },
+    };
 
     let mut models_mode: Option<String> = None;
     if let Some(value) = body.get("models_mode") {
@@ -485,6 +559,7 @@ async fn update(
         CustomProviderPatch {
             name: name.as_deref(),
             base_url: base_url.as_deref(),
+            count_tokens_mode,
             count_tokens_url: count_tokens_url.as_ref().map(|v| v.as_deref()),
             models_mode: models_mode.as_deref(),
             manual_models_json: manual_models_json.as_deref(),
@@ -1389,26 +1464,60 @@ mod tests {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
-    // ------------------------------------------------------------- count_tokens_url
+    // ------------------------------------------------------------- count_tokens_mode & url
 
     #[tokio::test]
-    async fn count_tokens_url_is_validated_on_create_and_only_for_the_openai_format() {
+    async fn count_tokens_mode_and_url_are_validated_on_create_and_only_for_the_openai_format() {
         let Some(pool) = test_pool().await else { return skip_without_db() };
         let state = test_state(pool.clone(), MockTransport::new());
         let (_, cookie) = signed_in(&state, "user_1@example.com").await;
 
-        let ok = created(&state, &cookie, json!({ "count_tokens_url": "https://count.example.com/anthropic/count_tokens" })).await;
+        // Default mode on openai is estimate with null url.
+        let def = created(&state, &cookie, json!({ "slug": "def-est" })).await;
+        assert_eq!(def["count_tokens_mode"], "estimate");
+        assert_eq!(def["count_tokens_url"], Value::Null);
+
+        // Explicit off mode clears any url.
+        let off = created(&state, &cookie, json!({ "slug": "mode-off", "count_tokens_mode": "off" })).await;
+        assert_eq!(off["count_tokens_mode"], "off");
+        assert_eq!(off["count_tokens_url"], Value::Null);
+
+        // Backward-compat: omitting count_tokens_mode with a URL selects "url".
+        let ok = created(&state, &cookie, json!({ "slug": "compat-url", "count_tokens_url": "https://count.example.com/anthropic/count_tokens" })).await;
+        assert_eq!(ok["count_tokens_mode"], "url");
         assert_eq!(ok["count_tokens_url"], "https://count.example.com/anthropic/count_tokens");
+
+        // Explicit url mode with a valid URL succeeds.
+        let explicit_url = created(
+            &state,
+            &cookie,
+            json!({
+                "slug": "explicit-url",
+                "count_tokens_mode": "url",
+                "count_tokens_url": "https://count.example.com/anthropic/count_tokens",
+            }),
+        )
+        .await;
+        assert_eq!(explicit_url["count_tokens_mode"], "url");
+        assert_eq!(explicit_url["count_tokens_url"], "https://count.example.com/anthropic/count_tokens");
 
         for bad in [
             json!({ "slug": "b1", "count_tokens_url": "http://count.example.com/count_tokens" }),
             json!({ "slug": "b2", "count_tokens_url": "https://127.0.0.1/count_tokens" }),
             json!({ "slug": "b3", "count_tokens_url": format!("https://count.example.com/{}", "a".repeat(290)) }),
+            json!({ "slug": "b4", "count_tokens_mode": "url" }),
+            json!({ "slug": "b5", "count_tokens_mode": "bogus" }),
             json!({
-                "slug": "b4",
+                "slug": "b6",
                 "format": "anthropic",
                 "base_url": "https://upstream.example.com",
                 "count_tokens_url": "https://count.example.com/count_tokens",
+            }),
+            json!({
+                "slug": "b7",
+                "format": "anthropic",
+                "base_url": "https://upstream.example.com",
+                "count_tokens_mode": "off",
             }),
         ] {
             let res = create_provider(&state, &cookie, bad.clone()).await;
@@ -1417,26 +1526,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn count_tokens_url_is_kept_cleared_or_replaced_on_update() {
+    async fn count_tokens_mode_and_url_transition_cleanly_on_update() {
         let Some(pool) = test_pool().await else { return skip_without_db() };
         let state = test_state(pool.clone(), MockTransport::new());
         let (_, cookie) = signed_in(&state, "user_1@example.com").await;
         let stored = "https://count.example.com/count_tokens";
 
-        for (label, patch, expected) in [
-            ("omitted keeps the stored value", json!({ "name": "Renamed" }), json!(stored)),
-            ("the empty string clears it", json!({ "count_tokens_url": "" }), Value::Null),
-            ("null clears it", json!({ "count_tokens_url": null }), Value::Null),
+        for (idx, (label, patch, expected_mode, expected_url)) in [
+            ("omitted keeps stored mode and url", json!({ "name": "Renamed" }), "url", json!(stored)),
+            ("clearing url without mode falls back to estimate", json!({ "count_tokens_url": "" }), "estimate", Value::Null),
+            ("null url without mode falls back to estimate", json!({ "count_tokens_url": null }), "estimate", Value::Null),
             (
-                "a new value replaces it",
+                "replacing url keeps url mode",
                 json!({ "count_tokens_url": "https://other.example.com/count" }),
+                "url",
                 json!("https://other.example.com/count"),
             ),
-        ] {
+            ("switching to off clears url", json!({ "count_tokens_mode": "off" }), "off", Value::Null),
+            ("switching to estimate clears url", json!({ "count_tokens_mode": "estimate" }), "estimate", Value::Null),
+            ("explicit url mode without url keeps existing url", json!({ "count_tokens_mode": "url" }), "url", json!(stored)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let id = created(
                 &state,
                 &cookie,
-                json!({ "slug": format!("s{}", label.len()), "count_tokens_url": stored }),
+                json!({ "slug": format!("s{idx}"), "count_tokens_url": stored }),
             )
             .await["id"]
                 .as_str()
@@ -1444,23 +1560,26 @@ mod tests {
                 .to_string();
             let res = call(&state, request("PUT", &format!("/api/custom-providers/{id}"), Some(&cookie), Some(patch))).await;
             assert_eq!(res.status(), StatusCode::OK, "{label}");
-            assert_eq!(body_json(res).await["count_tokens_url"], expected, "{label}");
+            let body = body_json(res).await;
+            assert_eq!(body["count_tokens_mode"], expected_mode, "{label}");
+            assert_eq!(body["count_tokens_url"], expected_url, "{label}");
         }
 
-        // An invalid non-empty value is refused, and so is any value on a stored
-        // anthropic-format provider.
+        // Switching to `url` with no stored URL and no URL in the body is refused, as is an
+        // invalid URL or setting either field on an anthropic-format provider.
         let openai = created(&state, &cookie, json!({ "slug": "openai-endpoint" })).await["id"].as_str().unwrap().to_string();
-        let res = call(
-            &state,
-            request(
-                "PUT",
-                &format!("/api/custom-providers/{openai}"),
-                Some(&cookie),
-                Some(json!({ "count_tokens_url": "https://127.0.0.1/count_tokens" })),
-            ),
-        )
-        .await;
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        for bad in [
+            json!({ "count_tokens_mode": "url" }),
+            json!({ "count_tokens_mode": "invalid" }),
+            json!({ "count_tokens_url": "https://127.0.0.1/count_tokens" }),
+        ] {
+            let res = call(
+                &state,
+                request("PUT", &format!("/api/custom-providers/{openai}"), Some(&cookie), Some(bad.clone())),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{bad} should be refused");
+        }
 
         let anthropic = created(
             &state,
@@ -1471,17 +1590,14 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        let res = call(
-            &state,
-            request(
-                "PUT",
-                &format!("/api/custom-providers/{anthropic}"),
-                Some(&cookie),
-                Some(json!({ "count_tokens_url": stored })),
-            ),
-        )
-        .await;
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        for bad in [json!({ "count_tokens_url": stored }), json!({ "count_tokens_mode": "off" })] {
+            let res = call(
+                &state,
+                request("PUT", &format!("/api/custom-providers/{anthropic}"), Some(&cookie), Some(bad.clone())),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{bad} should be refused on anthropic");
+        }
     }
 
     // ----------------------------------------------------------------- DELETE /:id

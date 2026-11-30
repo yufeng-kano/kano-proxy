@@ -2517,7 +2517,7 @@ mod tests {
                 &pool,
                 crate::db::custom_providers::NewCustomProvider {
                     user_id: &user.id, slug, name: slug, format, base_url: "https://upstream.example.com",
-                    count_tokens_url: None, models_mode: "auto", manual_models_json: None,
+                    count_tokens_mode: None, count_tokens_url: None, models_mode: "auto", manual_models_json: None,
                 },
             )
             .await

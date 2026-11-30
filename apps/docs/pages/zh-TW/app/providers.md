@@ -50,7 +50,7 @@ Providers 是連接帳號和端點的地方，負責回應你的請求。你能�
 
 ### Custom endpoints
 
-每個自訂端點一列：名稱、格式（**OpenAI** 或 **Anthropic**）、模型 id 使用的 **Model prefix**（例如 `mygw/*`）、base URL（**Endpoint**）、遮罩過的金鑰（**Key**），以及狀態 **Active** 或 **Paused**。OpenAI 格式的端點如果設了 token-count URL，會多一行 **Token count** 顯示這個網址。自訂端點沒有用量區間可以顯示。
+每個自訂端點一列：名稱、格式（**OpenAI** 或 **Anthropic**）、模型 id 使用的 **Model prefix**（例如 `mygw/*`）、base URL（**Endpoint**）、遮罩過的金鑰（**Key**），以及狀態 **Active** 或 **Paused**。OpenAI 格式的端點若將 Token 計算設為 **URL** 或 **Off**，會多一行 **Token count**；預設的 **Estimate** 模式不額外佔行。自訂端點沒有用量區間可以顯示。
 
 ### CLI providers
 
@@ -212,7 +212,11 @@ JSON 物件裡任何位置的字串——獨立值、內嵌在較長字串裡、
 
 指向私有網段、`localhost` 或這個 proxy 自己網域的 base URL 會被拒絕。要接自己電腦上的伺服器，請改用 CLI。
 
-**Token-count URL** 只有 OpenAI 格式才會出現。Claude Code 會要求計算 token 數，而 OpenAI 相容的 API 沒有這種端點。如果你的閘道同時提供 Anthropic 相容的 `/v1/messages/count_tokens`，就把它的完整網址填在這裡。網址會原封不動地使用。
+**Token counting** 只有 OpenAI 格式才會出現（Anthropic 格式本來就會把 `/v1/messages/count_tokens` 轉發到自己的 base URL）。可三選一：
+
+- **Estimate（預設）：**在代理本機用 `o200k_base` 估算文字、tool schema、文件與圖片尺寸，讓 Claude Code 的 `/context` 直接可用且不發上游請求（非 OpenAI 模型約 ±10–15% 誤差）。
+- **URL：**轉發到你填入的 Anthropic 相容 `/v1/messages/count_tokens` 完整網址（原封不動使用）。
+- **Off：**不發請求，直接回傳 `0`。
 
 自訂端點和 CLI 供應商加起來最多 20 個。
 

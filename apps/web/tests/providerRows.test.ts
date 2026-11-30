@@ -403,6 +403,7 @@ it("renders the edition's row accessory on own rows only, with the row's ids", a
     name: "Gateway",
     format: "openai",
     base_url: "https://gw.example.com/v1",
+    count_tokens_mode: "estimate",
     count_tokens_url: null,
     models_mode: "auto",
     manual_models: [],

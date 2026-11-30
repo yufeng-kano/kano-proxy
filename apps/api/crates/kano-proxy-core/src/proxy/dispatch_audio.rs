@@ -454,6 +454,7 @@ mod tests {
                     name: "custom-audio".into(),
                     format: "anthropic".into(),
                     base_url: "https://upstream.example.com".into(),
+                    count_tokens_mode: "estimate".into(),
                     count_tokens_url: None,
                     models_mode: "manual".into(),
                     manual_models_json: None,

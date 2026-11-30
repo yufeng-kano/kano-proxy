@@ -125,6 +125,7 @@ pub(crate) mod test_support {
                     name: slug,
                     format,
                     base_url,
+                    count_tokens_mode: None,
                     count_tokens_url: None,
                     models_mode: "manual",
                     manual_models_json: Some("[\"local-model\"]"),

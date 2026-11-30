@@ -235,6 +235,9 @@ export type CustomProviderFormat = "openai" | "anthropic"
 
 export type CustomProviderModelsMode = "auto" | "manual"
 
+/** How `POST /anthropic/v1/messages/count_tokens` is answered for an `openai`-format custom endpoint. */
+export type CustomProviderCountTokensMode = "estimate" | "url" | "off"
+
 /** Only two states surfaced for custom cards — no standby/unusable nuance. */
 type CustomProviderStatus = "active" | "benched"
 
@@ -283,11 +286,18 @@ export type CustomProvider = {
   format: CustomProviderFormat
   base_url: string
   /**
+   * How `POST /anthropic/v1/messages/count_tokens` is answered for `openai`-format
+   * rows (docs/providers.md § Custom endpoints): `estimate` (default, in-process
+   * `o200k_base` + image/document estimates), `url` (POST verbatim to
+   * `count_tokens_url`), or `off` (sentinel `{"input_tokens": 0}`).
+   */
+  count_tokens_mode: CustomProviderCountTokensMode
+  /**
    * Complete URL of an Anthropic-shaped `/v1/messages/count_tokens` to post to
    * verbatim — nothing is appended, unlike `base_url` (docs/providers.md
-   * § Custom endpoints). Only ever set on `openai`-format rows; `null` means
-   * `count_tokens` keeps failing for them, which is the default. Not a secret,
-   * so it is returned on read and pre-filled on edit.
+   * § Custom endpoints). Set only when `format === "openai"` and
+   * `count_tokens_mode === "url"`. Not a secret, so it is returned on read and
+   * pre-filled on edit.
    */
   count_tokens_url: string | null
   models_mode: CustomProviderModelsMode

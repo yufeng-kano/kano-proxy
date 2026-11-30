@@ -466,6 +466,7 @@ export const en = {
   "custom.field.endpoint": "Endpoint",
   "custom.field.key": "Key",
   "custom.field.countTokens": "Token count",
+  "custom.field.countTokensOff": "Off",
   // An endpoint another user shares with the viewer (docs/admin-ui.md §
   // Providers page "Shared endpoints"). Its own prefix wins every request.
   "custom.shared.unavailable": "Unavailable",
@@ -519,8 +520,17 @@ export const en = {
   "custom.dialog.modelsManualHint": "List the model ids yourself",
   "custom.dialog.manualModels": "Model ids",
   "custom.dialog.manualModelsHint": "One per line",
+  "custom.dialog.countTokensMode": "Token counting",
+  "custom.dialog.countTokensEstimate": "Estimate",
+  "custom.dialog.countTokensEstimateHint":
+    "Count tokens locally with o200k_base (approximate; includes image dimensions and documents) so Claude Code's /context works out of the box",
+  "custom.dialog.countTokensUrlMode": "URL",
+  "custom.dialog.countTokensUrlModeHint":
+    "Forward token-count requests to a gateway's Anthropic-compatible /v1/messages/count_tokens URL",
+  "custom.dialog.countTokensOff": "Off",
+  "custom.dialog.countTokensOffHint":
+    "Always answer 0 without counting or calling the upstream",
   "custom.dialog.countTokensUrl": "Token-count URL",
-  "custom.dialog.countTokensUrlOptional": "Optional",
   // A URL, not copy — `example.com` is the reserved documentation domain and
   // the path is the Anthropic wire path, so neither is translated.
   "custom.dialog.countTokensUrlPlaceholder":
@@ -528,7 +538,7 @@ export const en = {
   // Says what it buys, and that this one is the whole address: every other URL
   // field here is a base the proxy appends a path to.
   "custom.dialog.countTokensUrlHint":
-    "Claude Code asks for a token count, and an OpenAI endpoint has none — point this at an Anthropic-compatible /v1/messages/count_tokens if your gateway has one. It's used exactly as typed, with nothing added to the end. Leave it empty and that request keeps failing as it does today.",
+    "Used exactly as typed, with nothing added to the end.",
   "custom.dialog.testConnection": "Test connection",
   "custom.dialog.submitAdd": "Add endpoint",
   "custom.dialog.submitEdit": "Save changes",
@@ -540,6 +550,7 @@ export const en = {
   "custom.error.baseUrl": "Enter a base URL",
   "custom.error.baseUrlInvalid": "Enter a valid URL",
   "custom.error.baseUrlHttps": "The URL must start with https://",
+  "custom.error.countTokensUrl": "Enter a token-count URL",
   "custom.error.countTokensUrlInvalid": "Enter a valid token-count URL",
   "custom.error.countTokensUrlHttps": "The token-count URL must start with https://",
   "custom.error.apiKey": "Enter an API key",

@@ -7,6 +7,7 @@ import type {
   CliProvider,
   CreatedKey,
   CustomProvider,
+  CustomProviderCountTokensMode,
   CustomProviderFormat,
   CustomProviderModelsMode,
   CustomProvidersResponse,
@@ -352,7 +353,9 @@ export async function createCustomProvider(body: {
   format: CustomProviderFormat
   base_url: string
   api_key: string
-  /** `openai` format only; a complete URL, not a base. See docs/providers.md. */
+  /** `openai` format only; defaults to `"estimate"`. See docs/providers.md. */
+  count_tokens_mode?: CustomProviderCountTokensMode
+  /** `openai` format + `count_tokens_mode === "url"` only; a complete URL, not a base. */
   count_tokens_url?: string
   models_mode?: CustomProviderModelsMode
   manual_models?: string[]
@@ -364,11 +367,11 @@ export async function createCustomProvider(body: {
 }
 
 /**
- * Omitted/empty `api_key` keeps the stored key. `slug`/`format` are immutable.
+ * Omitted/empty `api_key` keeps the stored key. `format` is immutable.
  *
- * `count_tokens_url` does **not** follow the key's blank-means-keep rule: it
- * holds no secret, so omitting it keeps the stored value while sending `""`
- * clears it (docs/auth.md § Custom endpoint keys).
+ * `count_tokens_mode` (`openai` only): `"estimate"` and `"off"` clear any
+ * stored `count_tokens_url`; `"url"` requires a valid `count_tokens_url`
+ * (docs/auth.md § Custom endpoint keys).
  */
 export async function updateCustomProvider(
   id: string,
@@ -378,6 +381,7 @@ export async function updateCustomProvider(
     slug?: string
     base_url?: string
     api_key?: string
+    count_tokens_mode?: CustomProviderCountTokensMode
     count_tokens_url?: string
     models_mode?: CustomProviderModelsMode
     manual_models?: string[]

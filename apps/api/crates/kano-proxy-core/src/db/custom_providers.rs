@@ -18,6 +18,8 @@ pub struct CustomProviderRow {
     /// `openai` or `anthropic`.
     pub format: String,
     pub base_url: String,
+    /// `estimate` | `url` | `off` (openai format only; ignored on anthropic).
+    pub count_tokens_mode: String,
     pub count_tokens_url: Option<String>,
     /// `auto` or `manual`.
     pub models_mode: String,
@@ -75,6 +77,8 @@ pub struct NewCustomProvider<'a> {
     pub name: &'a str,
     pub format: &'a str,
     pub base_url: &'a str,
+    /// `estimate` | `url` | `off` (defaults to `"estimate"` when `None`).
+    pub count_tokens_mode: Option<&'a str>,
     pub count_tokens_url: Option<&'a str>,
     pub models_mode: &'a str,
     pub manual_models_json: Option<&'a str>,
@@ -94,15 +98,16 @@ pub async fn insert_custom_provider(
         .fetch_one(db)
         .await?;
     let sort_order = if count > 0 { max.max((count - 1) as i32) + 1 } else { 0 };
+    let count_tokens_mode = input.count_tokens_mode.unwrap_or(if input.count_tokens_url.is_some() { "url" } else { "estimate" });
     let mut tx = db.begin().await?;
     let r = sqlx::query(
         "INSERT INTO custom_providers
-         (id, user_id, slug, name, format, base_url, count_tokens_url, models_mode, manual_models_json, sort_order, created_at, updated_at)
+         (id, user_id, slug, name, format, base_url, count_tokens_mode, count_tokens_url, models_mode, manual_models_json, sort_order, created_at, updated_at)
          SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $8::text,
-                $9::text, $10::int, $11::text, $11::text
+                $9::text, $10::text, $11::int, $12::text, $12::text
          WHERE NOT EXISTS (SELECT 1 FROM cli_providers WHERE user_id = $2 AND slug = $3)
            AND ((SELECT COUNT(*) FROM cli_providers WHERE user_id = $2)
-              + (SELECT COUNT(*) FROM custom_providers WHERE user_id = $2)) < $12::bigint",
+              + (SELECT COUNT(*) FROM custom_providers WHERE user_id = $2)) < $13::bigint",
     )
     .bind(&id)
     .bind(input.user_id)
@@ -110,6 +115,7 @@ pub async fn insert_custom_provider(
     .bind(input.name)
     .bind(input.format)
     .bind(input.base_url)
+    .bind(count_tokens_mode)
     .bind(input.count_tokens_url)
     .bind(input.models_mode)
     .bind(input.manual_models_json)
@@ -137,6 +143,7 @@ pub async fn insert_custom_provider(
         name: input.name.to_string(),
         format: input.format.to_string(),
         base_url: input.base_url.to_string(),
+        count_tokens_mode: count_tokens_mode.to_string(),
         count_tokens_url: input.count_tokens_url.map(str::to_string),
         models_mode: input.models_mode.to_string(),
         manual_models_json: input.manual_models_json.map(str::to_string),
@@ -169,6 +176,7 @@ pub async fn reorder_custom_providers(db: &PgPool, user_id: &str, ordered_ids: &
 pub struct CustomProviderPatch<'a> {
     pub name: Option<&'a str>,
     pub base_url: Option<&'a str>,
+    pub count_tokens_mode: Option<&'a str>,
     pub count_tokens_url: Option<Option<&'a str>>,
     pub models_mode: Option<&'a str>,
     pub manual_models_json: Option<&'a str>,
@@ -184,13 +192,15 @@ pub async fn update_custom_provider_fields(
         "UPDATE custom_providers SET
            name = COALESCE($1, name),
            base_url = COALESCE($2, base_url),
-           models_mode = COALESCE($3, models_mode),
-           manual_models_json = COALESCE($4, manual_models_json),
-           updated_at = $5
-         WHERE id = $6",
+           count_tokens_mode = COALESCE($3, count_tokens_mode),
+           models_mode = COALESCE($4, models_mode),
+           manual_models_json = COALESCE($5, manual_models_json),
+           updated_at = $6
+         WHERE id = $7",
     )
     .bind(patch.name)
     .bind(patch.base_url)
+    .bind(patch.count_tokens_mode)
     .bind(patch.models_mode)
     .bind(patch.manual_models_json)
     .bind(&ts)
@@ -360,6 +370,7 @@ mod tests {
             name: "My endpoint",
             format: "openai",
             base_url: "https://example.test/v1",
+            count_tokens_mode: None,
             count_tokens_url: None,
             models_mode: "auto",
             manual_models_json: None,

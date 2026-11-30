@@ -368,14 +368,17 @@ pub async fn handle_anthropic_count_tokens(
         Err(err) => return ApiError::from(err).into_response(),
     };
 
-    // Providers with no upstream counting endpoint are answered locally — codex through the
-    // tokenizer, grok and url-less custom-openai with the sentinel zero. Never a 400: a failed
-    // count_tokens sends Claude Code into a parallel max_tokens:1 probe burst against the real
-    // upstream (docs/api.md § count_tokens, measured 2026-08-22).
+    // Providers with no upstream counting endpoint are answered locally — codex and OpenAI
+    // custom/CLI providers in `estimate` mode through the in-process tokenizer, grok and `off`
+    // custom-openai endpoints with the sentinel zero. Never a 400: a failed count_tokens sends
+    // Claude Code into a parallel max_tokens:1 probe burst against the real upstream
+    // (docs/api.md § count_tokens, measured 2026-08-22).
     let local_mode = if resolved.primary.is_builtin {
         ProviderId::parse(&resolved.primary.provider).and_then(count_tokens_local_mode)
     } else if resolved.primary.adapter.has_count_tokens() {
         None
+    } else if resolved.primary.adapter.estimate_count_tokens() {
+        Some(LocalCountMode::Local)
     } else {
         Some(LocalCountMode::Stub)
     };
@@ -834,7 +837,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn count_tokens_stubs_a_custom_openai_provider_with_no_count_url() {
+    async fn count_tokens_estimates_a_custom_openai_provider_by_default_and_stubs_when_off() {
         let Some(f) = fixture().await else { return skip_without_db() };
         custom_gateway(&f).await;
 
@@ -844,9 +847,40 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(body_json(response).await, json!({ "input_tokens": 0 }));
+        let tokens = body_json(response).await["input_tokens"].as_u64().expect("estimated count");
+        assert!(tokens > 0, "default estimate mode counts locally with o200k_base");
         assert_eq!(f.mock.requests().len(), 0);
         let rows = f.logs(1).await;
+        assert_eq!(rows[0]["error_code"], serde_json::Value::Null);
+
+        // Switching the endpoint to `off` returns the sentinel zero and logs `count_tokens_stub`.
+        crate::db::custom_providers::insert_custom_provider(
+            f.state.pool(),
+            crate::db::custom_providers::NewCustomProvider {
+                user_id: &f.user.id,
+                slug: "mygw-off",
+                name: "mygw-off",
+                format: "openai",
+                base_url: "https://upstream.example.com/v1",
+                count_tokens_mode: Some("off"),
+                count_tokens_url: None,
+                models_mode: "manual",
+                manual_models_json: Some("[\"local-model\"]"),
+            },
+        )
+        .await
+        .unwrap();
+        f.account("mygw-off").await;
+
+        let response = f
+            .router()
+            .oneshot(f.post("/anthropic/v1/messages/count_tokens", count_body("mygw-off/local-model")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await, json!({ "input_tokens": 0 }));
+        assert_eq!(f.mock.requests().len(), 0);
+        let rows = f.logs(2).await;
         assert_eq!(rows[0]["error_code"], "count_tokens_stub");
     }
 
@@ -1075,6 +1109,7 @@ mod provider_shape_tests {
                 name: "my-oa4",
                 format: "openai",
                 base_url: "https://upstream.example.com/v1",
+                count_tokens_mode: Some("url"),
                 count_tokens_url: Some("https://count.example.com/anthropic/count_tokens"),
                 models_mode: "manual",
                 manual_models_json: Some("[\"gpt-4o\"]"),

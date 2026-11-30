@@ -457,6 +457,7 @@ mod tests {
                 name: slug,
                 format: "openai",
                 base_url: "https://upstream.example.com/v1",
+                count_tokens_mode: None,
                 count_tokens_url: None,
                 models_mode: "auto",
                 manual_models_json: None,

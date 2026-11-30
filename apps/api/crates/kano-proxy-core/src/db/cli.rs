@@ -563,6 +563,7 @@ mod tests {
                 name: "custom",
                 format: "openai",
                 base_url: "https://example.test",
+                count_tokens_mode: None,
                 count_tokens_url: None,
                 models_mode: "auto",
                 manual_models_json: None,

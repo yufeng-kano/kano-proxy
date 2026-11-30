@@ -50,7 +50,7 @@ A row shows:
 
 ### Custom endpoints
 
-One row per custom endpoint: its name, its format (**OpenAI** or **Anthropic**), the **Model prefix** its ids use (such as `mygw/*`), the base URL (**Endpoint**), a masked key (**Key**) and a status, **Active** or **Paused**. An OpenAI-format endpoint with a token-count URL also shows that URL as **Token count**. A custom endpoint has no usage windows to show.
+One row per custom endpoint: its name, its format (**OpenAI** or **Anthropic**), the **Model prefix** its ids use (such as `mygw/*`), the base URL (**Endpoint**), a masked key (**Key**) and a status, **Active** or **Paused**. An OpenAI-format endpoint set to **URL** or **Off** for token counting also shows a **Token count** line; the default **Estimate** mode keeps the row compact. A custom endpoint has no usage windows to show.
 
 ### CLI providers
 
@@ -212,7 +212,11 @@ Rename and Remove appear only on your own accounts.
 
 A base URL that points at a private network address, `localhost`, or this proxy's own host is rejected. For a server on your own machine, use the CLI instead.
 
-**Token-count URL** appears only for the OpenAI format. Claude Code asks for a token count, and an OpenAI-compatible API has no such endpoint. If your gateway also serves an Anthropic-compatible `/v1/messages/count_tokens`, put its full address here. It is used exactly as typed.
+**Token counting** appears only for the OpenAI format (Anthropic-format endpoints already forward `/v1/messages/count_tokens` to their base URL). Choose one of three modes:
+
+- **Estimate (default):** counts text, tool schemas, documents and image dimensions in-process with `o200k_base` so Claude Code's `/context` works with no upstream call (~10–15% variance on non-OpenAI models).
+- **URL:** forwards to an Anthropic-compatible `/v1/messages/count_tokens` address that you provide (used exactly as typed).
+- **Off:** answers `0` without calling upstream.
 
 You can add up to 20 custom endpoints and CLI providers together.
 

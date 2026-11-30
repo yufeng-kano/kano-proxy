@@ -27,6 +27,7 @@ import {
 } from "@/services/api"
 import type {
   CustomProvider,
+  CustomProviderCountTokensMode,
   CustomProviderFormat,
   CustomProviderModelsMode,
   CustomProviderTestResult,
@@ -53,14 +54,19 @@ const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 
 const isEdit = computed(() => !!props.provider)
 
+function initialCountTokensMode(provider?: CustomProvider | null): CustomProviderCountTokensMode {
+  if (provider?.count_tokens_mode) return provider.count_tokens_mode
+  return provider?.count_tokens_url ? "url" : "estimate"
+}
+
 const form = reactive({
   name: props.provider?.name ?? "",
   slug: props.provider?.slug ?? "",
   format: (props.provider?.format ?? "openai") as CustomProviderFormat,
   base_url: props.provider?.base_url ?? "",
   api_key: "",
-  // Not a secret, so unlike the key it is pre-filled on edit and emptying it
-  // is how the user turns the feature back off (docs/auth.md).
+  count_tokens_mode: initialCountTokensMode(props.provider),
+  // Not a secret, so unlike the key it is pre-filled on edit.
   count_tokens_url: props.provider?.count_tokens_url ?? "",
   models_mode: (props.provider?.models_mode ?? "auto") as CustomProviderModelsMode,
 })
@@ -188,12 +194,12 @@ const slugPreview = computed(
 )
 
 /**
- * Only the OpenAI format has a token-count gap to fill — an anthropic-format
- * endpoint derives that path from its own base, and the server rejects the
- * field there. `format` is immutable once saved, so on edit this is simply the
- * saved format.
+ * Only the OpenAI format has a token-count choice — an anthropic-format
+ * endpoint derives that path from its own base, and the server rejects
+ * `count_tokens_mode` / `count_tokens_url` there. `format` is immutable once
+ * saved, so on edit this is simply the saved format.
  */
-const showCountTokensUrl = computed(() => form.format === "openai")
+const showCountTokens = computed(() => form.format === "openai")
 
 const manualModelsList = computed(() =>
   manualModelsText.value
@@ -235,11 +241,12 @@ function validate(): string | null {
     return t("custom.error.baseUrlInvalid")
   }
   if (!isEdit.value && !form.api_key.trim()) return t("custom.error.apiKey")
-  // Optional, and only ever sent for the OpenAI format — but when it is filled
-  // in it gets the same shape check as the base URL. The server is still the
-  // authority (host and scheme rules live there).
-  const countTokensUrl = form.count_tokens_url.trim()
-  if (showCountTokensUrl.value && countTokensUrl) {
+  // Only applicable to OpenAI format; when `url` mode is picked, a valid https
+  // URL is required. The server is still the authority (host and scheme rules
+  // live there).
+  if (showCountTokens.value && form.count_tokens_mode === "url") {
+    const countTokensUrl = form.count_tokens_url.trim()
+    if (!countTokensUrl) return t("custom.error.countTokensUrl")
     try {
       if (new URL(countTokensUrl).protocol !== "https:") {
         return t("custom.error.countTokensUrlHttps")
@@ -303,9 +310,12 @@ async function submit() {
       }
       // Blank means keep: only a typed key is ever sent.
       if (form.api_key.trim()) body.api_key = form.api_key
-      // The opposite convention, on purpose: this one is readable data, so the
-      // field is always sent and an empty string is what clears a stored value.
-      if (showCountTokensUrl.value) body.count_tokens_url = form.count_tokens_url.trim()
+      if (showCountTokens.value) {
+        body.count_tokens_mode = form.count_tokens_mode
+        if (form.count_tokens_mode === "url") {
+          body.count_tokens_url = form.count_tokens_url.trim()
+        }
+      }
       await updateCustomProvider(props.provider.id, body)
     } else {
       await createCustomProvider({
@@ -314,11 +324,13 @@ async function submit() {
         format: form.format,
         base_url: form.base_url.trim(),
         api_key: form.api_key,
-        // Nothing to clear on create, and a value typed before the format was
-        // switched to anthropic must not travel with it.
-        count_tokens_url: showCountTokensUrl.value
-          ? form.count_tokens_url.trim() || undefined
-          : undefined,
+        // Nothing sent for anthropic; values typed before switching format must
+        // not travel with it.
+        count_tokens_mode: showCountTokens.value ? form.count_tokens_mode : undefined,
+        count_tokens_url:
+          showCountTokens.value && form.count_tokens_mode === "url"
+            ? form.count_tokens_url.trim()
+            : undefined,
         models_mode: form.models_mode,
         manual_models: form.models_mode === "manual" ? manualModelsList.value : undefined,
       })
@@ -470,14 +482,14 @@ async function submit() {
       <fieldset class="fieldset">
         <legend class="field-label">{{ t("custom.dialog.models") }}</legend>
         <div class="modes">
-          <label class="mode">
+          <label class="mode" :class="{ selected: form.models_mode === 'auto' }">
             <input v-model="form.models_mode" type="radio" name="cp-models-mode" value="auto" />
             <span class="mode-text">
               <span class="mode-title">{{ t("custom.dialog.modelsAuto") }}</span>
               <span class="mode-hint">{{ t("custom.dialog.modelsAutoHint") }}</span>
             </span>
           </label>
-          <label class="mode">
+          <label class="mode" :class="{ selected: form.models_mode === 'manual' }">
             <input v-model="form.models_mode" type="radio" name="cp-models-mode" value="manual" />
             <span class="mode-text">
               <span class="mode-title">{{ t("custom.dialog.modelsManual") }}</span>
@@ -504,12 +516,53 @@ async function submit() {
       </FormField>
 
       <!-- OpenAI format only: an anthropic-format endpoint already derives this
-           path from its base URL, and the server rejects the field there. -->
+           path from its base URL, and the server rejects these fields there. -->
+      <fieldset v-if="showCountTokens" class="fieldset">
+        <legend class="field-label">{{ t("custom.dialog.countTokensMode") }}</legend>
+        <div class="modes">
+          <label class="mode" :class="{ selected: form.count_tokens_mode === 'estimate' }">
+            <input
+              v-model="form.count_tokens_mode"
+              type="radio"
+              name="cp-count-tokens-mode"
+              value="estimate"
+            />
+            <span class="mode-text">
+              <span class="mode-title">{{ t("custom.dialog.countTokensEstimate") }}</span>
+              <span class="mode-hint">{{ t("custom.dialog.countTokensEstimateHint") }}</span>
+            </span>
+          </label>
+          <label class="mode" :class="{ selected: form.count_tokens_mode === 'url' }">
+            <input
+              v-model="form.count_tokens_mode"
+              type="radio"
+              name="cp-count-tokens-mode"
+              value="url"
+            />
+            <span class="mode-text">
+              <span class="mode-title">{{ t("custom.dialog.countTokensUrlMode") }}</span>
+              <span class="mode-hint">{{ t("custom.dialog.countTokensUrlModeHint") }}</span>
+            </span>
+          </label>
+          <label class="mode" :class="{ selected: form.count_tokens_mode === 'off' }">
+            <input
+              v-model="form.count_tokens_mode"
+              type="radio"
+              name="cp-count-tokens-mode"
+              value="off"
+            />
+            <span class="mode-text">
+              <span class="mode-title">{{ t("custom.dialog.countTokensOff") }}</span>
+              <span class="mode-hint">{{ t("custom.dialog.countTokensOffHint") }}</span>
+            </span>
+          </label>
+        </div>
+      </fieldset>
+
       <FormField
-        v-if="showCountTokensUrl"
+        v-if="showCountTokens && form.count_tokens_mode === 'url'"
         v-slot="field"
         :label="t('custom.dialog.countTokensUrl')"
-        :optional-text="t('custom.dialog.countTokensUrlOptional')"
         :hint="t('custom.dialog.countTokensUrlHint')"
       >
         <TextInput
@@ -625,7 +678,7 @@ async function submit() {
 
 /* The whole row reads as selected, not just the dot — a 13px radio is a small
    target for "which mode is this endpoint in". */
-.mode:has(input:checked) {
+.mode.selected {
   border-color: var(--ring-border);
   background: var(--surface-2);
 }

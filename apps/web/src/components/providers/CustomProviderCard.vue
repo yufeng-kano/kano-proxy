@@ -69,13 +69,21 @@ const formatLabel = computed(() =>
 const modelPrefix = computed(() => `${props.provider.slug}/*`)
 
 /**
- * The complete token-count URL, shown only when an OpenAI-format endpoint has
- * one — anthropic rows derive that path from their base and never carry the
- * field (docs/providers.md § Custom endpoints).
+ * Non-default token-count mode for OpenAI-format rows (docs/admin-ui.md §
+ * Providers page): hidden on the default `estimate` (and on anthropic rows,
+ * which always derive count_tokens from base_url), shown for `url` (the URL
+ * itself) and `off`.
  */
-const countTokensUrl = computed(() =>
-  props.provider.format === "openai" ? props.provider.count_tokens_url || null : null,
-)
+const countTokensDetail = computed<{ kind: "url"; url: string } | { kind: "off" } | null>(() => {
+  if (props.provider.format !== "openai") return null
+  const mode =
+    props.provider.count_tokens_mode ?? (props.provider.count_tokens_url ? "url" : "estimate")
+  if (mode === "url" && props.provider.count_tokens_url) {
+    return { kind: "url", url: props.provider.count_tokens_url }
+  }
+  if (mode === "off") return { kind: "off" }
+  return null
+})
 
 /**
  * Headline of a finished test: the count when the endpoint reported one.
@@ -257,13 +265,19 @@ async function runTest() {
           <code class="mono truncate" :title="provider.base_url">{{ provider.base_url }}</code>
         </dd>
       </div>
-      <!-- Only when the operator configured one: an unset field is the common
-           case and must not leave a permanent empty row behind
+      <!-- Only when non-default (`url` or `off`): default `estimate` stays
+           quiet so the common case doesn't add an extra row
            (docs/admin-ui.md § Providers page). -->
-      <div v-if="countTokensUrl" class="detail">
+      <div v-if="countTokensDetail" class="detail">
         <dt>{{ t("custom.field.countTokens") }}</dt>
         <dd>
-          <code class="mono truncate" :title="countTokensUrl">{{ countTokensUrl }}</code>
+          <code
+            v-if="countTokensDetail.kind === 'url'"
+            class="mono truncate"
+            :title="countTokensDetail.url"
+            >{{ countTokensDetail.url }}</code
+          >
+          <span v-else>{{ t("custom.field.countTokensOff") }}</span>
         </dd>
       </div>
       <div class="detail">

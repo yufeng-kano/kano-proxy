@@ -21,6 +21,7 @@ fn pseudo_custom_row(row: &CliProviderRow) -> CustomProviderRow {
         name: row.name.clone(),
         format: row.format.clone(),
         base_url: String::new(),
+        count_tokens_mode: "estimate".into(),
         count_tokens_url: None,
         models_mode: "manual".into(),
         manual_models_json: row.models_json.clone(),
