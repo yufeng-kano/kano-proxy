@@ -881,7 +881,8 @@ mod tests {
         assert_eq!(body_json(response).await, json!({ "input_tokens": 0 }));
         assert_eq!(f.mock.requests().len(), 0);
         let rows = f.logs(2).await;
-        assert_eq!(rows[0]["error_code"], "count_tokens_stub");
+        let off_row = rows.iter().find(|r| r["provider"] == "mygw-off").expect("off log row");
+        assert_eq!(off_row["error_code"], "count_tokens_stub");
     }
 
     #[tokio::test]
