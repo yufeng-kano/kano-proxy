@@ -528,24 +528,6 @@ async function onResumeCustom(provider: CustomProvider) {
   }
 }
 
-/**
- * An endpoint's own switches, on its one account row, written by the account
- * route under its slug (docs/auth.md). The card offers them only when that
- * row exists.
- */
-async function onCustomEdits(provider: CustomProvider, patch: Partial<RequestEdits>) {
-  if (!provider.account_id) return
-  customBusyId.value = provider.id
-  actionError.value = null
-  try {
-    customProviders.setEdits(provider.id, await updateAccountEdits(provider.slug, provider.account_id, patch))
-  } catch {
-    actionError.value = t("custom.error.settings")
-  } finally {
-    customBusyId.value = null
-  }
-}
-
 async function onRemoveCustomProvider(provider: CustomProvider) {
   const confirmed = await confirm({
     title: t("custom.removeTitle", { name: provider.name }),
@@ -629,7 +611,7 @@ async function onRemoveCustomProvider(provider: CustomProvider) {
                while open, so it is visible as one too. -->
           <AppButton
             v-if="byProvider[pid].data?.accounts.length"
-            icon-only
+            :icon-only="!isEditing(pid)"
             :variant="isEditing(pid) ? 'primary' : 'secondary'"
             :label="
               isEditing(pid)
@@ -640,6 +622,7 @@ async function onRemoveCustomProvider(provider: CustomProvider) {
             @click="toggleEditing(pid)"
           >
             <template #icon><ActionIcon :name="isEditing(pid) ? 'check' : 'edit'" /></template>
+            <template v-if="isEditing(pid)">{{ t("action.done") }}</template>
           </AppButton>
         </template>
 
@@ -732,7 +715,7 @@ async function onRemoveCustomProvider(provider: CustomProvider) {
           </AppButton>
           <AppButton
             v-if="customProviders.state.data?.length"
-            icon-only
+            :icon-only="!isEditing(CUSTOM)"
             :variant="isEditing(CUSTOM) ? 'primary' : 'secondary'"
             :label="
               isEditing(CUSTOM)
@@ -743,6 +726,7 @@ async function onRemoveCustomProvider(provider: CustomProvider) {
             @click="toggleEditing(CUSTOM)"
           >
             <template #icon><ActionIcon :name="isEditing(CUSTOM) ? 'check' : 'edit'" /></template>
+            <template v-if="isEditing(CUSTOM)">{{ t("action.done") }}</template>
           </AppButton>
         </template>
 
@@ -776,7 +760,6 @@ async function onRemoveCustomProvider(provider: CustomProvider) {
               @resume="onResumeCustom(provider)"
               @edit="openEditCustomDialog(provider)"
               @remove="onRemoveCustomProvider(provider)"
-              @edits="onCustomEdits(provider, $event)"
               @move-up="moveCustomProvider(index, index - 1)"
               @move-down="moveCustomProvider(index, index + 1)"
               @drag-start="onCustomDragStart(provider.id)"

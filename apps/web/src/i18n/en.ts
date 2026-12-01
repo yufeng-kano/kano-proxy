@@ -85,6 +85,7 @@ export const en = {
   "action.edit": "Edit",
   "action.search": "Search",
   "action.done": "Done",
+  "action.save": "Save",
 
   // --- Shared states ------------------------------------------------------
   "state.copyFailed": "Couldn't copy to the clipboard",
@@ -480,6 +481,12 @@ export const en = {
   "custom.test.sample": "For example: {models}",
   "custom.dialog.addTitle": "Add endpoint",
   "custom.dialog.editTitle": "Edit endpoint",
+  // The dialog's two faces under one Save. Request is where this endpoint's
+  // switches and custom request fields live (docs/admin-ui.md § Providers page).
+  "custom.dialog.settings": "Endpoint settings",
+  "custom.dialog.tabConnection": "Connection",
+  "custom.dialog.tabRequest": "Request",
+  "custom.dialog.tabRequestCount": "Request ({count})",
   "custom.dialog.format": "API format",
   "custom.dialog.formatOpenAI": "OpenAI",
   "custom.dialog.formatAnthropic": "Anthropic",
@@ -559,6 +566,10 @@ export const en = {
   "custom.error.remove": "Couldn't remove the endpoint",
   "custom.error.load": "Couldn't load your endpoints",
   "custom.error.settings": "Couldn't change the endpoint's setting",
+  "custom.error.requestDraft": "Fix the custom request fields before saving.",
+  // The connection write landed; only the PATCH on its account row failed.
+  "custom.error.saveRequestEdits":
+    "Endpoint saved, but its request edits weren't. Try saving again.",
 
   // --- Models -------------------------------------------------------------
   "models.title": "Models",
@@ -726,14 +737,14 @@ export const en = {
   "cli.providers.model.count_one": "{count} model",
   "cli.providers.model.count_other": "{count} models",
   "cli.providers.noModels": "No models reported yet",
-  "cli.providers.renameName": "Rename {name}",
+  "cli.providers.editName": "Edit {name}",
   "cli.providers.removeName": "Remove {name}",
   "cli.providers.removeTitle": "Remove \"{name}\"?",
   "cli.providers.removeConfirm": "Requests to {slug}/… stop resolving immediately.",
   "cli.providers.empty.title": "No CLI providers yet",
   "cli.providers.empty.body":
     "Register a local endpoint with kano-proxy tunnel add, then run kano-proxy tunnel start. Sign the machine in first from Access › Devices.",
-  "cli.rename.title": "Rename provider",
+  "cli.edit.title": "Edit CLI provider",
   "cli.rename.deviceTitle": "Rename device",
   "cli.rename.label": "Display name",
   "cli.empty.title": "Bring your local models",
@@ -749,6 +760,8 @@ export const en = {
   "cli.error.renameDevice": "Couldn't rename the device",
   "cli.error.remove": "Couldn't remove the provider",
   "cli.error.settings": "Couldn't change the provider's setting",
+  // The rename landed; only the PATCH on its account row failed.
+  "cli.error.saveEdits": "Provider renamed, but its request edits weren't saved.",
   // --- CLI authorize view --------------------------------------------------
   "cli.authorize.title": "Authorize CLI device",
   "cli.authorize.question": "Sign in the device \"{device}\"?",

@@ -6,6 +6,11 @@
  *
  * Presentational: whoever owns the provider's data writes the change through
  * `PATCH /api/providers/:slug/accounts/:account_id`, and `busy` covers that write.
+ *
+ * `embedded` is the dialog's mode: the parent owns the draft string through
+ * `v-model:draft`, the local Save / Clear buttons are gone (the dialog's one
+ * footer button saves both tabs), and the JSON validation still runs here so a
+ * malformed draft is named at the field.
  */
 import { computed, ref, useId, watch } from "vue"
 import AppButton from "@/components/ui/AppButton.vue"
@@ -21,11 +26,18 @@ const props = withDefaults(
   defineProps<{
     value?: RequestBodyFields | null
     busy?: boolean
+    /** The dialog's mode: the parent owns the draft and there is no local Save. */
+    embedded?: boolean
+    /** The parent-owned draft, as the raw textarea string (`v-model:draft`). */
+    draft?: string
   }>(),
-  { value: null, busy: false },
+  { value: null, busy: false, embedded: false, draft: undefined },
 )
 
-const emit = defineEmits<{ save: [value: RequestBodyFields | null] }>()
+const emit = defineEmits<{
+  save: [value: RequestBodyFields | null]
+  "update:draft": [value: string]
+}>()
 
 const { t, locale } = useI18n()
 const inputId = useId()
@@ -42,10 +54,26 @@ function canonical(body: RequestBodyFields | null | undefined): string {
 }
 
 const storedValue = computed(() => props.value ?? null)
-const draft = ref(formatBody(storedValue.value))
+const localDraft = ref(formatBody(storedValue.value))
+
+/**
+ * One draft in both modes: standalone writes the local ref, embedded hands the
+ * string up. `draft !== undefined` rather than truthiness — an empty draft is a
+ * value the parent has.
+ */
+const draft = computed({
+  get: () => (props.draft !== undefined ? props.draft : localDraft.value),
+  set: (next: string) => {
+    if (props.draft !== undefined) emit("update:draft", next)
+    else localDraft.value = next
+  },
+})
 
 watch(storedValue, (next) => {
-  draft.value = formatBody(next)
+  // Embedded keeps the parent's draft: replacing what the user is typing from a
+  // background poll would undo it.
+  if (props.embedded) return
+  localDraft.value = formatBody(next)
 })
 
 const docsHref = computed(() => requestBodyDocsHref(locale.value))
@@ -135,7 +163,7 @@ function onClear() {
         {{ t("providers.edits.bodyInsertSession") }}
       </button>
 
-      <div class="actions">
+      <div v-if="!embedded" class="actions">
         <AppButton
           v-if="value !== null || draft.trim().length > 0"
           size="sm"
@@ -176,7 +204,7 @@ function onClear() {
 }
 
 .title {
-  font-size: var(--text-base);
+  font-size: var(--text-sm);
   font-weight: var(--weight-medium);
   color: var(--text);
 }
@@ -195,7 +223,7 @@ function onClear() {
 .hint {
   margin: 0;
   color: var(--muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   line-height: 1.5;
 }
 

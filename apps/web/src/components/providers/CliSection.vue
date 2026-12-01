@@ -5,8 +5,12 @@
  * lives on the Access page beside the keys it mints. No create flow: creation
  * is `kano-proxy tunnel add`'s job, and the empty state says so. Row actions
  * sit behind the card's edit gate, same convention as the page's other
- * sections, and so do each provider's request-edit switches, in one block
- * under the table.
+ * sections.
+ *
+ * The pencil opens one **Edit CLI provider** dialog holding the display name
+ * and the provider's request edits. There is no expanding block under the
+ * table: the list keeps its height with the gate open or closed, like the
+ * custom endpoints.
  *
  * Data comes from the shared useCli singleton; the page owns loading and
  * polling, this component only renders and mutates. Its handle is scoped to
@@ -14,8 +18,6 @@
  * user's cache.
  */
 import { computed, ref } from "vue"
-import RequestBodyEditor from "@/components/providers/RequestBodyEditor.vue"
-import RequestEditSwitches from "@/components/providers/RequestEditSwitches.vue"
 import ActionIcon from "@/components/ui/ActionIcon.vue"
 import AppButton from "@/components/ui/AppButton.vue"
 import AppCard from "@/components/ui/AppCard.vue"
@@ -24,31 +26,26 @@ import Banner from "@/components/ui/Banner.vue"
 import DataTable from "@/components/ui/DataTable.vue"
 import type { Column } from "@/components/ui/DataTable.vue"
 import EmptyState from "@/components/ui/EmptyState.vue"
-import FormField from "@/components/ui/FormField.vue"
-import Modal from "@/components/ui/Modal.vue"
-import TextInput from "@/components/ui/TextInput.vue"
+import EditCliProviderDialog from "@/components/providers/EditCliProviderDialog.vue"
 import { useAuth } from "@/composables/useAuth"
 import { useCli } from "@/composables/useCli"
 import { useConfirm } from "@/composables/useConfirm"
 import { useI18n } from "@/i18n"
-import { deleteCliProvider, renameCliProvider, updateAccountEdits } from "@/services/api"
-import type { CliProvider, RequestEdits } from "@/types"
+import { deleteCliProvider } from "@/services/api"
+import type { CliProvider } from "@/types"
 
 const { t, format } = useI18n()
 const confirm = useConfirm()
 const { user } = useAuth()
-const { state, load, setUserId, setEdits } = useCli()
+const { state, load, setUserId } = useCli()
 setUserId(user.value?.id ?? null)
 
 const error = ref<string | null>(null)
 const editing = ref(false)
 const busyId = ref<string | null>(null)
-/** The provider with a switch write in flight. Not `busyId`: that one spins the row's Remove. */
-const settingsBusyId = ref<string | null>(null)
 
-const renaming = ref<CliProvider | null>(null)
-const renameValue = ref("")
-const renameSaving = ref(false)
+/** The provider whose Edit dialog is open. */
+const editingProvider = ref<CliProvider | null>(null)
 
 const providers = computed<CliProvider[]>(() => state.providers ?? [])
 
@@ -58,31 +55,9 @@ const columns = computed<Column<CliProvider>[]>(() => [
   { key: "models", header: t("cli.providers.column.models") },
   { key: "device", header: t("cli.providers.column.device"), hideOnMobile: true },
   ...(editing.value
-    ? [{ key: "actions", header: "", srHeader: t("action.edit"), align: "end" as const, width: "148px" }]
+    ? [{ key: "actions", header: "", srHeader: t("action.edit"), align: "end" as const, width: "96px" }]
     : []),
 ])
-
-function openRename(row: CliProvider) {
-  renaming.value = row
-  renameValue.value = row.name
-}
-
-async function saveRename() {
-  const target = renaming.value
-  const name = renameValue.value.trim()
-  if (!target || !name) return
-  renameSaving.value = true
-  error.value = null
-  try {
-    await renameCliProvider(target.id, name)
-    renaming.value = null
-    await load({ refresh: true })
-  } catch {
-    error.value = t("cli.error.rename")
-  } finally {
-    renameSaving.value = false
-  }
-}
 
 async function onRemove(provider: CliProvider) {
   const confirmed = await confirm({
@@ -103,20 +78,9 @@ async function onRemove(provider: CliProvider) {
   }
 }
 
-/**
- * A provider's own switches, on its one internal account row, written by the
- * account route under its slug (docs/auth.md).
- */
-async function onEdits(provider: CliProvider, accountId: string, patch: Partial<RequestEdits>) {
-  settingsBusyId.value = provider.id
-  error.value = null
-  try {
-    setEdits(provider.id, await updateAccountEdits(provider.slug, accountId, patch))
-  } catch {
-    error.value = t("cli.error.settings")
-  } finally {
-    settingsBusyId.value = null
-  }
+/** The dialog reports a save even when only its request-edit half failed. */
+async function onProviderSaved() {
+  await load({ refresh: true })
 }
 
 function modelsCell(provider: CliProvider): string {
@@ -138,10 +102,11 @@ function modelsCell(provider: CliProvider): string {
   <AppCard flush :title="t('cli.providers.title')">
     <template #actions>
       <!-- One gate for the whole section. aria-pressed: the same control
-           opens and closes it, so its state must be audible as one. -->
+           opens and closes it, so its state must be audible as one; open it
+           carries the word Done, so the exit is never a bare glyph. -->
       <AppButton
         v-if="providers.length"
-        icon-only
+        :icon-only="!editing"
         :variant="editing ? 'primary' : 'secondary'"
         :label="
           editing
@@ -152,6 +117,7 @@ function modelsCell(provider: CliProvider): string {
         @click="editing = !editing"
       >
         <template #icon><ActionIcon :name="editing ? 'check' : 'edit'" /></template>
+        <template v-if="editing">{{ t("action.done") }}</template>
       </AppButton>
     </template>
 
@@ -209,8 +175,9 @@ function modelsCell(provider: CliProvider): string {
           <AppButton
             icon-only
             variant="ghost"
-            :label="t('cli.providers.renameName', { name: row.name })"
-            @click="openRename(row)"
+            :label="t('cli.providers.editName', { name: row.name })"
+            :disabled="busyId === row.id"
+            @click="editingProvider = row"
           >
             <template #icon><ActionIcon name="edit" /></template>
           </AppButton>
@@ -226,57 +193,14 @@ function modelsCell(provider: CliProvider): string {
         </div>
       </template>
     </DataTable>
-
-    <!-- Under the table rather than in it: two switches with a line each do
-         not fit a cell. One group per provider, named after it, since every
-         group offers the same two switches. -->
-    <div v-if="editing && providers.some((p) => p.account_id)" class="edits">
-      <template v-for="row in providers" :key="row.id">
-        <!-- A provider whose account row is missing has nowhere to store
-             its switches, so it gets no group. -->
-        <div v-if="row.account_id" class="edit" role="group" :aria-label="row.name">
-          <span class="edit-name">
-            {{ row.name }}
-            <code class="mono slug">{{ row.slug }}/*</code>
-          </span>
-          <RequestEditSwitches
-            :strip-fast-mode="row.strip_fast_mode"
-            :strip-claude-code-line="row.strip_claude_code_line"
-            :fast-mode-hint="t('providers.edits.fastModeHintEndpoint')"
-            :line-hint="t('providers.edits.lineHintEndpoint')"
-            :force-cache-ttl1h="row.force_cache_ttl_1h"
-            :cache-hint="row.format === 'anthropic' ? t('providers.edits.cacheHintEndpoint') : undefined"
-            :busy="settingsBusyId === row.id"
-            @change="onEdits(row, row.account_id, $event)"
-          />
-          <RequestBodyEditor
-            :value="row.request_body"
-            :busy="settingsBusyId === row.id"
-            @save="onEdits(row, row.account_id, { request_body: $event })"
-          />
-        </div>
-      </template>
-    </div>
   </AppCard>
 
-  <Modal v-if="renaming" :title="t('cli.rename.title')" @close="renaming = null">
-    <form class="rename-form" @submit.prevent="saveRename">
-      <FormField v-slot="field" :label="t('cli.rename.label')">
-        <TextInput
-          :id="field.id"
-          v-model="renameValue"
-          :described-by="field.describedBy"
-          :disabled="renameSaving"
-        />
-      </FormField>
-      <div class="rename-actions">
-        <AppButton variant="ghost" @click="renaming = null">{{ t("action.cancel") }}</AppButton>
-        <AppButton variant="primary" type="submit" :loading="renameSaving">
-          {{ t("action.done") }}
-        </AppButton>
-      </div>
-    </form>
-  </Modal>
+  <EditCliProviderDialog
+    v-if="editingProvider"
+    :provider="editingProvider"
+    @close="editingProvider = null"
+    @saved="onProviderSaved"
+  />
 </template>
 
 <style scoped>
@@ -342,46 +266,5 @@ function modelsCell(provider: CliProvider): string {
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-1);
-}
-
-.edits {
-  display: grid;
-  border-top: 1px solid var(--border);
-  background: var(--surface-2);
-}
-
-.edit {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4) var(--space-5);
-}
-
-.edit + .edit {
-  border-top: 1px solid var(--border);
-}
-
-.edit-name {
-  display: inline-flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-}
-
-@media (max-width: 640px) {
-  .edit {
-    padding: var(--space-4);
-  }
-}
-
-.rename-form {
-  display: grid;
-  gap: var(--space-4);
-}
-
-.rename-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
 }
 </style>

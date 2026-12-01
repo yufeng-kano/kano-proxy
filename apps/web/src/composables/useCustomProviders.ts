@@ -5,7 +5,7 @@ import {
   readCustomProvidersCache,
   writeCustomProvidersCache,
 } from "@/services/cache"
-import type { CustomProvider, RequestEdits, SharedCustomProvider } from "@/types"
+import type { CustomProvider, SharedCustomProvider } from "@/types"
 
 type CustomProvidersState = {
   data: CustomProvider[] | null
@@ -129,26 +129,10 @@ export function useCustomProviders() {
     }
   }
 
-  /**
-   * Records the switches a write just saved on that endpoint's row, and
-   * re-caches the list: the write's response is the stored truth, and a
-   * re-fetch whose failure kept the old cache would paint the switch back.
-   */
-  function setEdits(id: string, edits: RequestEdits) {
-    const row = state.data?.find((p) => p.id === id)
-    if (!row || !state.data) return
-    row.strip_fast_mode = edits.strip_fast_mode
-    row.strip_claude_code_line = edits.strip_claude_code_line
-    row.force_cache_ttl_1h = edits.force_cache_ttl_1h
-    row.request_body = edits.request_body
-    writeCustomProvidersCache(userId.value, { providers: state.data, shared: state.shared ?? [] })
-  }
-
   return {
     state,
     setUserId,
     load,
     reorder,
-    setEdits,
   }
 }

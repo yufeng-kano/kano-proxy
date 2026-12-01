@@ -1,23 +1,48 @@
 import { afterEach, expect, it, vi } from "vitest"
 import { createSSRApp, h, type Component } from "vue"
-import { renderToString } from "vue/server-renderer"
+import { renderToString, type SSRContext } from "vue/server-renderer"
+import CustomProviderDialog from "@/components/CustomProviderDialog.vue"
 import AccountCard from "@/components/providers/AccountCard.vue"
 import CustomProviderCard from "@/components/providers/CustomProviderCard.vue"
+import EditCliProviderDialog from "@/components/providers/EditCliProviderDialog.vue"
 import RequestBodyEditor from "@/components/providers/RequestBodyEditor.vue"
 import {
   MAX_REQUEST_BODY_BYTES,
   parseRequestBodyDraft,
   requestBodyDocsHref,
 } from "@/components/providers/requestBody"
+import { requestEditSnapshot, requestEditsPatch } from "@/components/providers/requestEdits"
 import RequestEditSwitches from "@/components/providers/RequestEditSwitches.vue"
 import { updateAccountEdits } from "@/services/api"
-import type { CustomProvider, ProviderAccount } from "@/types"
+import type { CliProvider, CustomProvider, ProviderAccount } from "@/types"
 
 // Server-rendered like providerRows.test.ts: the app has no DOM test
 // environment, and what these pin is which switches and tags a row shows.
+// Dialogs teleport to <body>, so their markup lands in the SSR context.
 
 async function render(component: Component, props: Record<string, unknown>) {
-  return renderToString(createSSRApp({ render: () => h(component, props) }))
+  const ctx: SSRContext = {}
+  const html = await renderToString(createSSRApp({ render: () => h(component, props) }), ctx)
+  return html + Object.values(ctx.teleports ?? {}).join("")
+}
+
+function cliProvider(overrides: Partial<CliProvider> = {}): CliProvider {
+  return {
+    id: "cli-1",
+    slug: "local-gw",
+    name: "Local gateway",
+    format: "anthropic",
+    connected: true,
+    account_id: "acct-cli",
+    models: ["m1"],
+    models_updated_at: null,
+    device_name: "laptop",
+    strip_fast_mode: false,
+    strip_claude_code_line: false,
+    force_cache_ttl_1h: false,
+    request_body: null,
+    ...overrides,
+  }
 }
 
 function endpoint(overrides: Partial<CustomProvider> = {}): CustomProvider {
@@ -72,6 +97,7 @@ it("offers fast mode only where the provider has a line for it", async () => {
   const both = await render(RequestEditSwitches, {
     stripFastMode: true,
     stripClaudeCodeLine: false,
+    forceCacheTtl1h: false,
     fastModeHint: "Requests go at standard speed.",
     lineHint: "Drops the line.",
   })
@@ -85,13 +111,14 @@ it("offers fast mode only where the provider has a line for it", async () => {
   const lineOnly = await render(RequestEditSwitches, {
     stripFastMode: false,
     stripClaudeCodeLine: true,
+    forceCacheTtl1h: false,
     lineHint: "Drops the line.",
   })
   expect(lineOnly).not.toContain("Remove fast mode")
   expect(lineOnly).toContain("Hide Claude Code identity")
 })
 
-it("tags an endpoint whose switch is on while the gate is closed, and keeps the switches behind it", async () => {
+it("tags an endpoint whose switch is on, and never expands its switches in the list", async () => {
   const closed = await render(CustomProviderCard, {
     provider: endpoint({ strip_fast_mode: true }),
   })
@@ -99,13 +126,16 @@ it("tags an endpoint whose switch is on while the gate is closed, and keeps the 
   expect(closed).not.toContain("Claude Code identity hidden")
   expect(closed).not.toContain("Remove fast mode")
 
+  // The gate opens the row's actions; the request edits stay in the dialog, so
+  // a long list does not grow when editing starts.
   const open = await render(CustomProviderCard, {
     provider: endpoint({ strip_claude_code_line: true }),
     editing: true,
   })
   expect(open).toContain("Claude Code identity hidden")
-  expect(open).toContain("Requests to this endpoint go at standard speed.")
-  expect(open).toContain("sent to this endpoint.")
+  expect(open).not.toContain("Remove fast mode")
+  expect(open).not.toContain("Custom request fields (JSON)")
+  expect(open).not.toContain("<textarea")
 })
 
 it("gives each own account its own block, behind the gate, with that account's values", async () => {
@@ -152,9 +182,12 @@ it("offers the cache switch only on Claude Code rows and Anthropic-format endpoi
     expect(html).not.toContain("Keep prompt cache for 1 hour")
   }
 
-  const anthropic = await render(CustomProviderCard, { provider: endpoint(), editing: true })
+  const anthropic = await render(CustomProviderDialog, { provider: endpoint() })
+  expect(anthropic).toContain("Keep prompt cache for 1 hour")
   expect(anthropic).toContain("in requests to this endpoint lasts an hour")
-  const openai = await render(CustomProviderCard, { provider: endpoint({ format: "openai" }), editing: true })
+  const openai = await render(CustomProviderDialog, {
+    provider: endpoint({ format: "openai" }),
+  })
   expect(openai).toContain("Hide Claude Code identity")
   expect(openai).not.toContain("Keep prompt cache for 1 hour")
 
@@ -222,7 +255,7 @@ it("sends only the switch that changed, to that account's own row", async () => 
   })
 })
 
-it("shows the custom request fields editor behind edit mode and tags non-empty values", async () => {
+it("moves the custom request fields editor into the endpoint dialog and tags non-empty values", async () => {
   const saved = { prompt_cache_key: "{{session_id}}", prompt_cache_retention: "24h" }
   const closed = await render(CustomProviderCard, {
     provider: endpoint({ format: "openai", request_body: saved }),
@@ -230,18 +263,118 @@ it("shows the custom request fields editor behind edit mode and tags non-empty v
   expect(closed).toContain("Custom request fields")
   expect(closed).not.toContain("Custom request fields (JSON)")
 
+  // The list is the same height with the gate open: the editor is not there.
   const open = await render(CustomProviderCard, {
     provider: endpoint({ format: "openai", request_body: saved }),
     editing: true,
   })
-  expect(open).toContain("Custom request fields (JSON)")
-  expect(open).toContain('href="/docs/app/providers#request-body-fields"')
-  expect(open).toContain("prompt_cache_retention")
-  expect(open).toContain("Insert {{session_id}}")
+  expect(open).toContain("Custom request fields")
+  expect(open).not.toContain("Custom request fields (JSON)")
+  expect(open).not.toContain("<textarea")
+
+  const dialog = await render(CustomProviderDialog, {
+    provider: endpoint({ format: "openai", request_body: saved }),
+  })
+  expect(dialog).toContain("Custom request fields (JSON)")
+  expect(dialog).toContain('href="/docs/app/providers#request-body-fields"')
+  expect(dialog).toContain("prompt_cache_retention")
+  expect(dialog).toContain("Insert {{session_id}}")
+  // Embedded: the dialog's one footer button saves both tabs.
+  expect(dialog).not.toContain("Save fields")
+  expect(dialog).toContain("Save changes")
 
   const editor = await render(RequestBodyEditor, { value: null })
   expect(editor).toContain("Format &amp; variables docs")
   expect(editor).not.toContain(">Clear<")
+})
+
+it("offers the Request tab only where an account row can store it", async () => {
+  const withRow = await render(CustomProviderDialog, { provider: endpoint() })
+  expect(withRow).toContain(">Connection<")
+  expect(withRow).toContain(">Request<")
+
+  const keyless = await render(CustomProviderDialog, {
+    provider: endpoint({ account_id: null }),
+  })
+  expect(keyless).not.toContain(">Connection<")
+  expect(keyless).not.toContain(">Request<")
+  expect(keyless).not.toContain("Custom request fields (JSON)")
+
+  // A new endpoint shows the tab: it is created with its account row.
+  const create = await render(CustomProviderDialog, { provider: null })
+  expect(create).toContain(">Connection<")
+  expect(create).toContain(">Request<")
+})
+
+it("counts the request settings that are on in the Request tab label", async () => {
+  const html = await render(CustomProviderDialog, {
+    provider: endpoint({
+      strip_fast_mode: true,
+      request_body: { prompt_cache_retention: "24h" },
+    }),
+  })
+  expect(html).toContain("Request (2)")
+
+  const none = await render(CustomProviderDialog, { provider: endpoint() })
+  expect(none).toContain(">Request<")
+  expect(none).not.toContain("Request (")
+})
+
+it("keeps the CLI provider's name and request edits in one dialog", async () => {
+  const html = await render(EditCliProviderDialog, { provider: cliProvider() })
+  expect(html).toContain("Edit CLI provider")
+  expect(html).toContain("Display name")
+  expect(html).toContain("Remove fast mode")
+  expect(html).toContain("Hide Claude Code identity")
+  expect(html).toContain("Keep prompt cache for 1 hour")
+  expect(html).toContain("Custom request fields (JSON)")
+  expect(html).not.toContain("Save fields")
+  expect(html).toContain(">Save<")
+
+  const keyless = await render(EditCliProviderDialog, {
+    provider: cliProvider({ account_id: null }),
+  })
+  expect(keyless).toContain("Display name")
+  expect(keyless).not.toContain("Remove fast mode")
+  expect(keyless).not.toContain("Custom request fields (JSON)")
+})
+
+it("diffs request edits to the fields that changed and the format offers", () => {
+  const stored = {
+    strip_fast_mode: false,
+    strip_claude_code_line: false,
+    force_cache_ttl_1h: false,
+    request_body: null,
+  }
+  const both = { fastMode: true, cache: true }
+
+  // Nothing touched: nothing is sent.
+  expect(requestEditsPatch(requestEditSnapshot(stored), { ...stored }, both)).toEqual({})
+
+  // Only the flipped switch travels.
+  expect(
+    requestEditsPatch(requestEditSnapshot(stored), { ...stored, strip_fast_mode: true }, both),
+  ).toEqual({ strip_fast_mode: true })
+
+  // A switch the format does not offer is never sent, even when it differs.
+  expect(
+    requestEditsPatch(
+      requestEditSnapshot(stored),
+      { ...stored, force_cache_ttl_1h: true },
+      { fastMode: true, cache: false },
+    ),
+  ).toEqual({})
+
+  // `null` and `{}` are both "no fields", so switching between them is not a write.
+  expect(
+    requestEditsPatch(requestEditSnapshot(stored), { ...stored, request_body: {} }, both),
+  ).toEqual({})
+
+  // Clearing a stored body is a write of null.
+  const withBody = { ...stored, request_body: { prompt_cache_retention: "24h" } }
+  expect(requestEditsPatch(requestEditSnapshot(withBody), stored, both)).toEqual({
+    request_body: null,
+  })
 })
 
 it("validates custom request body drafts and picks the locale-matching docs URL", () => {

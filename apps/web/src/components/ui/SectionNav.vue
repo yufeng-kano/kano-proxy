@@ -92,16 +92,22 @@ defineEmits<{ select: [string] }>()
   border-bottom-color: var(--accent);
 }
 
+/* A pill, not a bare number: `--hover` is the page background in light mode,
+   so the unselected counts were invisible beside the single filled one. A
+   surface fill plus a hairline reads at both themes. */
 .item-count {
-  padding: 1px var(--space-2);
+  padding: 0 calc(var(--space-2) - 1px);
+  border: 1px solid var(--border);
   border-radius: var(--radius-full);
-  background: var(--hover);
+  background: var(--surface);
   color: var(--muted);
   font-size: var(--text-2xs);
   font-weight: var(--weight-medium);
+  line-height: 1.5;
 }
 
 .item.active .item-count {
+  border-color: var(--accent);
   background: var(--accent);
   color: var(--accent-fg);
 }

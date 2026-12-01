@@ -5,7 +5,7 @@ import {
   readCliCache,
   writeCliCache,
 } from "@/services/cache"
-import type { CliDevice, CliProvider, RequestEdits } from "@/types"
+import type { CliDevice, CliProvider } from "@/types"
 
 type CliState = {
   devices: CliDevice[] | null
@@ -65,16 +65,5 @@ export function useCli() {
     }
   }
 
-  /** Same as useCustomProviders' `setEdits`, for one CLI provider's row. */
-  function setEdits(id: string, edits: RequestEdits) {
-    const row = state.providers?.find((p) => p.id === id)
-    if (!row || !state.providers || !state.devices) return
-    row.strip_fast_mode = edits.strip_fast_mode
-    row.strip_claude_code_line = edits.strip_claude_code_line
-    row.force_cache_ttl_1h = edits.force_cache_ttl_1h
-    row.request_body = edits.request_body
-    writeCliCache(userId.value, { devices: state.devices, providers: state.providers })
-  }
-
-  return { state, setUserId, load, setEdits }
+  return { state, setUserId, load }
 }

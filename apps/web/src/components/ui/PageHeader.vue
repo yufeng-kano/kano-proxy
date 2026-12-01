@@ -175,6 +175,15 @@ function onSelect(key: string) {
   stroke-width: 2.2;
   stroke-linecap: round;
   stroke-linejoin: round;
+  /* The title is the menu everywhere; the chevron whispers until the title is
+     hovered or open, so it does not read as a second control beside it. */
+  opacity: 0.65;
+  transition: opacity var(--duration-fast) var(--ease);
+}
+
+.title :deep(.title-menu:hover:not(:disabled)) .title-chevron,
+.title :deep(.title-menu[aria-expanded="true"]) .title-chevron {
+  opacity: 1;
 }
 
 /*

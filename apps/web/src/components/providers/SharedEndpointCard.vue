@@ -60,10 +60,12 @@ const windows = computed(() => props.provider.usage?.windows ?? [])
 
     <p v-if="provider.shadowed" class="reason">{{ t("custom.shared.shadowed") }}</p>
 
+    <!-- The same one-line strip as an own endpoint, with only the field a
+         borrower can use: the prefix to call. -->
     <dl class="details">
       <div class="detail">
-        <dt>{{ t("custom.field.modelId") }}</dt>
-        <dd><code class="mono">{{ `${provider.slug}/*` }}</code></dd>
+        <dt class="sr-only">{{ t("custom.field.modelId") }}</dt>
+        <dd><code class="mono prefix">{{ `${provider.slug}/*` }}</code></dd>
       </div>
     </dl>
 
@@ -96,8 +98,8 @@ const windows = computed(() => props.provider.usage?.windows ?? [])
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
 }
 
 .tags {
@@ -145,27 +147,30 @@ const windows = computed(() => props.provider.usage?.windows ?? [])
 }
 
 .details {
-  display: grid;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
   gap: var(--space-2);
   margin: 0;
+  min-width: 0;
 }
 
 .detail {
-  display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
+  display: inline-flex;
   align-items: baseline;
-  gap: var(--space-3);
-}
-
-.detail dt {
-  color: var(--muted);
-  font-size: var(--text-2xs);
+  min-width: 0;
 }
 
 .detail dd {
   margin: 0;
   min-width: 0;
   font-size: var(--text-xs);
+}
+
+.prefix {
+  color: var(--text-secondary);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
 }
 
 /* The bars' columns, as on an account row: UsageBar joins them as a subgrid. */
@@ -176,11 +181,6 @@ const windows = computed(() => props.provider.usage?.windows ?? [])
 }
 
 @media (max-width: 640px) {
-  .detail {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-1);
-  }
-
   .windows {
     grid-template-columns: 68px minmax(0, 1fr) minmax(40px, auto);
     column-gap: var(--space-2);

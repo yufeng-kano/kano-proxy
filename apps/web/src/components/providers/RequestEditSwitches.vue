@@ -126,14 +126,16 @@ watch(
   min-width: 0;
 }
 
+/* A setting, not the row's subject: one step under the endpoint/account name
+   a dialog or row carries above it. */
 .check-title {
-  font-size: var(--text-base);
+  font-size: var(--text-sm);
   font-weight: var(--weight-medium);
 }
 
 .check-hint {
   color: var(--muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   line-height: 1.5;
 }
 </style>

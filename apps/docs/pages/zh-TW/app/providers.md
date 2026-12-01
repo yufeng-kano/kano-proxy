@@ -77,8 +77,8 @@ Providers 是連接帳號和端點的地方，負責回應你的請求。你能�
 - **Claude Code** 帳號：三個都有，在你自己每個帳號那一列最下面的 **Request edits for this account**。
 - **Codex** 帳號：**Remove fast mode** 和 **Hide Claude Code identity**，位置一樣。
 - **Grok** 和 **Antigravity** 帳號：只有 **Hide Claude Code identity**，位置一樣。Kano Proxy 本來就不會把 fast mode 送給這兩個供應商。
-- 每個自訂端點：**Remove fast mode**、**Hide Claude Code identity**、**Keep prompt cache for 1 hour**（僅 Anthropic 格式），以及 **Custom request fields (JSON)**，在該列的端點資訊下方。
-- 每個 CLI 供應商：跟自訂端點一樣，在 **CLI providers** 表格下方，每個供應商一組。
+- 每個自訂端點：**Remove fast mode**、**Hide Claude Code identity**、**Keep prompt cache for 1 hour**（僅 Anthropic 格式），以及 **Custom request fields (JSON)**，在端點的 **Edit** 對話框 **Request** 分頁。
+- 每個 CLI 供應商：跟自訂端點一樣，在該供應商的 **Edit** 對話框。
 
 勾選後會出現標記：**Fast mode removed**、**Claude Code identity hidden** 或 **Cache kept 1 hour**；有儲存自訂請求欄位的自訂端點或 CLI 供應商會顯示 **Custom request fields**。訂閱帳號顯示在該列的狀態和方案後面，自訂端點顯示在名稱下方的狀態和格式旁，CLI 供應商顯示在前綴和格式旁。不管編輯模式開著還是關著，標記都會一直顯示。
 
@@ -88,7 +88,7 @@ Providers 是連接帳號和端點的地方，負責回應你的請求。你能�
 
 ### 自訂請求欄位 {#request-body-fields}
 
-自訂端點和 CLI 供應商（OpenAI 與 Anthropic 格式皆支援）在編輯模式下都有 **Custom request fields (JSON)** 編輯框，可在送出生成請求前把任意頂層 JSON 欄位合併進去——適合用來傳遞各供應商的延伸參數（例如 prompt cache 保留時間、路由提示或 chat template 設定）。留空或按 **Clear** 即停用，不更動原請求。
+自訂端點和 CLI 供應商（OpenAI 與 Anthropic 格式皆支援）在 **Edit** 對話框的 **Request** 分頁都有 **Custom request fields (JSON)** 編輯框，可在送出生成請求前把任意頂層 JSON 欄位合併進去——適合用來傳遞各供應商的延伸參數（例如 prompt cache 保留時間、路由提示或 chat template 設定）。留空即停用，不更動原請求。
 
 #### 格式與合併規則
 

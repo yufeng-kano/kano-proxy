@@ -15,6 +15,15 @@
  * missing or doubled `/v1` is visible before saving rather than after a failed
  * call. The token-count URL deliberately has no such preview: it is a complete
  * URL posted to verbatim, not a base (docs/providers.md § Custom endpoints).
+ *
+ * The dialog has two faces under one footer Save: **Connection** (everything
+ * above) and **Request** (this endpoint's request-edit switches and custom
+ * request fields). They are stored on different rows — the endpoint and its one
+ * account row — so Save writes the connection first, then PATCHes only the
+ * request fields that changed. A connection write that succeeds while the
+ * request write fails keeps the dialog open on that tab; its baseline has
+ * already moved to the saved slug and account, so the retry patches instead of
+ * creating a second endpoint (docs/admin-ui.md § Providers page).
  */
 import { computed, reactive, ref } from "vue"
 import { useI18n } from "@/i18n"
@@ -23,6 +32,7 @@ import {
   createCustomProvider,
   listModelGroups,
   testCustomProvider,
+  updateAccountEdits,
   updateCustomProvider,
 } from "@/services/api"
 import type {
@@ -32,7 +42,13 @@ import type {
   CustomProviderModelsMode,
   CustomProviderTestResult,
   ModelGroup,
+  RequestBodyFields,
+  RequestEdits,
 } from "@/types"
+import RequestBodyEditor from "./providers/RequestBodyEditor.vue"
+import RequestEditSwitches from "./providers/RequestEditSwitches.vue"
+import { parseRequestBodyDraft } from "./providers/requestBody"
+import { requestEditSnapshot, requestEditsPatch } from "./providers/requestEdits"
 import AppButton from "./ui/AppButton.vue"
 import Badge from "./ui/Badge.vue"
 import Banner from "./ui/Banner.vue"
@@ -52,7 +68,111 @@ const { t } = useI18n()
 
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 
-const isEdit = computed(() => !!props.provider)
+/**
+ * The endpoint this dialog is writing. It starts as the prop, and a successful
+ * create assigns it here too: from that moment the endpoint exists, so a retry
+ * after a failed request-edit write must PATCH it rather than create a second
+ * endpoint. Everything that asks "is this an edit?" reads this, not the prop.
+ */
+const currentProvider = ref<CustomProvider | null>(props.provider ?? null)
+const isEdit = computed(() => !!currentProvider.value)
+
+/** The endpoint's one account row — where its request edits are stored. */
+const savedAccountId = ref<string | null>(props.provider?.account_id ?? null)
+/** The prefix the server currently has; a rename is measured against it. */
+const baselineSlug = ref(props.provider?.slug ?? "")
+
+/** Connection | Request. The Request tab is absent without an account row. */
+const tab = ref<"connection" | "request">("connection")
+const showRequestTab = computed(() => !currentProvider.value || !!savedAccountId.value)
+
+/** The stored request-edit values — what the Request tab diffs against. */
+const baselineEdits = ref<RequestEdits>(
+  requestEditSnapshot(
+    props.provider ?? {
+      strip_fast_mode: false,
+      strip_claude_code_line: false,
+      force_cache_ttl_1h: false,
+      request_body: null,
+    },
+  ),
+)
+
+/**
+ * The switches are local until Save: unlike an account row's, this dialog has
+ * its own footer button, and a switch that wrote immediately would make the
+ * Request tab's "cancel" a partial save.
+ */
+const requestSwitches = reactive({
+  strip_fast_mode: props.provider?.strip_fast_mode ?? false,
+  strip_claude_code_line: props.provider?.strip_claude_code_line ?? false,
+  force_cache_ttl_1h: props.provider?.force_cache_ttl_1h ?? false,
+})
+
+function formatBody(body: RequestBodyFields | null | undefined): string {
+  return body ? JSON.stringify(body, null, 2) : ""
+}
+
+/** The custom request fields draft, owned here so it survives tab switches. */
+const requestDraft = ref(formatBody(baselineEdits.value.request_body))
+const parsedRequest = computed(() => parseRequestBodyDraft(requestDraft.value))
+
+/** The format decides which switches exist; a hidden one is never written. */
+const cacheAvailable = computed(() => form.format === "anthropic")
+
+/** How many request settings are on — the tab label's quiet count. */
+const activeRequestCount = computed(() => {
+  let count = 0
+  if (requestSwitches.strip_fast_mode) count++
+  if (requestSwitches.strip_claude_code_line) count++
+  if (cacheAvailable.value && requestSwitches.force_cache_ttl_1h) count++
+  if (parsedRequest.value.ok && parsedRequest.value.value) count++
+  return count
+})
+
+const tabOptions = computed(() => [
+  { value: "connection", label: t("custom.dialog.tabConnection") },
+  {
+    value: "request",
+    label:
+      activeRequestCount.value > 0
+        ? t("custom.dialog.tabRequestCount", { count: activeRequestCount.value })
+        : t("custom.dialog.tabRequest"),
+  },
+])
+
+/** What the Request tab would store right now. */
+const requestValues = computed<RequestEdits>(() => ({
+  strip_fast_mode: requestSwitches.strip_fast_mode,
+  strip_claude_code_line: requestSwitches.strip_claude_code_line,
+  force_cache_ttl_1h: cacheAvailable.value ? requestSwitches.force_cache_ttl_1h : false,
+  // An invalid draft never reaches the write; Save stops on the tab first.
+  request_body: parsedRequest.value.ok
+    ? parsedRequest.value.value
+    : baselineEdits.value.request_body,
+}))
+
+function onTabChange(value: string | number) {
+  if (value === "connection" || value === "request") tab.value = value
+}
+
+function onRequestSwitch(patch: Partial<RequestEdits>) {
+  if (patch.strip_fast_mode !== undefined) requestSwitches.strip_fast_mode = patch.strip_fast_mode
+  if (patch.strip_claude_code_line !== undefined) {
+    requestSwitches.strip_claude_code_line = patch.strip_claude_code_line
+  }
+  if (patch.force_cache_ttl_1h !== undefined) {
+    requestSwitches.force_cache_ttl_1h = patch.force_cache_ttl_1h
+  }
+}
+
+function applyStoredEdits(stored: RequestEdits) {
+  baselineEdits.value = requestEditSnapshot(stored)
+  requestSwitches.strip_fast_mode = stored.strip_fast_mode
+  requestSwitches.strip_claude_code_line = stored.strip_claude_code_line
+  requestSwitches.force_cache_ttl_1h = stored.force_cache_ttl_1h
+  requestDraft.value = formatBody(stored.request_body)
+}
 
 function initialCountTokensMode(provider?: CustomProvider | null): CustomProviderCountTokensMode {
   if (provider?.count_tokens_mode) return provider.count_tokens_mode
@@ -124,9 +244,12 @@ function onSlugInput(value: string) {
   form.slug = value.toLowerCase()
 }
 
-/** On edit, the prefix the server currently has — what a rename is measured against. */
-const savedSlug = computed(() => props.provider?.slug ?? "")
-const slugChanged = computed(() => isEdit.value && form.slug.trim() !== savedSlug.value)
+/**
+ * A rename is measured against the saved prefix, which moves after a write this
+ * dialog has already made — a retried save must not re-open the confirmation
+ * for a rename that already happened.
+ */
+const slugChanged = computed(() => isEdit.value && form.slug.trim() !== baselineSlug.value)
 const affectedTargetCount = computed(() =>
   (affectedGroups.value ?? []).reduce((sum, g) => sum + g.targets, 0),
 )
@@ -286,7 +409,14 @@ async function submit() {
   error.value = null
   const validationError = validate()
   if (validationError) {
+    tab.value = "connection"
     error.value = validationError
+    return
+  }
+  // A malformed draft is named at the field; Save does not send half a form.
+  if (showRequestTab.value && !parsedRequest.value.ok) {
+    tab.value = "request"
+    error.value = t("custom.error.requestDraft")
     return
   }
 
@@ -294,13 +424,15 @@ async function submit() {
   // button comes back here with `step` already on "confirm".
   if (slugChanged.value && step.value === "form") {
     step.value = "confirm"
-    void loadAffectedGroups(savedSlug.value)
+    void loadAffectedGroups(baselineSlug.value)
     return
   }
 
   saving.value = true
+  const renamed = slugChanged.value
+  let saved: CustomProvider
   try {
-    if (props.provider) {
+    if (currentProvider.value) {
       const body: Parameters<typeof updateCustomProvider>[1] = {
         name: form.name.trim(),
         slug: form.slug.trim(),
@@ -316,9 +448,9 @@ async function submit() {
           body.count_tokens_url = form.count_tokens_url.trim()
         }
       }
-      await updateCustomProvider(props.provider.id, body)
+      saved = await updateCustomProvider(currentProvider.value.id, body)
     } else {
-      await createCustomProvider({
+      saved = await createCustomProvider({
         name: form.name.trim(),
         slug: form.slug.trim(),
         format: form.format,
@@ -335,9 +467,6 @@ async function submit() {
         manual_models: form.models_mode === "manual" ? manualModelsList.value : undefined,
       })
     }
-    // Always false on create: there is no saved prefix to have changed.
-    emit("saved", { slugChanged: slugChanged.value })
-    emit("close")
   } catch (e) {
     // The one server refusal the user can act on from here: the new prefix is
     // taken. It belongs on the form, next to the field, not on the confirmation.
@@ -347,9 +476,43 @@ async function submit() {
     } else {
       error.value = t("custom.error.save")
     }
-  } finally {
     saving.value = false
+    return
   }
+
+  // The connection write landed. From here the endpoint exists (a create
+  // included), the saved prefix is the rename baseline, and a retry is an edit
+  // — never a second create.
+  currentProvider.value = saved
+  savedAccountId.value = saved.account_id ?? savedAccountId.value
+  baselineSlug.value = saved.slug
+  step.value = "form"
+
+  let requestFailed = false
+  if (showRequestTab.value && savedAccountId.value) {
+    const patch = requestEditsPatch(baselineEdits.value, requestValues.value, {
+      fastMode: true,
+      cache: cacheAvailable.value,
+    })
+    if (Object.keys(patch).length > 0) {
+      try {
+        applyStoredEdits(await updateAccountEdits(saved.slug, savedAccountId.value, patch))
+      } catch {
+        requestFailed = true
+      }
+    }
+  }
+
+  saving.value = false
+  // The list refreshes even on a partial save: the connection is stored either
+  // way, and the retry must see the saved endpoint's slug and account.
+  emit("saved", { slugChanged: renamed })
+  if (requestFailed) {
+    error.value = t("custom.error.saveRequestEdits")
+    tab.value = "request"
+    return
+  }
+  emit("close")
 }
 </script>
 
@@ -370,11 +533,11 @@ async function submit() {
          the clients still sending the old prefix. -->
     <div v-if="step === 'confirm'" class="body">
       <p class="rename-change">
-        <code>{{ savedSlug }}/*</code>
+        <code>{{ baselineSlug }}/*</code>
         <span aria-hidden="true">→</span>
         <code>{{ form.slug.trim() }}/*</code>
         <span class="sr-only">{{
-          t("custom.rename.change", { from: `${savedSlug}/*`, to: `${form.slug.trim()}/*` })
+          t("custom.rename.change", { from: `${baselineSlug}/*`, to: `${form.slug.trim()}/*` })
         }}</span>
       </p>
       <Banner tone="warn">{{ t("custom.rename.clients") }}</Banner>
@@ -398,6 +561,21 @@ async function submit() {
     </div>
 
     <div v-else class="body">
+      <!-- Two faces under one Save. A radiogroup, not a tablist: the panels
+           stay mounted so the JSON draft and its validation survive a switch
+           to Connection and back. Absent on an endpoint without an account
+           row, which is its only storage. -->
+      <Segmented
+        v-if="showRequestTab"
+        class="tabs"
+        size="sm"
+        :model-value="tab"
+        :options="tabOptions"
+        :label="t('custom.dialog.settings')"
+        @update:model-value="onTabChange"
+      />
+
+      <div v-show="tab === 'connection'" class="tab-panel">
       <div class="field">
         <span class="field-label">{{ t("custom.dialog.format") }}</span>
         <!-- Immutable once saved, so on edit there is nothing to toggle: the
@@ -591,6 +769,32 @@ async function submit() {
           </div>
         </Banner>
       </div>
+      </div>
+
+      <!-- The endpoint's own switches and JSON fields, stored on its one
+           account row. They save with the footer button, not on flip, so
+           Cancel cancels everything. Unmounted, not merely hidden, without
+           that row: there is nowhere to store them. -->
+      <template v-if="showRequestTab">
+        <div v-show="tab === 'request'" class="tab-panel request-panel">
+          <RequestEditSwitches
+            :strip-fast-mode="requestSwitches.strip_fast_mode"
+            :strip-claude-code-line="requestSwitches.strip_claude_code_line"
+            :fast-mode-hint="t('providers.edits.fastModeHintEndpoint')"
+            :line-hint="t('providers.edits.lineHintEndpoint')"
+            :force-cache-ttl1h="requestSwitches.force_cache_ttl_1h"
+            :cache-hint="cacheAvailable ? t('providers.edits.cacheHintEndpoint') : undefined"
+            :busy="saving"
+            @change="onRequestSwitch"
+          />
+          <RequestBodyEditor
+            embedded
+            :draft="requestDraft"
+            :busy="saving"
+            @update:draft="requestDraft = $event"
+          />
+        </div>
+      </template>
 
       <Banner v-if="error" tone="error">{{ error }}</Banner>
     </div>
@@ -618,6 +822,16 @@ async function submit() {
 
 <style scoped>
 .body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.tabs {
+  align-self: flex-start;
+}
+
+.tab-panel {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);

@@ -552,12 +552,14 @@ watch(
   flex: 1 1 120px;
 }
 
+/* The row's subject, one step above its metadata — the same size and weight a
+   custom endpoint's name carries, so the page's sections read as one list. */
 .name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
 }
 
 .upstream {
@@ -682,8 +684,7 @@ watch(
   display: grid;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-top: 1px solid var(--border);
   background: var(--surface-2);
 }
 
