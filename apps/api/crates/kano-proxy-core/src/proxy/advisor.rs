@@ -515,6 +515,7 @@ async fn consult_inner(ctx: &AdvisorContext, body: Map<String, Value>) -> Value 
                 }
             }
             Some("error") => return error_content(error_code_for_event(json.get("error").unwrap_or(&Value::Null))),
+            Some("message_stop") => break,
             _ => {}
         }
     }
@@ -870,7 +871,9 @@ async fn relay_round(emitter: &Emitter, upstream: ByteStream, name: &str, offset
                 out.message_delta = Some(json);
                 continue;
             }
-            "message_stop" => continue,
+            // The end of the round, whether or not the upstream closes its connection: a CLI
+            // tunnel can hold it open, and a client reading the native stream stops here too.
+            "message_stop" => break,
             "error" => {
                 emitter.enqueue_str(&event.raw).await?;
                 out.failed = true;

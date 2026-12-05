@@ -1580,6 +1580,19 @@ mod advisor_tests {
         f.mock.expect(move |_| Ok(UpstreamResponse::sse(StatusCode::OK, text.clone())));
     }
 
+    /// An upstream that sends its whole message and then holds the connection open, as a CLI
+    /// tunnel can.
+    fn respond_sse_held_open(f: &Fixture, events: Vec<Value>) {
+        let text = sse(&events);
+        f.mock.expect(move |_| {
+            let mut headers = http::HeaderMap::new();
+            headers.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static("text/event-stream"));
+            let chunk = futures::stream::iter([Ok::<_, std::io::Error>(bytes::Bytes::from(text.clone()))]);
+            let body = futures::StreamExt::chain(chunk, futures::stream::pending());
+            Ok(UpstreamResponse { status: StatusCode::OK, headers, body: Box::pin(body) })
+        });
+    }
+
     fn start(id: &str) -> Value {
         json!({ "type": "message_start", "message": { "id": id, "type": "message", "role": "assistant", "model": "local-model", "content": [], "usage": { "input_tokens": 10, "output_tokens": 1 } } })
     }
@@ -1701,6 +1714,26 @@ mod advisor_tests {
         assert_eq!(history[2]["content"], json!([{ "type": "tool_result", "tool_use_id": "toolu_adv", "content": "Check parse() first." }]));
         // One request log row per upstream request.
         assert_eq!(f.logs(3).await.len(), 3);
+    }
+
+    /// Each round ends at its `message_stop`, not at the upstream's EOF: waiting for EOF on an
+    /// upstream that holds the connection open stalled the turn until the idle timeout.
+    #[tokio::test]
+    async fn rounds_end_at_message_stop_on_an_upstream_that_never_closes() {
+        let Some(f) = dgx().await else { return skip_without_db() };
+        respond_sse_held_open(&f, round("msg_1", vec![tool_block(0, "toolu_adv", "advisor", "{}")], "tool_use", 4));
+        respond_sse_held_open(&f, advice_round("Check parse() first."));
+        respond_sse_held_open(&f, round("msg_2", vec![text_block(0, "Fixed.")], "end_turn", 3));
+
+        let turn = async {
+            let response = f.router().oneshot(request(&f, body(true, advisor_tool()))).await.unwrap();
+            sse_events(&drain_sse(response).await)
+        };
+        let events = tokio::time::timeout(std::time::Duration::from_secs(10), turn).await.expect("the turn ends without waiting for EOF");
+        assert_eq!(events.last().unwrap()["type"], "message_stop");
+        let result = events.iter().find(|e| e["content_block"]["type"] == "advisor_tool_result").unwrap();
+        assert_eq!(result["content_block"]["content"]["text"], "Check parse() first.");
+        assert_eq!(f.mock.requests().len(), 3);
     }
 
     #[tokio::test]
