@@ -26,6 +26,10 @@ pub struct UsageWindow {
     /// scopes"). `None` gates the whole account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// The window's length, set only where it is a fact (docs/providers.md § Usage cache "Window
+    /// fields"). The admin UI's pace mark reads it; routing never does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_seconds: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

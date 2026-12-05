@@ -403,6 +403,13 @@ fn collect_quota_buckets(raw: Option<&Value>, group_name: Option<&str>, out: &mu
         let Some(name) = name else { continue };
         let short = window_short_name(name);
         let rank = WINDOW_ORDER.iter().position(|w| *w == short).unwrap_or(WINDOW_ORDER.len());
+        // The quota summary carries no length; the bucket name the label comes from is the
+        // only signal (docs/providers.md § Usage cache "Window fields").
+        let window_seconds = match short.as_str() {
+            "5h" => Some(18_000),
+            "Week" => Some(604_800),
+            _ => None,
+        };
         // `remaining_fraction` and `remaining_amount` are one oneof: only the fraction
         // carries a denominator, so a bucket reporting the bare amount gets a null
         // utilization rather than an invented percentage.
@@ -419,6 +426,7 @@ fn collect_quota_buckets(raw: Option<&Value>, group_name: Option<&str>, out: &mu
                 value: None,
                 // The group is the quota pool; an ungrouped bucket gates every model.
                 scope: prefix.map(str::to_string),
+                window_seconds,
             },
         ));
     }
@@ -2103,6 +2111,7 @@ mod tests {
                 resets_at: Some("2026-09-01T00:00:00Z".into()),
                 value: None,
                 scope: None,
+                window_seconds: Some(604_800),
             }]
         );
     }
@@ -2128,7 +2137,7 @@ mod tests {
         // A bare amount has no denominator, so no percentage is invented from it.
         assert_eq!(
             usage.windows,
-            vec![UsageWindow { label: "Gemini Credits".into(), utilization: None, resets_at: None, value: None, scope: Some("Gemini".into()) }]
+            vec![UsageWindow { label: "Gemini Credits".into(), utilization: None, resets_at: None, value: None, scope: Some("Gemini".into()), window_seconds: None }]
         );
     }
 

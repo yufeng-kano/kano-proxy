@@ -43,6 +43,8 @@ export type UsageWindow = {
   resets_at: string | null
   /** Replaces the percent caption when set — an edition's own "used / ceiling" reading. */
   value?: string | null
+  /** The window's length, only where it is known (docs/providers.md § Usage cache "Window fields"). */
+  window_seconds?: number | null
 }
 
 export type ProviderAccount = {

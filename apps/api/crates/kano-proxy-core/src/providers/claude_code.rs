@@ -524,7 +524,7 @@ impl ProviderAdapter for ClaudeCodeAdapter {
         };
 
         let mut windows: Vec<UsageWindow> = Vec::new();
-        for (key, label) in [("five_hour", "5h"), ("seven_day", "Week")] {
+        for (key, label, seconds) in [("five_hour", "5h", 18_000), ("seven_day", "Week", 604_800)] {
             let Some(window) = usage.get(key).filter(|v| !v.is_null()) else { continue };
             // An explicitly null `utilization` is a limit that does not apply (a verified Ultra
             // account's 5-hour limit, 2026-10-30): Claude Code's /usage hides that window too.
@@ -537,6 +537,7 @@ impl ProviderAdapter for ClaudeCodeAdapter {
                 resets_at: window.get("resets_at").and_then(Value::as_str).map(str::to_string),
                 value: None,
                 scope: None,
+                window_seconds: Some(seconds),
             });
         }
         if let Some(limits) = usage.get("limits").and_then(Value::as_array) {
@@ -560,6 +561,8 @@ impl ProviderAdapter for ClaudeCodeAdapter {
                     resets_at: lim.get("resets_at").and_then(Value::as_str).map(str::to_string),
                     value: None,
                     scope: None,
+                    // Only `weekly_scoped` entries get here, and the kind is the length.
+                    window_seconds: Some(604_800),
                 });
             }
         }
@@ -1039,8 +1042,10 @@ mod tests {
         ClaudeCodeAdapter.fetch_usage(&cx, &account).await
     }
 
+    /// Every Claude window is the 5-hour one or a weekly one, so the label gives the length.
     fn window(label: &str, utilization: Option<f64>, resets_at: Option<&str>) -> UsageWindow {
-        UsageWindow { label: label.into(), utilization, resets_at: resets_at.map(str::to_string), value: None, scope: None }
+        let window_seconds = Some(if label == "5h" { 18_000 } else { 604_800 });
+        UsageWindow { label: label.into(), utilization, resets_at: resets_at.map(str::to_string), value: None, scope: None, window_seconds }
     }
 
     #[tokio::test]

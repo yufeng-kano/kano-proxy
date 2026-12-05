@@ -3180,6 +3180,7 @@ mod tests {
             resets_at: None,
             value: None,
             scope: None,
+            window_seconds: None,
         }];
         let ext = Arc::new(FakeExtension {
             shared_with_usage: Some(vec![SharedAccount {
@@ -3227,6 +3228,7 @@ mod tests {
             resets_at: Some("2999-01-01T00:00:00.000Z".into()),
             value: None,
             scope: None,
+            window_seconds: None,
         };
         let listed = |row: AccountRow, show_credits: bool, email: &'static str| {
             let provider = ProviderId::parse(&row.provider).unwrap();
@@ -3298,6 +3300,7 @@ mod tests {
             resets_at: Some("2999-01-01T00:00:00.000Z".into()),
             value: Some("100 / 100".into()),
             scope: None,
+            window_seconds: None,
         };
         let ext = Arc::new(FakeExtension { bars: vec![bar.clone()], ..Default::default() });
         let recorder = ext.clone();

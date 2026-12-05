@@ -1043,7 +1043,7 @@ mod tests {
         let owner = insert_user(&pool, "owner@example.com").await;
         let mut team = owner_endpoint(&pool, &owner.id, "team-gw", "anthropic", OWNER_BASE_URL, Some(&["owner-only-model"])).await;
         team.usage = Some(AccountUsage {
-            windows: vec![UsageWindow { label: "Allowance".into(), utilization: Some(40.0), resets_at: None, value: None, scope: None }],
+            windows: vec![UsageWindow { label: "Allowance".into(), utilization: Some(40.0), resets_at: None, value: None, scope: None, window_seconds: None }],
             show_credits: false,
         });
         sqlx::query("UPDATE upstream_accounts SET strip_fast_mode = TRUE WHERE id = $1").bind(&team.account.id).execute(&pool).await.unwrap();
