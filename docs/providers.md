@@ -48,6 +48,18 @@ One affected row wins and calls upstream; none means someone else is already fet
 
 Two providers make the saving concrete: grok's usage refresh is two upstream calls plus a possible token refresh, and codex usage is a chatgpt.com round trip.
 
+### Window fields
+
+Every window an adapter reports is `{label, utilization, resets_at, value?, scope?, window_seconds?}`. `utilization` is a percent, 0–100 ([admin-ui.md](./admin-ui.md) § Providers page). `value` is an edition's caption, and `scope` is the quota scope the window gates (§ Routing module "Quota scopes"). **`window_seconds` is the window's length**, set only where the length is a fact:
+
+- Claude Code: `five_hour` is 18,000; `seven_day` and every `weekly_scoped` entry of `limits[]` are 604,800.
+- Codex: upstream's own `limit_window_seconds`.
+- Antigravity: a bucket whose name reads 5h is 18,000, one that reads Week is 604,800. The quota summary carries no length, so the bucket name is the only signal, the same one the label is built from.
+- Grok: none. Its billing period has an `end`, but its length has not been observed, so none is assumed.
+- An edition's own bars ([cloud-edition.md](./cloud-edition.md) § Pool extension): none.
+
+Only the admin UI reads it: with `resets_at` it places the pace mark on windows of a day or longer ([admin-ui.md](./admin-ui.md) § Providers page). Routing never reads it. A snapshot stored before the field existed has none until the next usage read, and a window without it draws no mark.
+
 ## OAuth refresh single-flight (per-account)
 
 Claude Code opens up to ~21 concurrent streams from one process (main session + up to 20 subagents), all on the same upstream account. Without a lock, every one of those requests independently checks token expiry and calls the provider's refresh endpoint with the **same refresh token**, last write wins. If the provider rotates refresh tokens (single-use), every loser of that race is left holding a dead credential; its next upstream call 401s, which is a bench status, so a refresh stampede could pause the account with nothing wrong upstream. A background usage refresh that decrypted the **pre-refresh** row captured at dispatch would refresh again on top.

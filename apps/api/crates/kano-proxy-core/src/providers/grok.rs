@@ -559,7 +559,8 @@ impl ProviderAdapter for GrokAdapter {
         account.insert("email".into(), email.map(Value::String).unwrap_or(Value::Null));
         account.insert("plan_type".into(), plan_type.map(Value::String).unwrap_or(Value::Null));
         FetchedUsage {
-            windows: vec![UsageWindow { label: "Week".into(), utilization, resets_at, value: None, scope: None }],
+            // The billing period's length has not been observed, so none is assumed.
+            windows: vec![UsageWindow { label: "Week".into(), utilization, resets_at, value: None, scope: None, window_seconds: None }],
             account,
             ..Default::default()
         }
@@ -923,7 +924,7 @@ mod tests {
             (json!({}), None, None),
         ] {
             let usage = fetch_usage_with(json!({ "config": config }), StatusCode::OK).await;
-            let window = UsageWindow { label: "Week".into(), utilization, resets_at: resets_at.map(Into::into), value: None, scope: None };
+            let window = UsageWindow { label: "Week".into(), utilization, resets_at: resets_at.map(Into::into), value: None, scope: None, window_seconds: None };
             assert_eq!(usage.windows, vec![window], "{config}");
         }
     }

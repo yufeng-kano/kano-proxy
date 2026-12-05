@@ -145,6 +145,7 @@ pub fn windows_from_codex_payload(payload: &CodexUsagePayload) -> Vec<UsageWindo
             resets_at: w.reset_at.map(|seconds| iso_from_ms(seconds * 1000)),
             value: None,
             scope: None,
+            window_seconds: w.limit_window_seconds.filter(|s| *s > 0),
         })
         .collect()
 }
@@ -331,6 +332,17 @@ mod tests {
             windows(json!({ "rate_limit": { "primary_window": { "used_percent": 1 } } }))[0].label,
             "window"
         );
+    }
+
+    /// The pace mark places itself from this length, so a zero or missing one must stay absent
+    /// rather than become a window that started at its own reset.
+    #[test]
+    fn window_seconds_is_upstreams_length_and_absent_when_unknown() {
+        let seconds = |window: Value| windows(json!({ "rate_limit": { "primary_window": window } }))[0].window_seconds;
+        assert_eq!(seconds(json!({ "used_percent": 1, "limit_window_seconds": 604800 })), Some(604_800));
+        assert_eq!(seconds(json!({ "used_percent": 1, "limit_window_seconds": 18000 })), Some(18_000));
+        assert_eq!(seconds(json!({ "used_percent": 1, "limit_window_seconds": 0 })), None);
+        assert_eq!(seconds(json!({ "used_percent": 1 })), None);
     }
 
     #[test]
