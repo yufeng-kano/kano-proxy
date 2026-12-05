@@ -73,8 +73,17 @@ const DAY_SECONDS = 86_400
 function dayStartAtOrBefore(ms: number, hour: number): Date {
   const d = new Date(ms)
   d.setHours(hour, 0, 0, 0)
-  if (d.getTime() > ms) d.setDate(d.getDate() - 1)
+  if (d.getTime() > ms) {
+    d.setDate(d.getDate() - 1)
+    d.setHours(hour, 0, 0, 0)
+  }
   return d
+}
+
+/** The next day's start; the hour is pinned again because a daylight-saving change can move it. */
+function nextDayStart(d: Date, hour: number) {
+  d.setDate(d.getDate() + 1)
+  d.setHours(hour, 0, 0, 0)
 }
 
 /**
@@ -97,9 +106,9 @@ export function pacePercent(bar: UsageWindow, settings: PaceSettings, now: Date)
   if (Number.isNaN(end) || nowMs >= end) return null
   const start = end - seconds * 1000
 
-  const todayStart = dayStartAtOrBefore(nowMs, settings.dayStartHour)
-  todayStart.setDate(todayStart.getDate() + 1)
-  const todayEnd = Math.min(todayStart.getTime(), end)
+  const tomorrow = dayStartAtOrBefore(nowMs, settings.dayStartHour)
+  nextDayStart(tomorrow, settings.dayStartHour)
+  const todayEnd = Math.min(tomorrow.getTime(), end)
 
   let counted = 0
   let total = 0
@@ -107,9 +116,7 @@ export function pacePercent(bar: UsageWindow, settings: PaceSettings, now: Date)
   while (day.getTime() < end) {
     const from = day.getTime()
     const weekday = day.getDay()
-    day.setDate(day.getDate() + 1)
-    // Re-pin the hour: a daylight-saving change inside the day would otherwise shift it.
-    day.setHours(settings.dayStartHour, 0, 0, 0)
+    nextDayStart(day, settings.dayStartHour)
     if (settings.days === "weekdays" && (weekday === 0 || weekday === 6)) continue
     const lo = Math.max(from, start)
     total += Math.max(0, Math.min(day.getTime(), end) - lo)

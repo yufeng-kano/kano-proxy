@@ -69,6 +69,24 @@ describe("pacePercent", () => {
   })
 })
 
+describe("pacePercent across a daylight-saving change", () => {
+  it("ends today at the chosen hour even when the change skips it", () => {
+    const zone = process.env.TZ
+    process.env.TZ = "America/New_York"
+    try {
+      // 14 March 2027: 02:00 does not exist in New York, so that day starts at 03:00, but
+      // the next one starts at 02:00 again. The window resets 18 March 02:00, 168 real hours
+      // long, and today ends 15 March 02:00: 72 hours before the reset, so 96 of 168 are in.
+      const window = week({ resets_at: new Date(2027, 2, 18, 2).toISOString() })
+      const now = new Date(2027, 2, 14, 12)
+      expect(pacePercent(window, settings({ dayStartHour: 2 }), now)).toBeCloseTo((96 / 168) * 100)
+    } finally {
+      if (zone === undefined) delete process.env.TZ
+      else process.env.TZ = zone
+    }
+  })
+})
+
 describe("parsePace", () => {
   it("falls back to the defaults on anything unreadable", () => {
     expect(parsePace(null)).toEqual(PACE_DEFAULTS)

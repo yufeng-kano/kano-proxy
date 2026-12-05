@@ -18,7 +18,7 @@
  * would stand at the end of today (docs/admin-ui.md § Providers page). It is
  * a guide only, so it never touches the fill's colour.
  */
-import { computed, ref } from "vue"
+import { computed, onBeforeUnmount, ref } from "vue"
 import { useI18n } from "@/i18n"
 import { pacePercent, paceSettings } from "@/services/pace"
 import type { UsageWindow } from "@/types"
@@ -46,8 +46,9 @@ const resetText = computed(() =>
     : null,
 )
 
-// Recomputed whenever the bar renders; the page's 2 min poll hands it a new
-// window, which moves the mark across the day boundary without a reload.
+// Recomputed when the bar gets a new window or the settings change. Each of the
+// page's 2 min polls hands it a new window, which moves the mark across the
+// day boundary without a reload.
 const pace = computed(() => pacePercent(props.window, paceSettings.value, new Date()))
 const paceText = computed(() => (pace.value == null ? "" : format.percentValue(pace.value)))
 
@@ -60,9 +61,12 @@ const tipStyle = computed(() => {
 })
 
 // Hover shows the explanation with a mouse; on touch, where there is no
-// hover, a tap toggles it. Screen readers get the same sentence in the reset
-// line, so the tooltip itself stays out of the accessibility tree.
+// hover, a tap shows it for a few seconds, so it never lingers over the bars
+// above. Screen readers get the same sentence in the reset line, so the
+// tooltip itself stays out of the accessibility tree.
+const TOUCH_TIP_MS = 3000
 const tip = ref(false)
+let tipTimer: ReturnType<typeof setTimeout> | undefined
 function onPointerEnter(event: PointerEvent) {
   if (event.pointerType === "mouse") tip.value = true
 }
@@ -70,8 +74,12 @@ function onPointerLeave(event: PointerEvent) {
   if (event.pointerType === "mouse") tip.value = false
 }
 function onPointerUp(event: PointerEvent) {
-  if (event.pointerType !== "mouse") tip.value = !tip.value
+  if (event.pointerType === "mouse") return
+  clearTimeout(tipTimer)
+  tip.value = !tip.value
+  if (tip.value) tipTimer = setTimeout(() => (tip.value = false), TOUCH_TIP_MS)
 }
+onBeforeUnmount(() => clearTimeout(tipTimer))
 </script>
 
 <template>
