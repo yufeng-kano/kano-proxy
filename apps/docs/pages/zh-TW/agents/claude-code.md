@@ -99,6 +99,16 @@ claude
 
 Gateway model discovery 只保留含 `claude` 或 `anthropic` 的 id。Claude 的 id 會出現在選單裡，`codex/...` 不會，要自己輸入。模型 id 的規則見[端點與模型 id](/zh-TW/reference/endpoints)。
 
+## claude.ai connectors
+
+設定了 proxy 的 key 之後，Claude Code 不會載入你的 claude.ai connectors（Gmail、Google Drive，以及你在 claude.ai 連接的其他服務），也不能用 Remote Control。用 `kano-proxy agent launch claude-code` 啟動的 session 可以由 proxy 把 connectors 補回來：
+
+1. 到 [Groups](/zh-TW/app/groups) 編輯 `claude-code` group，在 **MCP account** 選一個你自己的 Claude Code 帳號。
+2. 如果這個帳號是 2026 年 12 月 5 日以前登入的，先到 [Providers](/zh-TW/app/providers) 在它那一列按一次 **Sign in again**，讓它取得 connector 權限。
+3. 用 `kano-proxy agent launch claude-code`（CLI 2.7 以上）啟動。它會顯示加了幾個 connectors，工具名稱和用 claude.ai 登入時一樣（`mcp__claude_ai_Gmail__…`）。
+
+帳號的 token 只留在伺服器上。呼叫 connector 不是模型請求，不會記錄，也不算用量；但 connector 回傳的內容會進到對話裡，跟你貼上的文字一樣計算。只有 CLI 建立的 key 能使用 connectors。Remote Control 仍然需要 Claude Code 直接連 `api.anthropic.com`。
+
 ## 確認可用
 
 1. 在 Claude Code 裡執行 `/status`，會顯示 base URL 以及是否使用 auth token。

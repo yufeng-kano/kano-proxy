@@ -23,8 +23,8 @@ use crate::auth::session::SessionUser;
 use crate::db::accounts::get_account;
 use crate::db::model_groups::{
     delete_model_group, get_model_group_by_id, insert_model_group, list_model_groups,
-    list_models_for_group, parse_group_targets, replace_group_models, update_model_group_fields, GroupModelInput,
-    GroupTarget, ModelGroupRow,
+    list_models_for_group, parse_group_targets, replace_group_models, set_group_mcp_account, update_model_group_fields,
+    GroupModelInput, GroupTarget, ModelGroupRow,
 };
 use crate::http::errors::{admin_error as error, internal_error};
 use crate::providers::ProviderId;
@@ -135,6 +135,10 @@ async fn to_model_item(
 
 /// `lookup` spans one whole response, so a list of many groups asks the extension once at most.
 async fn to_list_item(state: &AppState, user_id: &str, lookup: &SharedLookup, row: &ModelGroupRow) -> anyhow::Result<Value> {
+    let mcp_account = match row.mcp_account_id.as_deref() {
+        Some(id) => own_claude_account(state, user_id, id).await?,
+        None => None,
+    };
     let model_rows = list_models_for_group(state.pool(), &row.id).await?;
     let mut models = Vec::with_capacity(model_rows.len());
     for model in &model_rows {
@@ -147,8 +151,38 @@ async fn to_list_item(state: &AppState, user_id: &str, lookup: &SharedLookup, ro
         "slug": row.slug,
         "models": models,
         "strategy": row.strategy,
+        "mcp_account_id": mcp_account.as_ref().map(|a| a.id.clone()),
+        "mcp_account_label": mcp_account.as_ref().and_then(|a| a.custom_label.clone().or_else(|| a.label.clone())),
         "updated_at": row.updated_at,
     }))
+}
+
+/// The caller's own `claude-code` row of this id — the only kind of row a group may name as its
+/// MCP account (docs/mcp-connectors.md). A shared row never qualifies: the connectors are its
+/// holder's own mail and files.
+pub(crate) async fn own_claude_account(
+    state: &AppState,
+    user_id: &str,
+    account_id: &str,
+) -> Result<Option<crate::db::AccountRow>, sqlx::Error> {
+    Ok(get_account(state.pool(), user_id, account_id).await?.filter(|row| row.provider == ProviderId::ClaudeCode.as_str()))
+}
+
+/// Reads `mcp_account_id` off a create/update body: `None` when the key is absent,
+/// `Some(None)` for `null` (none), `Some(Some(id))` for an own Claude Code account. `Err` is the
+/// response — a `400` for anything else, a `500` on a storage error.
+async fn mcp_account_field(state: &AppState, user_id: &str, body: &Map<String, Value>) -> Result<Option<Option<String>>, Box<Response>> {
+    let Some(raw) = body.get("mcp_account_id") else { return Ok(None) };
+    let id = match raw {
+        Value::Null => return Ok(Some(None)),
+        Value::String(id) if !id.trim().is_empty() => id.trim(),
+        _ => return Err(Box::new(error(StatusCode::BAD_REQUEST, "mcp_account_id must be an account id or null"))),
+    };
+    match own_claude_account(state, user_id, id).await {
+        Err(_) => Err(Box::new(internal_error())),
+        Ok(None) => Err(Box::new(error(StatusCode::BAD_REQUEST, "mcp_account_id must be one of your own Claude Code accounts"))),
+        Ok(Some(row)) => Ok(Some(Some(row.id))),
+    }
 }
 
 /// Validates `models`. `Err(message)` is the 400 body's text. A target's prefix is a builtin
@@ -266,6 +300,10 @@ pub(crate) async fn create_for_user(state: &AppState, user_id: &str, body: &Byte
         return error(StatusCode::BAD_REQUEST, &message);
     }
     let strategy = strategy.as_str().unwrap_or(DEFAULT_STRATEGY).to_string();
+    let mcp_account = match mcp_account_field(state, user_id, &body).await {
+        Ok(field) => field.flatten(),
+        Err(response) => return *response,
+    };
 
     let Ok(existing) = list_model_groups(state.pool(), user_id).await else { return internal_error() };
     if existing.len() >= MAX_MODEL_GROUPS_PER_USER {
@@ -278,11 +316,17 @@ pub(crate) async fn create_for_user(state: &AppState, user_id: &str, body: &Byte
         return error(StatusCode::BAD_REQUEST, &format!("slug \"{slug}\" is already used by another of your groups"));
     }
 
-    let Ok(row) = insert_model_group(state.pool(), user_id, &name, &slug, Some(&strategy)).await else {
+    let Ok(mut row) = insert_model_group(state.pool(), user_id, &name, &slug, Some(&strategy)).await else {
         return internal_error();
     };
     if replace_group_models(state.pool(), user_id, &row.id, &models).await.is_err() {
         return internal_error();
+    }
+    if let Some(account) = mcp_account {
+        if set_group_mcp_account(state.pool(), &row.id, Some(&account)).await.is_err() {
+            return internal_error();
+        }
+        row.mcp_account_id = Some(account);
     }
     match to_list_item(state, user_id, &SharedLookup::default(), &row).await {
         Ok(item) => (StatusCode::CREATED, Json(item)).into_response(),
@@ -360,11 +404,21 @@ pub(crate) async fn update_for_user(state: &AppState, user_id: &str, id: &str, b
         strategy = raw.as_str().map(str::to_string);
     }
 
+    let mcp_account = match mcp_account_field(state, user_id, &body).await {
+        Ok(field) => field,
+        Err(response) => return *response,
+    };
+
     if update_model_group_fields(state.pool(), id, name.as_deref(), slug.as_deref(), strategy.as_deref()).await.is_err() {
         return internal_error();
     }
     if let Some(models) = models {
         if replace_group_models(state.pool(), user_id, id, &models).await.is_err() {
+            return internal_error();
+        }
+    }
+    if let Some(account) = mcp_account {
+        if set_group_mcp_account(state.pool(), id, account.as_deref()).await.is_err() {
             return internal_error();
         }
     }
@@ -483,6 +537,36 @@ mod tests {
         .execute(state.pool())
         .await
         .unwrap();
+    }
+
+    /// The MCP account is the caller's own Claude Code row or nothing: another provider's row,
+    /// another user's row and junk are 400s that leave the stored value alone; `null` clears
+    /// it; the read carries the label, and an omitted field keeps it.
+    #[tokio::test]
+    async fn the_mcp_account_is_one_of_the_callers_own_claude_code_rows() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let state = test_state(pool, MockTransport::new());
+        let (user, cookie) = signed_in(&state, "mcp@example.com").await;
+        let (other, _) = signed_in(&state, "mcp-neighbour@example.com").await;
+        seed_account(&state, &user, "acc_cc", "claude-code", Some("me@example.com"), Some("Work")).await;
+        seed_account(&state, &user, "acc_codex", "codex", Some("codex"), None).await;
+        seed_account(&state, &other, "acc_theirs", "claude-code", Some("them"), None).await;
+
+        let created = body_json(create_group(&state, &cookie, json!({ "mcp_account_id": "acc_cc" })).await).await;
+        assert_eq!((created["mcp_account_id"].as_str(), created["mcp_account_label"].as_str()), (Some("acc_cc"), Some("Work")));
+        let uri = format!("/api/model-groups/{}", created["id"].as_str().unwrap());
+
+        for bad in [json!("acc_codex"), json!("acc_theirs"), json!("acc_missing"), json!(7), json!("")] {
+            let response = send(&state, "PUT", &uri, &cookie, Some(json!({ "mcp_account_id": bad }))).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad}");
+        }
+        let rename = body_json(send(&state, "PUT", &uri, &cookie, Some(json!({ "name": "Renamed" }))).await).await;
+        assert_eq!(rename["mcp_account_id"], "acc_cc", "neither a refused write nor an omitted field changes it");
+
+        let cleared = body_json(send(&state, "PUT", &uri, &cookie, Some(json!({ "mcp_account_id": null }))).await).await;
+        assert_eq!((cleared["mcp_account_id"].clone(), cleared["mcp_account_label"].clone()), (Value::Null, Value::Null));
+        let listed = body_json(send(&state, "GET", "/api/model-groups", &cookie, None).await).await;
+        assert_eq!(listed["groups"][0]["mcp_account_id"], Value::Null);
     }
 
     #[tokio::test]

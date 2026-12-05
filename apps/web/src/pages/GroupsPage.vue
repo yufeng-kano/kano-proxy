@@ -404,6 +404,9 @@ function endpointUrls(group: ModelGroup): Array<{ key: string; label: string; ur
             <span class="detail-updated" :title="format.dateTime(selectedGroup.updated_at)">
               {{ t("groups.updated", { when: format.relative(selectedGroup.updated_at) }) }}
             </span>
+            <span v-if="selectedGroup.mcp_account_id" class="detail-updated">
+              {{ t("groups.mcpAccount", { account: selectedGroup.mcp_account_label || selectedGroup.mcp_account_id }) }}
+            </span>
             <AppButton
               size="sm"
               variant="secondary"

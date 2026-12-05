@@ -901,6 +901,9 @@ mod tests {
         /// A signal this process sends itself while a key is being minted — Ctrl-C at the
         /// worst moment.
         pub(crate) signal_on_mint: StdArc<Mutex<Option<i32>>>,
+        /// While set, `GET /g/claude-code/mcp` answers this status and body (unscripted: 404,
+        /// a server that predates connectors).
+        pub(crate) mcp_listing: StdArc<Mutex<Option<(u16, String)>>>,
     }
 
     pub(crate) fn mock_server(groups_initially_present: bool) -> MockServer {
@@ -918,6 +921,8 @@ mod tests {
         let signal_on_mint: StdArc<Mutex<Option<i32>>> = StdArc::new(Mutex::new(None));
         #[cfg_attr(not(unix), allow(unused_variables))]
         let signalling = signal_on_mint.clone();
+        let mcp_listing: StdArc<Mutex<Option<(u16, String)>>> = StdArc::new(Mutex::new(None));
+        let listing = mcp_listing.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { break };
@@ -1006,6 +1011,7 @@ mod tests {
                     ]}).to_string()),
                     ("GET", "/g/codex-cli/openai/v1/models") => (200, json!({ "object": "list", "data": [{ "id": "gpt-5.6-sol" }] }).to_string()),
                     ("DELETE", "/cli/v1/device") => (200, json!({ "ok": true }).to_string()),
+                    ("GET", "/g/claude-code/mcp") if listing.lock().unwrap().is_some() => listing.lock().unwrap().clone().unwrap(),
                     _ => (404, json!({ "error": format!("unscripted {method} {path}") }).to_string()),
                 };
                 let reason = match status {
@@ -1014,6 +1020,7 @@ mod tests {
                     400 => "Bad Request",
                     401 => "Unauthorized",
                     500 => "Internal Server Error",
+                    502 => "Bad Gateway",
                     503 => "Service Unavailable",
                     _ => "Not Found",
                 };
@@ -1021,7 +1028,7 @@ mod tests {
                 let _ = stream.flush();
             }
         });
-        MockServer { base, requests, revoke_status, refuse_mint, lose_group_race, signal_on_mint }
+        MockServer { base, requests, revoke_status, refuse_mint, lose_group_race, signal_on_mint, mcp_listing }
     }
 
     pub(crate) struct Sandbox {

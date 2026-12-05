@@ -422,6 +422,13 @@ export type ModelGroup = {
   models: ModelGroupModel[]
   /** How the group orders its targets. */
   strategy: RoutingStrategy
+  /**
+   * The group's MCP account — one of the viewer's own Claude Code accounts whose claude.ai
+   * connectors the group's launches get (docs/mcp-connectors.md) — or null.
+   */
+  mcp_account_id: string | null
+  /** Its read-time label (custom label, else the upstream one). */
+  mcp_account_label: string | null
   updated_at: string
 }
 

@@ -8,6 +8,7 @@ pub mod cli_shared;
 pub mod cli_v1;
 pub mod custom_providers;
 pub mod group_endpoints;
+pub(crate) mod group_mcp;
 pub mod keys;
 pub(crate) mod logs;
 pub mod model_groups;

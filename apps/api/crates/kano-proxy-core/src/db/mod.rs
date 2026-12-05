@@ -57,6 +57,7 @@ pub const CORE_MIGRATIONS: &[Migration] = &[
         name: "0012_custom_count_tokens_mode",
         sql: include_str!("../../migrations/0012_custom_count_tokens_mode.sql"),
     },
+    Migration { name: "0013_group_mcp_account", sql: include_str!("../../migrations/0013_group_mcp_account.sql") },
 ];
 
 pub async fn connect(database_url: &str) -> Result<PgPool, sqlx::Error> {
@@ -150,6 +151,7 @@ mod tests {
                 "0010_account_cache_ttl",
                 "0011_account_request_body",
                 "0012_custom_count_tokens_mode",
+                "0013_group_mcp_account",
             ]
         );
         let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM cli_devices").fetch_all(&pool).await.unwrap();
@@ -203,6 +205,7 @@ mod tests {
                 "0010_account_cache_ttl",
                 "0011_account_request_body",
                 "0012_custom_count_tokens_mode",
+                "0013_group_mcp_account",
             ]
         );
         let old = crate::db::keys::list_keys(&pool, &user.id).await.unwrap();
@@ -253,6 +256,7 @@ mod tests {
                 "0010_account_cache_ttl",
                 "0011_account_request_body",
                 "0012_custom_count_tokens_mode",
+                "0013_group_mcp_account",
             ]
         );
         let row = crate::db::accounts::get_account(&pool, &user.id, "acc_old").await.unwrap().expect("the row type reads");
@@ -291,7 +295,7 @@ mod tests {
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
         assert_eq!(
             applied,
-            ["0005_account_allow_credits", "0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode"]
+            ["0005_account_allow_credits", "0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account"]
         );
         let row = crate::db::accounts::get_account(&pool, &user.id, "acc_old").await.unwrap().expect("the row type reads");
         assert!(!row.allow_credits, "existing accounts never start spending credits");
@@ -320,7 +324,7 @@ mod tests {
         let session = crate::db::sessions::insert_session(&pool, &user.id, "2030-01-01T00:00:00.000Z").await.expect("existing session");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode"]);
+        assert_eq!(applied, ["0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account"]);
         let row = crate::db::users::find_user_by_id(&pool, &user.id).await.unwrap().expect("the row type reads");
         assert_eq!((row.email.as_str(), row.created_at.as_str()), ("upgrade6@example.com", user.created_at.as_str()));
         assert_eq!((row.notice_version, row.notice_accepted_at), (None, None), "nobody has accepted yet");
@@ -352,7 +356,7 @@ mod tests {
         .expect("existing settings");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode"]);
+        assert_eq!(applied, ["0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account"]);
         let rows: Vec<(String, String, bool, bool)> = sqlx::query_as(
             "SELECT provider, strategy, strip_fast_mode, strip_claude_code_line FROM provider_settings
              WHERE user_id = $1 ORDER BY provider",
@@ -407,7 +411,7 @@ mod tests {
         .expect("existing switches");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode"]);
+        assert_eq!(applied, ["0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account"]);
         let switches = |row: &crate::db::AccountRow| (row.id.clone(), row.strip_fast_mode, row.strip_claude_code_line);
         let mut mine = Vec::new();
         for provider in ["claude-code", "codex", "my-endpoint"] {
@@ -462,7 +466,7 @@ mod tests {
         .expect("existing accounts");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode"]);
+        assert_eq!(applied, ["0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account"]);
         let benched = crate::db::accounts::get_account(&pool, &user.id, "acc_benched").await.unwrap().expect("the row type reads");
         assert_eq!(
             (benched.bench_until.as_deref(), benched.bench_reason.as_deref(), benched.refreshing_at.as_deref()),
@@ -501,7 +505,7 @@ mod tests {
         .expect("existing accounts");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode"]);
+        assert_eq!(applied, ["0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account"]);
         let cc = crate::db::accounts::get_account(&pool, &user.id, "acc_cc").await.unwrap().expect("the row type reads");
         assert!(!cc.force_cache_ttl_1h);
         assert_eq!(
@@ -538,7 +542,7 @@ mod tests {
         .expect("existing account");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0011_account_request_body", "0012_custom_count_tokens_mode"]);
+        assert_eq!(applied, ["0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account"]);
         let gw = crate::db::accounts::get_account(&pool, &user.id, "acc_gw").await.unwrap().expect("the row type reads");
         assert_eq!(gw.request_body_json, None);
         assert_eq!((gw.strip_fast_mode, gw.strip_claude_code_line, gw.force_cache_ttl_1h), (true, false, true));
@@ -590,7 +594,7 @@ mod tests {
         .expect("existing custom providers");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0012_custom_count_tokens_mode"]);
+        assert_eq!(applied, ["0012_custom_count_tokens_mode", "0013_group_mcp_account"]);
 
         let est = crate::db::custom_providers::get_custom_provider_by_id(&pool, &user.id, "cprov_est")
             .await
@@ -605,6 +609,44 @@ mod tests {
             .expect("url row");
         assert_eq!(url.count_tokens_mode, "url");
         assert_eq!(url.count_tokens_url.as_deref(), Some("https://gw.example.com/count"));
+
+        assert!(migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.unwrap().is_empty(), "a restart applies nothing");
+    }
+
+    /// Upgrading a deployed 0012 schema: existing groups keep every column and read with no MCP
+    /// account; once one is set, removing the account clears it instead of failing the delete
+    /// or taking the group with it.
+    #[tokio::test]
+    async fn upgrading_to_0013_adds_an_mcp_account_that_an_account_removal_clears() {
+        let Some(pool) = test_pool_at(&CORE_MIGRATIONS[..12]).await else { return skip_without_db() };
+        let user = insert_user_without_notice(&pool, "upgrade13@example.com").await;
+        sqlx::query(
+            "INSERT INTO upstream_accounts (id, user_id, provider, label, priority, encrypted_payload, created_at, updated_at)
+             VALUES ('acc_cc', $1, 'claude-code', 'me', 1, 'x', 'x', 'x')",
+        )
+        .bind(&user.id)
+        .execute(&pool)
+        .await
+        .expect("existing account");
+        sqlx::query(
+            "INSERT INTO model_groups (id, user_id, name, slug, strategy, created_at, updated_at)
+             VALUES ('mgrp_cc', $1, 'Claude Code', 'claude-code', 'ordered', 'c', 'u')",
+        )
+        .bind(&user.id)
+        .execute(&pool)
+        .await
+        .expect("existing group");
+
+        let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
+        assert_eq!(applied, ["0013_group_mcp_account"]);
+
+        let group = crate::db::model_groups::get_model_group_by_id(&pool, &user.id, "mgrp_cc").await.unwrap().expect("the row type reads");
+        assert_eq!((group.slug.as_str(), group.created_at.as_str(), group.mcp_account_id.as_deref()), ("claude-code", "c", None));
+
+        crate::db::model_groups::set_group_mcp_account(&pool, "mgrp_cc", Some("acc_cc")).await.unwrap();
+        assert!(crate::db::accounts::remove_account(&pool, &user.id, "acc_cc").await.unwrap(), "the account goes");
+        let group = crate::db::model_groups::get_model_group_by_id(&pool, &user.id, "mgrp_cc").await.unwrap().expect("the group stays");
+        assert_eq!(group.mcp_account_id, None);
 
         assert!(migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.unwrap().is_empty(), "a restart applies nothing");
     }

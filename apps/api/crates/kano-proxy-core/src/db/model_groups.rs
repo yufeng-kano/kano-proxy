@@ -21,6 +21,9 @@ pub struct ModelGroupRow {
     pub strategy: String,
     pub created_at: String,
     pub updated_at: String,
+    /// The group's MCP account (docs/mcp-connectors.md): one of the owner's `claude-code`
+    /// rows, `None` for none. Ownership is checked on write and again on every read.
+    pub mcp_account_id: Option<String>,
 }
 
 /// One callable model of a group — 1..20 per group, name unique within the group, each with
@@ -162,7 +165,19 @@ pub async fn insert_model_group(
         strategy,
         created_at: ts.clone(),
         updated_at: ts,
+        mcp_account_id: None,
     })
+}
+
+/// Sets or clears the group's MCP account. Callers validate the account first.
+pub async fn set_group_mcp_account(db: &PgPool, id: &str, account_id: Option<&str>) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE model_groups SET mcp_account_id = $1, updated_at = $2 WHERE id = $3")
+        .bind(account_id)
+        .bind(now_iso())
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// Partial update — an omitted field keeps its stored value via COALESCE.

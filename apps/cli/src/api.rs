@@ -312,6 +312,52 @@ pub async fn list_group_endpoint_models(group_base: &str, api_key: &str) -> Resu
     Ok(list.data.into_iter().filter_map(|e| e.id).collect())
 }
 
+/// What `GET <base>/g/<slug>/mcp` answers (docs/mcp-connectors.md): the group's MCP account and
+/// its claude.ai connectors. `account` is `None` when the group has none.
+#[derive(Debug, Deserialize)]
+pub struct McpListing {
+    pub account: Option<McpAccount>,
+    #[serde(default)]
+    pub servers: Vec<McpServer>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct McpAccount {
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct McpServer {
+    pub id: String,
+    pub name: String,
+}
+
+/// The group's claude.ai connectors, read with the launch's key. `Ok(None)` is a server
+/// without the route (`404`: it predates connectors); any other refusal is an error carrying
+/// the server's own message.
+pub async fn list_group_mcp(url: &str, api_key: &str) -> Result<Option<McpListing>> {
+    let res = client()
+        .get(url)
+        .bearer_auth(api_key)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .with_context(|| format!("cannot reach {url}"))?;
+    let status = res.status();
+    let text = res.text().await.unwrap_or_default();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        let message = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|body| body["error"]["message"].as_str().map(str::to_string));
+        bail!(message.unwrap_or_else(|| format!("server answered {status}")));
+    }
+    Ok(Some(serde_json::from_str(&text).with_context(|| format!("unexpected response from {url}"))?))
+}
+
 /// `GET <target>/models` (openai) / `GET <target>/v1/models` (anthropic) →
 /// bare model ids. The catalog the agent pushes upstream (docs/cli.md
 /// § Model catalog).

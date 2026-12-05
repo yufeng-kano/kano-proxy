@@ -636,6 +636,11 @@ export const en = {
   "groups.dialog.slugHint":
     "Lowercase letters, digits and hyphens. It becomes this group's base URLs:",
   "groups.dialog.slugMoves": "Changing the slug moves these URLs immediately.",
+  "groups.dialog.mcpLabel": "MCP account",
+  "groups.dialog.mcpNone": "None",
+  "groups.dialog.mcpHint":
+    "Claude Code started with kano-proxy agent launch on this group gets this account's claude.ai connectors. An account signed in before December 5, 2026 needs Sign in again on Providers first.",
+  "groups.mcpAccount": "MCP: {account}",
   "groups.dialog.pickerLabel": "Pick targets",
   "groups.dialog.modelsLabel": "Group models",
   "groups.dialog.modelField": "New model name",

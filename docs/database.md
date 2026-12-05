@@ -189,6 +189,7 @@ User-defined **virtual endpoints** (full contract in [providers.md](./providers.
 | user_id | TEXT FK | `ON DELETE CASCADE` |
 | name | TEXT | **display name**: trimmed, 1–64 chars, free text, a label only. Unique per user. Mutable |
 | slug | TEXT | the endpoint's URL id (`/g/<slug>/…`): custom-provider slug shape (`^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$`), unique per user, **mutable** (renaming moves the endpoint URL — nothing else references it) |
+| mcp_account_id | TEXT FK NULL | → `upstream_accounts.id`, `ON DELETE SET NULL` (migration `0013`): the group's MCP account, a `claude-code` row of the same user ([mcp-connectors.md](./mcp-connectors.md)). Ownership is checked on write and again on read |
 | strategy | TEXT | `NOT NULL DEFAULT 'ordered'`; how the group orders its candidates ([providers.md](./providers.md) § Routing module). `ordered` is the only accepted value today — unknown values are rejected at write time. Reads return the stored value; dispatch does not read it, because `ordered` is the only value that can be written |
 | created_at | TEXT | |
 | updated_at | TEXT | |

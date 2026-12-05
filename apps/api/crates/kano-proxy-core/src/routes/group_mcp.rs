@@ -1,0 +1,545 @@
+//! A model group's claude.ai connectors (docs/mcp-connectors.md): `GET /g/{slug}/mcp` lists
+//! the group's MCP account's connectors, `POST|DELETE /g/{slug}/mcp/{server_id}` relays MCP
+//! Streamable HTTP to Anthropic's MCP proxy with that account's own token.
+//!
+//! The token never leaves the server, only CLI-device keys get in, and nothing is recorded per
+//! call: a connector call is not a model request.
+
+use std::time::Duration;
+
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use serde_json::{json, Value};
+
+use crate::db::model_groups::get_group_by_slug;
+use crate::db::AccountRow;
+use crate::extensions::ApiKeyIdentity;
+use crate::http::errors::ApiError;
+use crate::pool::acquire::acquire;
+use crate::pool::AcquiredAccount;
+use crate::providers::registry::get_adapter;
+use crate::providers::ProviderId;
+use crate::upstream::transport::TransportError;
+use crate::upstream::{UpstreamRequest, UpstreamResponse};
+use crate::AppState;
+
+const MCP_SERVERS_URL: &str = "https://api.anthropic.com/v1/mcp_servers";
+const MCP_PROXY_URL: &str = "https://mcp-proxy.anthropic.com/v1/mcp";
+/// The beta Claude Code sends with the connector list.
+const MCP_SERVERS_BETA: &str = "mcp-servers-2025-12-04";
+/// A JSON-RPC message is small; this only bounds what one request may make the proxy hold.
+pub(crate) const MAX_RELAY_BODY: usize = 4 * 1024 * 1024;
+/// A tool call can take minutes before its first byte.
+const RELAY_FIRST_BYTE: Duration = Duration::from_secs(600);
+const LIST_FIRST_BYTE: Duration = Duration::from_secs(30);
+/// Pages of the connector list read at most (1000 connectors each).
+const MAX_LIST_PAGES: usize = 10;
+/// Request headers relayed upstream. Never `authorization` / `x-api-key`: those are the
+/// client's proxy key.
+const FORWARDED_REQUEST_HEADERS: [&str; 7] = [
+    "content-type",
+    "accept",
+    "mcp-session-id",
+    "mcp-protocol-version",
+    "mcp-method",
+    "last-event-id",
+    "x-mcp-client-session-id",
+];
+const FORWARDED_RESPONSE_HEADERS: [&str; 3] = ["content-type", "mcp-session-id", "cache-control"];
+
+fn mcp_error(status: StatusCode, code: &str, message: &str) -> Response {
+    let error_type = match status.as_u16() {
+        403 => "permission_error",
+        404 | 405 | 413 => "invalid_request_error",
+        _ => "api_error",
+    };
+    ApiError::openai(status, message, error_type, code).into_response()
+}
+
+fn reauth_required() -> Response {
+    mcp_error(
+        StatusCode::BAD_GATEWAY,
+        "mcp_reauth_required",
+        "the group's MCP account cannot reach its claude.ai connectors: sign in to this Claude account again on the Providers page to grant connector access",
+    )
+}
+
+fn transport_failure(error: &TransportError) -> Response {
+    match error {
+        TransportError::Timeout => {
+            mcp_error(StatusCode::GATEWAY_TIMEOUT, "mcp_upstream_timeout", "the claude.ai connector did not answer in time")
+        }
+        _ => mcp_error(StatusCode::BAD_GATEWAY, "mcp_upstream_unavailable", "the claude.ai connector service could not be reached"),
+    }
+}
+
+/// `^[A-Za-z0-9_-]{1,128}$` — what goes into the upstream path.
+fn valid_server_id(id: &str) -> bool {
+    (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// The key may use these routes only when a CLI device minted it (docs/mcp-connectors.md §
+/// Routes "Keys"). `Err` is the response.
+async fn require_device_key(state: &AppState, identity: &ApiKeyIdentity) -> Result<(), Box<Response>> {
+    match crate::db::keys::key_device_id(state.pool(), &identity.api_key_id).await {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(Box::new(mcp_error(
+            StatusCode::FORBIDDEN,
+            "mcp_device_key_required",
+            "claude.ai connectors are only served to keys minted by the kano-proxy CLI (agent launch / agent setup)",
+        ))),
+        Err(_) => Err(Box::new(crate::http::errors::internal_error())),
+    }
+}
+
+/// The group behind the slug and its MCP account, both scoped to the key's owner. `Ok(None)`
+/// account = the group has none (or it no longer resolves).
+async fn group_account(state: &AppState, identity: &ApiKeyIdentity, slug: &str) -> Result<Option<AccountRow>, Box<Response>> {
+    let group = match get_group_by_slug(state.pool(), &identity.user_id, slug).await {
+        Ok(Some(group)) => group,
+        Ok(None) => {
+            return Err(Box::new(mcp_error(StatusCode::NOT_FOUND, "not_found", &format!("unknown group endpoint \"{slug}\""))))
+        }
+        Err(_) => return Err(Box::new(crate::http::errors::internal_error())),
+    };
+    let Some(account_id) = group.mcp_account_id.as_deref() else { return Ok(None) };
+    // The owner check again at read time: the column cannot name another user's row through
+    // the API, and a read never widens what it names.
+    super::model_groups::own_claude_account(state, &group.user_id, account_id)
+        .await
+        .map_err(|_| Box::new(crate::http::errors::internal_error()))
+}
+
+/// The account's credential, refreshed through the normal single-flight refresh when due.
+async fn fresh_credential(state: &AppState, row: AccountRow) -> Result<AcquiredAccount, Box<Response>> {
+    let account = acquire(state, row).map_err(|_| Box::new(reauth_required()))?;
+    get_adapter(ProviderId::ClaudeCode)
+        .refresh_if_needed(state, account)
+        .await
+        .map_err(|_| Box::new(mcp_error(StatusCode::BAD_GATEWAY, "mcp_upstream_unavailable", "the account's sign-in could not be refreshed")))
+}
+
+fn label(row: &AccountRow) -> Option<String> {
+    row.custom_label.clone().or_else(|| row.label.clone())
+}
+
+/// `GET /g/{slug}/mcp`
+pub(crate) async fn list(
+    State(state): State<AppState>,
+    Extension(identity): Extension<ApiKeyIdentity>,
+    Path(slug): Path<String>,
+) -> Response {
+    if let Err(response) = require_device_key(&state, &identity).await {
+        return *response;
+    }
+    let row = match group_account(&state, &identity, &slug).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return Json(json!({ "account": null, "servers": [] })).into_response(),
+        Err(response) => return *response,
+    };
+    let account_json = json!({ "id": row.id, "label": label(&row) });
+    let account_id_for_log = row.id.clone();
+    let account = match fresh_credential(&state, row).await {
+        Ok(account) => account,
+        Err(response) => return *response,
+    };
+
+    let mut servers = Vec::new();
+    let mut page: Option<String> = None;
+    for _ in 0..MAX_LIST_PAGES {
+        let url = match &page {
+            None => format!("{MCP_SERVERS_URL}?limit=1000"),
+            Some(token) => format!("{MCP_SERVERS_URL}?limit=1000&page={}", urlencoding_component(token)),
+        };
+        let request = UpstreamRequest::get(url)
+            .header("authorization", &format!("Bearer {}", account.credential.access_token))
+            .header("anthropic-version", "2023-06-01")
+            .header("anthropic-beta", MCP_SERVERS_BETA)
+            .header("user-agent", crate::providers::claude_code::FALLBACK_USER_AGENT)
+            .timeout(LIST_FIRST_BYTE);
+        let response = match state.transport().send(request).await {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::warn!(account_id = %account_id_for_log, error = %error, "mcp connector list unreachable");
+                return transport_failure(&error);
+            }
+        };
+        let status = response.status;
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            tracing::warn!(account_id = %account_id_for_log, status = status.as_u16(), "mcp connector list refused");
+            return reauth_required();
+        }
+        if !status.is_success() {
+            tracing::warn!(account_id = %account_id_for_log, status = status.as_u16(), "mcp connector list failed");
+            return mcp_error(StatusCode::BAD_GATEWAY, "mcp_upstream_unavailable", &format!("the connector list answered {}", status.as_u16()));
+        }
+        let Ok(body) = response.json_value().await else {
+            return mcp_error(StatusCode::BAD_GATEWAY, "mcp_upstream_unavailable", "the connector list was unreadable");
+        };
+        servers.extend(body.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|entry| {
+            let id = entry.get("id").and_then(Value::as_str).filter(|id| valid_server_id(id))?;
+            let name = entry.get("display_name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).unwrap_or(id);
+            Some(json!({ "id": id, "name": name }))
+        }));
+        page = body.get("next_page").and_then(Value::as_str).filter(|p| !p.is_empty()).map(str::to_string);
+        if page.is_none() {
+            break;
+        }
+    }
+    Json(json!({ "account": account_json, "servers": servers })).into_response()
+}
+
+/// Percent-encodes a page token for a query string (RFC 3986 unreserved bytes stay).
+fn urlencoding_component(raw: &str) -> String {
+    raw.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// `GET|POST|DELETE /g/{slug}/mcp/{server_id}`
+pub(crate) async fn relay(
+    State(state): State<AppState>,
+    Extension(identity): Extension<ApiKeyIdentity>,
+    Path((slug, server_id)): Path<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(response) = require_device_key(&state, &identity).await {
+        return *response;
+    }
+    if !valid_server_id(&server_id) {
+        return mcp_error(StatusCode::NOT_FOUND, "not_found", "unknown connector");
+    }
+    if method != Method::POST && method != Method::DELETE {
+        // No standalone notification stream: Claude Code turns it off for claude.ai connectors
+        // itself, and the spec lets a server answer 405.
+        let mut response = mcp_error(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "this connector takes POST and DELETE");
+        response.headers_mut().insert(header::ALLOW, HeaderValue::from_static("POST, DELETE"));
+        return response;
+    }
+    let row = match group_account(&state, &identity, &slug).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return mcp_error(StatusCode::NOT_FOUND, "mcp_not_configured", "this group has no MCP account"),
+        Err(response) => return *response,
+    };
+    let Ok(body) = axum::body::to_bytes(body, MAX_RELAY_BODY).await else {
+        return mcp_error(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large", "an MCP request body is limited to 4 MiB");
+    };
+    let account_id = row.id.clone();
+    let account = match fresh_credential(&state, row).await {
+        Ok(account) => account,
+        Err(response) => return *response,
+    };
+
+    let request = relay_request(&method, &server_id, &headers, &account.credential.access_token, body);
+    let response = match state.transport().send(request).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!(account_id = %account_id, server_id = %server_id, error = %error, "mcp relay unreachable");
+            return transport_failure(&error);
+        }
+    };
+    if response.status == StatusCode::UNAUTHORIZED || response.status == StatusCode::FORBIDDEN {
+        // Never a 401 to an HTTP MCP client: it would start OAuth against the proxy.
+        tracing::warn!(account_id = %account_id, server_id = %server_id, status = response.status.as_u16(), "mcp relay refused");
+        return reauth_required();
+    }
+    if !response.status.is_success() {
+        tracing::warn!(account_id = %account_id, server_id = %server_id, status = response.status.as_u16(), "mcp relay failed");
+    }
+    relayed_response(response)
+}
+
+fn relay_request(method: &Method, server_id: &str, headers: &HeaderMap, access_token: &str, body: Bytes) -> UpstreamRequest {
+    let url = format!("{MCP_PROXY_URL}/{server_id}");
+    let mut request = if *method == Method::DELETE { UpstreamRequest::delete(url) } else { UpstreamRequest::post(url) };
+    for name in FORWARDED_REQUEST_HEADERS {
+        if let Some(value) = headers.get(name) {
+            request.headers.insert(name, value.clone());
+        }
+    }
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or(crate::providers::claude_code::FALLBACK_USER_AGENT);
+    request = request
+        .header("user-agent", user_agent)
+        .header("authorization", &format!("Bearer {access_token}"))
+        .timeout(RELAY_FIRST_BYTE);
+    if !body.is_empty() {
+        request = request.body(body);
+    }
+    request
+}
+
+/// Status and body pass through, the body streamed as it arrives; only the MCP headers stay.
+fn relayed_response(upstream: UpstreamResponse) -> Response {
+    let mut response = Response::new(Body::from_stream(upstream.body));
+    *response.status_mut() = upstream.status;
+    for name in FORWARDED_RESPONSE_HEADERS {
+        if let Some(value) = upstream.headers.get(name) {
+            response.headers_mut().insert(name, value.clone());
+        }
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use bytes::Bytes;
+    use futures::StreamExt;
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    use super::super::resolve_request::test_support::{body_json, fixture, Fixture};
+    use super::valid_server_id;
+    use crate::db::model_groups::set_group_mcp_account;
+    use crate::db::test_support::{insert_account, insert_user, skip_without_db};
+    use crate::pool::StoredCredential;
+    use crate::upstream::transport::TransportError;
+    use crate::upstream::UpstreamResponse;
+
+    /// A device-minted key for the fixture's user.
+    async fn device_key(f: &Fixture) -> String {
+        let device = crate::db::cli::insert_cli_device(f.state.pool(), &f.user.id, "my-mac", "hash").await.unwrap();
+        crate::db::keys::create_key_for_device(f.state.pool(), &f.user.id, Some(&device.id), "claude-code-launch@my-mac", None)
+            .await
+            .unwrap()
+            .plaintext
+    }
+
+    async fn claude_account(f: &Fixture, user_id: &str, token: &str) -> String {
+        let credential = StoredCredential { access_token: token.into(), ..Default::default() };
+        insert_account(f.state.pool(), user_id, "claude-code", &credential).await.id
+    }
+
+    /// A `claude-code` group with `account` as its MCP account.
+    async fn group_with_account(f: &Fixture, account: Option<&str>) {
+        f.group("claude-code", "opus", &["claude-code/claude-opus-5"]).await;
+        let group = crate::db::model_groups::get_group_by_slug(f.state.pool(), &f.user.id, "claude-code").await.unwrap().unwrap();
+        set_group_mcp_account(f.state.pool(), &group.id, account).await.unwrap();
+    }
+
+    fn request(method: &str, path: &str, key: &str, body: Option<Value>) -> Request<Body> {
+        let builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", format!("Bearer {key}"))
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-session-id", "sess-1");
+        match body {
+            Some(body) => builder.header("content-type", "application/json").body(Body::from(body.to_string())).unwrap(),
+            None => builder.body(Body::empty()).unwrap(),
+        }
+    }
+
+    #[test]
+    fn server_ids_that_could_leave_the_upstream_path_are_refused() {
+        assert!(valid_server_id("mcpsrv_01AbC-x_9"));
+        for bad in ["", "../v1/messages", "a/b", "a?b", "a%2Fb", "a b", &"x".repeat(129)] {
+            assert!(!valid_server_id(bad), "{bad:?}");
+        }
+    }
+
+    /// A key made on the Access page — one that may sit in any third-party tool — never reaches
+    /// the owner's connectors, on either route; nothing goes upstream.
+    #[tokio::test]
+    async fn only_a_cli_device_key_may_list_or_call_connectors() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        let account = claude_account(&f, &f.user.id, "tok-own").await;
+        group_with_account(&f, Some(&account)).await;
+
+        for (method, path) in [("GET", "/g/claude-code/mcp"), ("POST", "/g/claude-code/mcp/mcpsrv_1")] {
+            let response = f.router().oneshot(request(method, path, &f.key, Some(json!({})))).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+            assert_eq!(body_json(response).await["error"]["code"], "mcp_device_key_required", "{path}");
+        }
+        assert!(f.mock.requests().is_empty());
+    }
+
+    /// No MCP account is an empty list, not an error, so a launch simply adds nothing.
+    #[tokio::test]
+    async fn a_group_without_an_mcp_account_lists_nothing() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        let key = device_key(&f).await;
+        group_with_account(&f, None).await;
+        let response = f.router().oneshot(request("GET", "/g/claude-code/mcp", &key, None)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await, json!({ "account": null, "servers": [] }));
+
+        let response = f.router().oneshot(request("POST", "/g/claude-code/mcp/mcpsrv_1", &key, Some(json!({})))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(f.mock.requests().is_empty());
+    }
+
+    /// The list reads every page with the account's own token and answers id + name only.
+    #[tokio::test]
+    async fn the_list_follows_pages_with_the_accounts_token() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        let key = device_key(&f).await;
+        let account = claude_account(&f, &f.user.id, "tok-own").await;
+        group_with_account(&f, Some(&account)).await;
+        f.mock.respond_json(
+            StatusCode::OK,
+            json!({ "data": [{ "id": "mcpsrv_a", "display_name": "Gmail", "url": "https://gmail.example" }, { "id": "../evil", "display_name": "x" }], "next_page": "p 2" }),
+        );
+        f.mock.respond_json(StatusCode::OK, json!({ "data": [{ "id": "mcpsrv_b", "display_name": "Google Drive" }], "next_page": null }));
+
+        let response = f.router().oneshot(request("GET", "/g/claude-code/mcp", &key, None)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["account"]["id"], account.as_str());
+        assert_eq!(
+            body["servers"],
+            json!([{ "id": "mcpsrv_a", "name": "Gmail" }, { "id": "mcpsrv_b", "name": "Google Drive" }]),
+            "an id that could leave the upstream path is dropped"
+        );
+
+        let sent = f.mock.requests();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].url, "https://api.anthropic.com/v1/mcp_servers?limit=1000");
+        assert_eq!(sent[1].url, "https://api.anthropic.com/v1/mcp_servers?limit=1000&page=p%202");
+        for s in &sent {
+            assert_eq!(s.header("authorization"), Some("Bearer tok-own"));
+            assert_eq!(s.header("anthropic-beta"), Some("mcp-servers-2025-12-04"));
+        }
+    }
+
+    /// An account without connector access is never a 401 to the client (an HTTP MCP client would
+    /// start OAuth against the proxy): it is `mcp_reauth_required`, on both routes.
+    #[tokio::test]
+    async fn an_upstream_refusal_asks_for_a_new_sign_in_instead_of_a_401() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        let key = device_key(&f).await;
+        let account = claude_account(&f, &f.user.id, "tok-old-scope").await;
+        group_with_account(&f, Some(&account)).await;
+        f.mock.respond_json(StatusCode::FORBIDDEN, json!({ "error": { "type": "permission_error" } }));
+        f.mock.respond_json(StatusCode::UNAUTHORIZED, json!({ "error": { "type": "authentication_error" } }));
+
+        for (method, path) in [("GET", "/g/claude-code/mcp"), ("POST", "/g/claude-code/mcp/mcpsrv_a")] {
+            let response = f.router().oneshot(request(method, path, &key, Some(json!({ "jsonrpc": "2.0" })))).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{path}");
+            assert_eq!(body_json(response).await["error"]["code"], "mcp_reauth_required", "{path}");
+        }
+    }
+
+    /// The relay sends the account's token and the MCP headers — never the client's key — and
+    /// passes the status, the session header and the SSE body straight back.
+    #[tokio::test]
+    async fn the_relay_swaps_the_key_for_the_accounts_token_and_streams_the_answer() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        let key = device_key(&f).await;
+        let account = claude_account(&f, &f.user.id, "tok-own").await;
+        group_with_account(&f, Some(&account)).await;
+        f.mock.expect(|_| {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert("content-type", "text/event-stream".parse().unwrap());
+            headers.insert("mcp-session-id", "sess-2".parse().unwrap());
+            headers.insert("set-cookie", "upstream=1".parse().unwrap());
+            let chunks = futures::stream::iter([
+                Ok::<_, std::io::Error>(Bytes::from_static(b"event: message\n")),
+                Ok(Bytes::from_static(b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n")),
+            ]);
+            Ok(UpstreamResponse::new(StatusCode::OK, headers, Box::pin(chunks)))
+        });
+
+        let rpc = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        let response = f.router().oneshot(request("POST", "/g/claude-code/mcp/mcpsrv_a", &key, Some(rpc.clone()))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+        assert_eq!(response.headers()["mcp-session-id"], "sess-2");
+        assert!(response.headers().get("set-cookie").is_none(), "only the MCP headers come back");
+        let mut stream = response.into_body().into_data_stream();
+        let mut text = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            text.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(String::from_utf8(text).unwrap(), "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n");
+
+        let sent = f.mock.requests();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].url, "https://mcp-proxy.anthropic.com/v1/mcp/mcpsrv_a");
+        assert_eq!(sent[0].header("authorization"), Some("Bearer tok-own"));
+        assert!(!sent[0].headers.values().any(|v| v.to_str().is_ok_and(|v| v.contains(&key))), "the proxy key never travels");
+        assert_eq!(sent[0].header("mcp-session-id"), Some("sess-1"));
+        assert_eq!(sent[0].header("accept"), Some("application/json, text/event-stream"));
+        assert_eq!(sent[0].json(), rpc);
+    }
+
+    /// An expired MCP session's 404 reaches the client as a 404 — the signal to initialize again.
+    #[tokio::test]
+    async fn an_upstream_404_stays_a_404() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        let key = device_key(&f).await;
+        let account = claude_account(&f, &f.user.id, "tok-own").await;
+        group_with_account(&f, Some(&account)).await;
+        f.mock.respond_json(StatusCode::NOT_FOUND, json!({ "error": "session not found" }));
+        let response = f.router().oneshot(request("DELETE", "/g/claude-code/mcp/mcpsrv_a", &key, None)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(f.mock.requests()[0].method, axum::http::Method::DELETE);
+    }
+
+    /// No standalone stream, and a slow upstream is a 504, not a hang or a 401.
+    #[tokio::test]
+    async fn get_is_405_and_a_timeout_is_504() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        let key = device_key(&f).await;
+        let account = claude_account(&f, &f.user.id, "tok-own").await;
+        group_with_account(&f, Some(&account)).await;
+
+        let response = f.router().oneshot(request("GET", "/g/claude-code/mcp/mcpsrv_a", &key, None)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(response.headers()["allow"], "POST, DELETE");
+
+        f.mock.expect(|_| Err(TransportError::Timeout));
+        let response = f.router().oneshot(request("POST", "/g/claude-code/mcp/mcpsrv_a", &key, Some(json!({})))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    }
+
+    /// An oversized body is refused before any upstream call.
+    #[tokio::test]
+    async fn an_oversized_body_is_413() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        let key = device_key(&f).await;
+        let account = claude_account(&f, &f.user.id, "tok-own").await;
+        group_with_account(&f, Some(&account)).await;
+        let big = vec![b'x'; super::MAX_RELAY_BODY + 1];
+        let req = Request::builder()
+            .method("POST")
+            .uri("/g/claude-code/mcp/mcpsrv_a")
+            .header("authorization", format!("Bearer {key}"))
+            .body(Body::from(big))
+            .unwrap();
+        let response = f.router().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(f.mock.requests().is_empty());
+    }
+
+    /// The stored id is checked against the group's owner on every read: a row that is not the
+    /// owner's own `claude-code` account (here another user's, written behind the API's back)
+    /// is no account at all.
+    #[tokio::test]
+    async fn another_users_account_is_never_used_even_if_stored() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        let key = device_key(&f).await;
+        let other = insert_user(f.state.pool(), "neighbour@example.com").await;
+        let theirs = claude_account(&f, &other.id, "tok-theirs").await;
+        group_with_account(&f, Some(&theirs)).await;
+
+        let response = f.router().oneshot(request("GET", "/g/claude-code/mcp", &key, None)).await.unwrap();
+        assert_eq!(body_json(response).await, json!({ "account": null, "servers": [] }));
+        let response = f.router().oneshot(request("POST", "/g/claude-code/mcp/mcpsrv_a", &key, Some(json!({})))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(f.mock.requests().is_empty());
+    }
+}

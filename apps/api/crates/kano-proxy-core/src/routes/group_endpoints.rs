@@ -27,6 +27,11 @@ pub fn routes() -> Router<AppState> {
         .route("/{slug}/openai/v1/audio/transcriptions", post(super::openai::group_audio_transcriptions))
         .route("/{slug}/anthropic/v1/messages", post(super::anthropic::group_messages))
         .route("/{slug}/anthropic/v1/messages/count_tokens", post(super::anthropic::group_count_tokens))
+        .route("/{slug}/mcp", get(super::group_mcp::list))
+        .route(
+            "/{slug}/mcp/{server_id}",
+            get(super::group_mcp::relay).post(super::group_mcp::relay).delete(super::group_mcp::relay),
+        )
 }
 
 /// The models of the caller's group behind the path slug, or `None` (the route's 404).

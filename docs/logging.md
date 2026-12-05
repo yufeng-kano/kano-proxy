@@ -5,6 +5,7 @@
 - Auth events: login success/fail (user id / email), logout
 - Request metadata: user_id, api_key_id, api_key_name and account_label (the names as they were at write time, so a later deletion leaves the row readable — [database.md](./database.md)), provider, model, group_name, account_id, status_code, latency_ms, prompt_tokens, completion_tokens, cache_read_input_tokens, cache_creation_input_tokens, cost (estimated USD, [pricing.md](./pricing.md)), error_code, started_at, upstream_status (the last upstream HTTP status observed — kept because `status_code` hides it: eager streams always log `200` and the synthesized `503` masks the bench-status that emptied the pool; see [database.md](./database.md))
 - Pool: bench, unpause, reorder, remove (ids only)
+- MCP connector relay ([mcp-connectors.md](./mcp-connectors.md)): no `request_logs` row and no content; a failed relay logs its status, group id and connector id only
 
 ## Error codes
 

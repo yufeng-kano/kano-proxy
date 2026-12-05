@@ -130,6 +130,17 @@ const activeModelUid = ref<number | null>(models.value[0]?.uid ?? null)
 const modelDraft = ref("")
 /** How the group orders its targets. A new group starts on the server's default. */
 const strategy = ref<RoutingStrategy>(props.group?.strategy ?? DEFAULT_ROUTING_STRATEGY)
+/** The group's MCP account: "" for none (a select's value), else an own Claude Code account id. */
+const mcpAccountId = ref<string>(props.group?.mcp_account_id ?? "")
+
+/**
+ * The accounts the MCP select offers: the viewer's own Claude Code rows only. A row shared
+ * with them is never offered — its connectors are the sharer's own mail and files
+ * (docs/mcp-connectors.md).
+ */
+const mcpAccounts = computed(() =>
+  (accounts.byProvider["claude-code"].data?.accounts ?? []).filter((a) => !a.share),
+)
 
 /** Picker state: which provider tab, which account in its rail, what is typed. */
 const selectedTab = ref<string>(
@@ -379,6 +390,8 @@ onMounted(() => {
   accounts.setUserId(uid)
   customProviders.setUserId(uid)
   cli.setUserId(uid)
+  // The MCP select lists the viewer's Claude Code accounts.
+  ensureRail("claude-code")
   // The tab strip needs both user-defined lists before it can offer their tabs.
   requestedCustom = true
   void customProviders.load()
@@ -726,6 +739,7 @@ async function submit() {
         targets: m.targets.map((t) => ({ model: t.model, account_id: t.account_id })),
       })),
       strategy: strategy.value,
+      mcp_account_id: mcpAccountId.value || null,
     }
     if (props.group) await updateModelGroup(props.group.id, body)
     else await createModelGroup(body)
@@ -843,6 +857,29 @@ async function remove() {
           >
             <option v-for="option in ROUTING_STRATEGIES" :key="option" :value="option">
               {{ t(STRATEGY_KEY[option]) }}
+            </option>
+          </select>
+        </FormField>
+
+        <!-- Whose claude.ai connectors this group's Claude Code launches get. Own
+             accounts only: a shared row's connectors are its owner's mail and files. -->
+        <FormField v-slot="field" hint-above :label="t('groups.dialog.mcpLabel')" :hint="t('groups.dialog.mcpHint')">
+          <select
+            :id="field.id"
+            v-model="mcpAccountId"
+            class="select"
+            :aria-describedby="field.describedBy"
+            :disabled="saving || deleting"
+          >
+            <option value="">{{ t("groups.dialog.mcpNone") }}</option>
+            <option
+              v-if="mcpAccountId && !mcpAccounts.some((a) => a.id === mcpAccountId)"
+              :value="mcpAccountId"
+            >
+              {{ props.group?.mcp_account_label || mcpAccountId }}
+            </option>
+            <option v-for="account in mcpAccounts" :key="account.id" :value="account.id">
+              {{ accountName(account) }}
             </option>
           </select>
         </FormField>

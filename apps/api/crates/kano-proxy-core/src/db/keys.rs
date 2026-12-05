@@ -204,6 +204,14 @@ pub async fn delete_key_for_device(db: &PgPool, user_id: &str, device_id: &str, 
     Ok(r.rows_affected() > 0)
 }
 
+/// The CLI device that minted the key, `None` for a key made on the Access page (or a key
+/// that is gone).
+pub async fn key_device_id(db: &PgPool, key_id: &str) -> Result<Option<String>, sqlx::Error> {
+    let device: Option<Option<String>> =
+        sqlx::query_scalar("SELECT device_id FROM api_keys WHERE id = $1").bind(key_id).fetch_optional(db).await?;
+    Ok(device.flatten())
+}
+
 pub async fn find_key_by_hash(db: &PgPool, hash: &str) -> Result<Option<ApiKeyRow>, sqlx::Error> {
     sqlx::query_as::<_, ApiKeyRow>("SELECT * FROM api_keys WHERE key_hash = $1")
         .bind(hash)

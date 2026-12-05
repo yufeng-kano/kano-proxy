@@ -19,7 +19,9 @@ impl ClaudeOAuth {
     pub const AUTHORIZE_URL: &'static str = "https://claude.ai/oauth/authorize";
     pub const TOKEN_URL: &'static str = "https://console.anthropic.com/v1/oauth/token";
     pub const REDIRECT_URI: &'static str = "https://console.anthropic.com/oauth/code/callback";
-    pub const SCOPE: &'static str = "org:create_api_key user:profile user:inference";
+    /// `user:mcp_servers` lets a group's MCP account list and call its claude.ai connectors
+    /// (docs/mcp-connectors.md); Claude Code requests it for the same client.
+    pub const SCOPE: &'static str = "org:create_api_key user:profile user:inference user:mcp_servers";
 }
 
 /// Must match the public Codex CLI OAuth client registration.

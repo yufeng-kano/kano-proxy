@@ -34,6 +34,9 @@ impl UpstreamRequest {
     pub fn post(url: impl Into<String>) -> Self {
         Self::new(Method::POST, url)
     }
+    pub fn delete(url: impl Into<String>) -> Self {
+        Self::new(Method::DELETE, url)
+    }
     pub fn header(mut self, name: &'static str, value: &str) -> Self {
         if let Ok(v) = http::HeaderValue::from_str(value) {
             self.headers.insert(name, v);

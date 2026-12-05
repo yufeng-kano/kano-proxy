@@ -222,6 +222,10 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
         match &plan.agent {
             AgentPlan::ClaudeCode { .. } => {
                 println!("{shown} --settings {} {rest}", shown_arg(&dir.join("<launch-id>.settings.json").display().to_string()));
+                println!(
+                    "(+ --mcp-config {} in front when the group's MCP account has claude.ai connectors — read with the key, after it is minted)",
+                    shown_arg(&dir.join("<launch-id>.mcp.json").display().to_string())
+                );
                 println!("\nThe settings file:\n{}", serde_json::to_string_pretty(&plan.claude_settings(&base_url, KEY_PLACEHOLDER))?);
             }
             AgentPlan::Codex { model, effort, .. } => {
@@ -623,6 +627,66 @@ pub fn claude_settings(base_url: &str, slots: &[String], model: Option<&str>, ke
     Value::Object(settings)
 }
 
+/// The `--mcp-config` file for the group's claude.ai connectors (docs/mcp-connectors.md §
+/// `agent launch`): one HTTP server per connector, carrying the launch's key. Named the way
+/// Claude Code names its own `claude.ai <name>` connectors once normalized, so tool names and
+/// permission rules stay `mcp__claude_ai_<name>__…`.
+pub fn mcp_config(base_url: &str, slug: &str, servers: &[api::McpServer], key: &str) -> Value {
+    let mut entries = Map::new();
+    for server in servers {
+        let base: String = format!("claude_ai_{}", server.name)
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .collect();
+        let mut name = base.clone();
+        let mut n = 1;
+        while entries.contains_key(&name) {
+            n += 1;
+            name = format!("{base}_{n}");
+        }
+        entries.insert(
+            name,
+            json!({
+                "type": "http",
+                "url": format!("{base_url}/g/{slug}/mcp/{}", server.id),
+                "headers": { "Authorization": format!("Bearer {key}") },
+            }),
+        );
+    }
+    json!({ "mcpServers": entries })
+}
+
+/// Reads the group's connectors and writes the launch's `--mcp-config` file when there are
+/// any. Connectors never block a launch: a failure is one line and the session starts without
+/// them; a server without the route, or a group without an MCP account, says nothing.
+async fn connectors_file(base_url: &str, record: &Record, key: &str) -> Option<PathBuf> {
+    let slug = AgentKind::ClaudeCode.group_slug();
+    let url = format!("{base_url}/g/{slug}/mcp");
+    let listing = match api::list_group_mcp(&url, key).await {
+        Ok(Some(listing)) => listing,
+        Ok(None) => return None,
+        Err(e) => {
+            say(format_args!("· no claude.ai connectors this session: {e:#}"));
+            return None;
+        }
+    };
+    if listing.servers.is_empty() {
+        return None;
+    }
+    let path = record.sibling("mcp.json");
+    let text = match serde_json::to_string_pretty(&mcp_config(base_url, slug, &listing.servers, key)) {
+        Ok(text) => format!("{text}\n"),
+        Err(_) => return None,
+    };
+    if let Err(e) = write_new_private(&path, text.as_bytes()) {
+        say(format_args!("· no claude.ai connectors this session: {e:#}"));
+        return None;
+    }
+    let from = listing.account.and_then(|a| a.label).map(|l| format!(" from {l}")).unwrap_or_default();
+    say(format_args!("✓ {} claude.ai connectors{from}", listing.servers.len()));
+    Some(path)
+}
+
 /// The model a launched Codex starts with: `--model`; else the one setup wrote on this
 /// machine (`written`); else the account's first `codex` model, which is what setup starts
 /// from; else the group's first — each only when the group serves it.
@@ -689,6 +753,11 @@ async fn start(
     let mut command = tokio::process::Command::new(program);
     match &plan.agent {
         AgentPlan::ClaudeCode { .. } => {
+            // `--mcp-config` takes several values: `--settings` right behind it ends the list,
+            // so an agent arg after them is never read as one more config file.
+            if let Some(path) = connectors_file(base_url, record, &key.key).await {
+                command.arg("--mcp-config").arg(&path);
+            }
             let path = record.sibling("settings.json");
             let text = format!("{}\n", serde_json::to_string_pretty(&plan.claude_settings(base_url, &key.key))?);
             write_new_private(&path, text.as_bytes())?;
@@ -997,7 +1066,7 @@ impl Record {
 
 /// Remove a record's sibling files, and the record itself when `with_record`.
 fn remove_files(record: &Path, with_record: bool) {
-    for suffix in ["settings.json", "models.json"] {
+    for suffix in ["settings.json", "mcp.json", "models.json"] {
         let _ = fs::remove_file(record.with_extension(suffix));
     }
     if with_record {
@@ -1378,6 +1447,9 @@ mode() { ls -ld "$1" | cut -c1-10; }
 prev=""
 for a in "$@"; do
   printf '%s\n' "$a" >> "$out/argv"
+  if [ "$prev" = "--mcp-config" ]; then
+    cp "$a" "$out/mcp.json"; mode "$a" > "$out/mcp.mode"
+  fi
   if [ "$prev" = "--settings" ]; then
     cp "$a" "$out/settings.json"; mode "$a" > "$out/settings.mode"; mode "$(dirname "$a")" > "$out/dir.mode"
     for lock in "$(dirname "$a")"/*.lock; do mode "$lock" > "$out/lock.mode"; done
@@ -1427,6 +1499,64 @@ exit @CODE@
             fn drop(&mut self) {
                 std::env::remove_var(self.0);
             }
+        }
+
+        /// The group's MCP account has connectors: they come in through a `--mcp-config` file
+        /// of the launch's own, in front of `--settings` so no agent arg reads as another
+        /// config; each server carries the key in its header, named the way Claude Code names
+        /// its own connectors; the file goes with the session.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn claude_code_gets_the_groups_connectors_through_its_own_mcp_config() {
+            let server = mock_server(true);
+            *server.mcp_listing.lock().unwrap() = Some((
+                200,
+                json!({ "account": { "id": "acc_1", "label": "me@example.com" }, "servers": [
+                    { "id": "mcpsrv_a", "name": "Gmail" },
+                    { "id": "mcpsrv_b", "name": "Google Drive" },
+                    { "id": "mcpsrv_c", "name": "Google Drive" }
+                ]})
+                .to_string(),
+            ));
+            let sandbox = Sandbox::new(&server.base);
+            let _home = HomeGuard::set(&sandbox.dir);
+            let (bin, out) = stand_in(&sandbox, "claude", 0);
+            let _path = PathGuard::prepend(&bin);
+
+            let exit = run(&sandbox.file, AgentKind::ClaudeCode, launch_args(&["explain this repo"])).await.unwrap();
+            assert_eq!(exit, Exit::Code(0));
+
+            let argv = lines(&out.join("argv"));
+            assert_eq!((argv[0].as_str(), argv[2].as_str()), ("--mcp-config", "--settings"), "{argv:?}");
+            assert_eq!(&argv[4..], ["explain this repo"], "the prompt stays a prompt");
+            assert!(!argv.iter().any(|a| a.contains(SECRET)), "the key is never on the command line");
+            assert_eq!(fs::read_to_string(out.join("mcp.mode")).unwrap().trim(), "-rw-------");
+            let config: Value = serde_json::from_str(&fs::read_to_string(out.join("mcp.json")).unwrap()).unwrap();
+            let servers = config["mcpServers"].as_object().unwrap();
+            assert_eq!(servers.keys().cloned().collect::<Vec<_>>(), ["claude_ai_Gmail", "claude_ai_Google_Drive", "claude_ai_Google_Drive_2"]);
+            assert_eq!(servers["claude_ai_Gmail"], json!({
+                "type": "http",
+                "url": format!("{}/g/claude-code/mcp/mcpsrv_a", server.base),
+                "headers": { "Authorization": format!("Bearer {SECRET}") },
+            }));
+            assert!(left_in(&launch_dir(&sandbox.file.path)).is_empty(), "the session's files are gone, the connectors file with them");
+        }
+
+        /// Connectors never block a launch: a refusal (an account that needs a new sign-in)
+        /// starts the session without them.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_connector_failure_starts_the_session_without_them() {
+            let server = mock_server(true);
+            *server.mcp_listing.lock().unwrap() =
+                Some((502, json!({ "error": { "message": "sign in again", "code": "mcp_reauth_required" } }).to_string()));
+            let sandbox = Sandbox::new(&server.base);
+            let _home = HomeGuard::set(&sandbox.dir);
+            let (bin, out) = stand_in(&sandbox, "claude", 0);
+            let _path = PathGuard::prepend(&bin);
+
+            let exit = run(&sandbox.file, AgentKind::ClaudeCode, launch_args(&[])).await.unwrap();
+            assert_eq!(exit, Exit::Code(0));
+            assert_eq!(lines(&out.join("argv"))[0], "--settings");
+            assert!(!out.join("mcp.json").exists());
         }
 
         /// Claude Code, launched against a group that exists: the agent gets a settings file
