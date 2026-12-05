@@ -8,6 +8,8 @@
  *   (CreateKeyDialog); a fresh key's plaintext is shown once inside that
  *   dialog's done step and nowhere else, while the list refreshes behind it.
  *   A key a CLI device minted names its device under the key's name.
+ * - **Connectors** — which launch keys called which claude.ai connectors
+ *   (docs/mcp-connectors.md § What is recorded); read-only.
  * - **Devices** — the CLI devices (docs/cli.md): a device is a rotating token
  *   family that can mint keys, so it is revoked here, beside them.
  * - **Connect** — the base URLs this deployment actually serves, derived from
@@ -30,10 +32,10 @@ import type { SectionItem } from "@/components/ui/SectionNav.vue"
 import { useAuth } from "@/composables/useAuth"
 import { useCli } from "@/composables/useCli"
 import { useI18n } from "@/i18n"
-import { clientBaseUrls, listKeys } from "@/services/api"
-import type { ApiKey } from "@/types"
+import { clientBaseUrls, listConnectorUse, listKeys } from "@/services/api"
+import type { ApiKey, ConnectorUse } from "@/types"
 
-type Tab = "keys" | "devices" | "connect"
+type Tab = "keys" | "devices" | "connectors" | "connect"
 
 /**
  * Wire identifiers, not copy: the header name a client sends and the shape of
@@ -52,6 +54,8 @@ const tab = ref<Tab>("keys")
 const keys = ref<ApiKey[]>([])
 const loading = ref(true)
 const error = ref<string | null>(null)
+const connectorUse = ref<ConnectorUse[]>([])
+const connectorsLoading = ref(true)
 
 const showDialog = ref(false)
 const editingKey = ref<ApiKey | null>(null)
@@ -61,6 +65,7 @@ const baseUrls = clientBaseUrls()
 const tabs = computed<SectionItem[]>(() => [
   { id: "keys", label: t("access.tab.keys"), count: keys.value.length },
   { id: "devices", label: t("access.tab.devices"), count: cli.state.devices?.length ?? null },
+  { id: "connectors", label: t("access.tab.connectors"), count: connectorUse.value.length },
   { id: "connect", label: t("access.tab.connect") },
 ])
 
@@ -79,11 +84,21 @@ const columns = computed<Column<ApiKey>[]>(() => [
   { key: "edit", header: "", srHeader: t("action.edit"), align: "end", width: "56px" },
 ])
 
+/** Read-only: revoking happens on the Keys and Devices tabs (docs/admin-ui.md § Access page). */
+const connectorColumns = computed<Column<ConnectorUse>[]>(() => [
+  { key: "connector", header: t("connectors.column.connector") },
+  { key: "key", header: t("connectors.column.key") },
+  { key: "calls", header: t("connectors.column.calls"), numeric: true },
+  { key: "lastUsed", header: t("connectors.column.lastUsed") },
+  { key: "firstUsed", header: t("connectors.column.firstUsed"), hideOnMobile: true },
+])
+
 onMounted(() => {
   // Every CLI cache read and write is scoped to the user id, so this lands
   // before the first load, exactly as the Providers page does.
   cli.setUserId(user.value?.id ?? null)
   void load()
+  void loadConnectorUse()
   void cli.load()
 })
 
@@ -93,7 +108,17 @@ watch(
 )
 
 function onSelectTab(id: string) {
-  tab.value = id === "connect" ? "connect" : id === "devices" ? "devices" : "keys"
+  tab.value = id === "connect" || id === "devices" || id === "connectors" ? id : "keys"
+}
+
+async function loadConnectorUse() {
+  try {
+    connectorUse.value = await listConnectorUse()
+  } catch {
+    error.value = t("connectors.error.load")
+  } finally {
+    connectorsLoading.value = false
+  }
 }
 
 async function load() {
@@ -113,7 +138,7 @@ const refreshing = ref(false)
 async function onRefresh() {
   refreshing.value = true
   try {
-    await Promise.all([load(), cli.load({ refresh: true })])
+    await Promise.all([load(), loadConnectorUse(), cli.load({ refresh: true })])
   } finally {
     refreshing.value = false
   }
@@ -255,6 +280,75 @@ function spendCell(key: ApiKey): string {
       <CliDevicesSection @changed="load" />
     </section>
 
+    <!-- --- Connectors ---------------------------------------------------- -->
+    <section
+      v-else-if="tab === 'connectors'"
+      id="panel-connectors"
+      class="panel"
+      role="tabpanel"
+      :aria-label="t('access.tab.connectors')"
+    >
+      <AppCard fill flush class="list">
+        <div v-if="connectorsLoading" class="skeletons">
+          <span class="sr-only" role="status">{{ t("app.loading") }}</span>
+          <div v-for="i in 3" :key="i" class="skeleton-row" aria-hidden="true">
+            <span class="skeleton skeleton-name" />
+            <span class="skeleton skeleton-meta" />
+          </div>
+        </div>
+
+        <EmptyState
+          v-else-if="!connectorUse.length"
+          :title="t('connectors.empty.title')"
+          :body="t('connectors.empty.body')"
+        />
+
+        <DataTable
+          v-else
+          :columns="connectorColumns"
+          :rows="connectorUse"
+          :row-key="(r) => `${r.server_id}:${r.first_used_at}:${r.api_key_name}`"
+          :caption="t('access.tab.connectors')"
+        >
+          <template #cell-connector="{ row }">
+            <div class="name-cell">
+              <span v-if="row.server_name" class="name">{{ row.server_name }}</span>
+              <code v-else class="mono name">{{ row.server_id }}</code>
+              <span v-if="row.account_label" class="from-device">
+                {{ t("connectors.via", { account: row.account_label }) }}
+              </span>
+            </div>
+          </template>
+          <template #cell-key="{ row }">
+            <div class="name-cell">
+              <span class="name">{{ row.api_key_name }}</span>
+              <span class="from-device">
+                <span v-if="row.device_name">{{ t("keys.fromDevice", { device: row.device_name }) }}</span>
+                <span v-if="row.device_name && row.key_live" aria-hidden="true"> · </span>
+                <span
+                  v-if="row.key_live"
+                  class="still-active"
+                  :title="t('connectors.stillActiveHint')"
+                >{{ t("connectors.stillActive") }}</span>
+              </span>
+            </div>
+          </template>
+          <template #cell-calls="{ row }">
+            <span class="calls">
+              <span class="tabular">{{ format.integer(row.calls) }}</span>
+              <span v-if="row.failures > 0" class="failed">{{ t("connectors.failed", { count: row.failures }) }}</span>
+            </span>
+          </template>
+          <template #cell-lastUsed="{ row }">
+            <span :title="format.dateTime(row.last_used_at)">{{ format.relative(row.last_used_at) }}</span>
+          </template>
+          <template #cell-firstUsed="{ row }">
+            <span :title="format.dateTime(row.first_used_at)">{{ format.relative(row.first_used_at) }}</span>
+          </template>
+        </DataTable>
+      </AppCard>
+    </section>
+
     <!-- --- Connect ------------------------------------------------------- -->
     <section
       v-else
@@ -366,6 +460,20 @@ function spendCell(key: ApiKey): string {
 
 .never {
   color: var(--faint);
+}
+
+.from-device .still-active {
+  color: var(--warn);
+}
+
+.calls {
+  white-space: nowrap;
+}
+
+.failed {
+  margin-left: var(--space-1);
+  color: var(--warn);
+  font-size: var(--text-xs);
 }
 
 /* --- Connect ------------------------------------------------------------ */

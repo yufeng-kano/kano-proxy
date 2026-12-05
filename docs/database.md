@@ -55,6 +55,8 @@ Primary key `(user_id, version)`. Added by `0006_usage_notice.sql`.
 | spend_limit_include_oauth | INTEGER | 0/1, `NOT NULL DEFAULT 1`; whether builtin-provider (subscription OAuth) traffic counts toward the limit |
 | device_id | TEXT FK | nullable; the `cli_devices` row that minted the key through `POST /cli/v1/keys` ([cli.md](./cli.md) § Keys and groups), `ON DELETE CASCADE` — revoking the device deletes its keys. `NULL` for keys created in the web UI. Indexed |
 
+| launch | INTEGER | 0/1, `NOT NULL DEFAULT 0` (migration `0014`): 1 = minted by a CLI device for one `agent launch` session (`POST /cli/v1/keys` with `"launch": true`). Only these keys may call the claude.ai connector routes ([mcp-connectors.md](./mcp-connectors.md) § Routes). `0014` sets it on existing device keys named `%-launch@%`, the name every CLI 2.6–2.7 launch gave its key |
+
 `device_id` is added by `0003_api_keys_device.sql`.
 
 ### `upstream_accounts`
@@ -280,6 +282,29 @@ Token semantics (normalized across providers — capture matrix in [logging.md](
 The writer reads the name snapshots (`api_key_name`, `account_label`) by primary key just before the insert, off the request path, so a key or account deleted in that window simply leaves `NULL`. Indexes: `request_logs_api_key_created_idx` on `(api_key_id, created_at)` serves the spend-limit sum; `request_logs_user_created_idx` on `(user_id, created_at)` serves dashboard range queries.
 
 Rows past the retention window (default 90 days) are deleted by the daily sweep, which also purges expired `sessions`, `oauth_login_states` and `cli_login_requests` rows — see [logging.md](./logging.md) § Retention sweep.
+
+### `mcp_connector_use`
+
+One row per launch key and claude.ai connector it called through a group's MCP account ([mcp-connectors.md](./mcp-connectors.md) § What is recorded). Migration `0014`.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| id | TEXT PK | |
+| user_id | TEXT FK | → `users.id`, `ON DELETE CASCADE` |
+| api_key_id | TEXT | the key's id, **not** a foreign key: launch keys are deleted when the session ends and a revoked device deletes its keys, and the record must outlive both |
+| api_key_name | TEXT | the key's name at first use |
+| device_id | TEXT | nullable; the minting device's id, not a foreign key, for the same reason |
+| device_name | TEXT | nullable; the device's name at first use |
+| account_id | TEXT | the MCP account's id at first use, not a foreign key |
+| account_label | TEXT | nullable; that account's display label (`custom_label` \|\| `label`) at first use |
+| server_id | TEXT | the connector id (`mcpsrv_…`) |
+| server_name | TEXT | nullable; its display name from the list route, when the server had seen one (the latest seen overwrites) |
+| calls | INTEGER | relayed `POST`s, `NOT NULL DEFAULT 0` |
+| failures | INTEGER | of those, the ones answered non-2xx (an upstream `401`/`403`, a timeout and a transport failure included), `NOT NULL DEFAULT 0` |
+| first_used_at | TEXT | |
+| last_used_at | TEXT | |
+
+`UNIQUE (api_key_id, server_id)`: a call is one upsert. Index `mcp_connector_use_user_last_idx` on `(user_id, last_used_at)` serves the Access page and the retention sweep, which deletes rows whose `last_used_at` is older than 90 days ([logging.md](./logging.md) § Retention sweep).
 
 ### `oauth_login_states`
 

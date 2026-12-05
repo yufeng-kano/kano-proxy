@@ -436,7 +436,9 @@ async fn list_models(State(state): State<AppState>, headers: HeaderMap) -> Respo
 
 /// `POST /keys` — mint an API key for this device (docs/cli.md § Keys and groups). The row is an
 /// ordinary `api_keys` row with `device_id` set; the plaintext is returned once, as on
-/// `POST /api/keys`. No limit fields: those are the Access page's.
+/// `POST /api/keys`. No limit fields: those are the Access page's. `"launch": true` marks a key
+/// minted for one `agent launch` session, the only kind the claude.ai connector routes accept
+/// (docs/mcp-connectors.md § Routes); anything else is an ordinary device key.
 async fn create_key(State(state): State<AppState>, headers: HeaderMap, body: bytes::Bytes) -> Response {
     let Some(auth) = authenticate_device(&state, &headers).await else { return unauthorized() };
     let Some(body) = parse_body(&body) else { return invalid_json() };
@@ -444,7 +446,12 @@ async fn create_key(State(state): State<AppState>, headers: HeaderMap, body: byt
     if let Some(message) = validate_name(&name) {
         return error(StatusCode::BAD_REQUEST, &format!("name: {message}"));
     }
-    match create_key_for_device(state.pool(), &auth.claims.user_id, Some(&auth.device.id), &name, None).await {
+    let created = if body.get("launch").and_then(Value::as_bool) == Some(true) {
+        crate::db::keys::create_launch_key(state.pool(), &auth.claims.user_id, &auth.device.id, &name).await
+    } else {
+        create_key_for_device(state.pool(), &auth.claims.user_id, Some(&auth.device.id), &name, None).await
+    };
+    match created {
         Ok(created) => {
             let mut value = key_json(&created.row);
             value["key"] = Value::String(created.plaintext);
@@ -1145,6 +1152,29 @@ mod tests {
         assert_eq!(own.status(), StatusCode::OK);
         let left = crate::db::keys::list_keys(state.pool(), &user.id).await.unwrap();
         assert_eq!(left.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), vec![manual.id.as_str()]);
+    }
+
+    /// Only `"launch": true` marks a launch key — the one kind the connector routes take; a
+    /// setup mint, a missing flag or a truthy non-boolean stays an ordinary device key.
+    #[tokio::test]
+    async fn only_an_explicit_launch_flag_mints_a_launch_key() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let state = test_state(pool, MockTransport::new());
+        let user = insert_user(state.pool(), "launchflag@example.com").await;
+        let tokens = sign_in_device(&state, &user, "my-mac").await;
+        let mut launch_flags = Vec::new();
+        for body in [
+            json!({ "name": "claude-code-launch@my-mac", "launch": true }),
+            json!({ "name": "claude-code@my-mac" }),
+            json!({ "name": "claude-code@my-mac", "launch": "true" }),
+            json!({ "name": "claude-code@my-mac", "launch": false }),
+        ] {
+            let minted = send(&state, json_req("POST", "/cli/v1/keys", Some(body), &[("authorization", &auth_headers(&tokens))])).await;
+            assert_eq!(minted.status(), StatusCode::CREATED);
+            let id = body_json(minted).await["id"].as_str().unwrap().to_string();
+            launch_flags.push(crate::db::keys::launch_key(state.pool(), &id).await.unwrap().map(|k| k.device_name));
+        }
+        assert_eq!(launch_flags, [Some(Some("my-mac".to_string())), None, None, None]);
     }
 
     /// `kano-proxy logout`: the device revokes itself; the keys it minted go with it, its

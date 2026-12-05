@@ -106,6 +106,24 @@ pub async fn create_key_for_device(
     name: &str,
     limits: Option<SpendLimitFields>,
 ) -> Result<CreatedKey, sqlx::Error> {
+    insert_key(db, user_id, device_id, name, limits, false).await
+}
+
+/// A key a CLI device minted for one `agent launch` session (`POST /cli/v1/keys` with
+/// `"launch": true`): the only kind the claude.ai connector routes accept (docs/mcp-connectors.md).
+pub async fn create_launch_key(db: impl PgExecutor<'_>, user_id: &str, device_id: &str, name: &str) -> Result<CreatedKey, sqlx::Error> {
+    insert_key(db, user_id, Some(device_id), name, None, true).await
+}
+
+async fn insert_key(
+    db: impl PgExecutor<'_>,
+    user_id: &str,
+    device_id: Option<&str>,
+    name: &str,
+    limits: Option<SpendLimitFields>,
+    launch: bool,
+) -> Result<CreatedKey, sqlx::Error> {
+    let launch = i32::from(launch);
     let material = create_api_key_material();
     let id = new_id("key");
     let ts = now_iso();
@@ -118,8 +136,8 @@ pub async fn create_key_for_device(
     };
     sqlx::query(
         "INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, created_at, last_used_at,
-                               spend_limit, spend_limit_interval, spend_limit_include_oauth, device_id)
-         VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, $8, $9, $10)",
+                               spend_limit, spend_limit_interval, spend_limit_include_oauth, device_id, launch)
+         VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, $8, $9, $10, $11)",
     )
     .bind(&id)
     .bind(user_id)
@@ -131,6 +149,7 @@ pub async fn create_key_for_device(
     .bind(&interval)
     .bind(include_oauth)
     .bind(device_id)
+    .bind(launch)
     .execute(db)
     .await?;
     Ok(CreatedKey {
@@ -206,10 +225,24 @@ pub async fn delete_key_for_device(db: &PgPool, user_id: &str, device_id: &str, 
 
 /// The CLI device that minted the key, `None` for a key made on the Access page (or a key
 /// that is gone).
-pub async fn key_device_id(db: &PgPool, key_id: &str) -> Result<Option<String>, sqlx::Error> {
-    let device: Option<Option<String>> =
-        sqlx::query_scalar("SELECT device_id FROM api_keys WHERE id = $1").bind(key_id).fetch_optional(db).await?;
-    Ok(device.flatten())
+/// What the connector routes need of a launch key: its name and its minting device's id and
+/// name. `None` = no such key, or not a launch key (docs/mcp-connectors.md § Routes).
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct LaunchKey {
+    pub name: String,
+    pub device_id: Option<String>,
+    pub device_name: Option<String>,
+}
+
+pub async fn launch_key(db: &PgPool, key_id: &str) -> Result<Option<LaunchKey>, sqlx::Error> {
+    sqlx::query_as::<_, LaunchKey>(
+        "SELECT k.name, k.device_id, d.name AS device_name
+         FROM api_keys k LEFT JOIN cli_devices d ON d.id = k.device_id
+         WHERE k.id = $1 AND k.launch = 1 AND k.device_id IS NOT NULL",
+    )
+    .bind(key_id)
+    .fetch_optional(db)
+    .await
 }
 
 pub async fn find_key_by_hash(db: &PgPool, hash: &str) -> Result<Option<ApiKeyRow>, sqlx::Error> {

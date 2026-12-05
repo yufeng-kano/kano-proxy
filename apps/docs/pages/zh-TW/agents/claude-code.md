@@ -105,9 +105,9 @@ Gateway model discovery 只保留含 `claude` 或 `anthropic` 的 id。Claude �
 
 1. 到 [Groups](/zh-TW/app/groups) 編輯 `claude-code` group，在 **MCP account** 選一個你自己的 Claude Code 帳號。
 2. 如果這個帳號是 2026 年 12 月 5 日以前登入的，先到 [Providers](/zh-TW/app/providers) 在它那一列按一次 **Sign in again**，讓它取得 connector 權限。
-3. 用 `kano-proxy agent launch claude-code`（CLI 2.7 以上）啟動。它會顯示加了幾個 connectors，工具名稱和用 claude.ai 登入時一樣（`mcp__claude_ai_Gmail__…`）。
+3. 用 `kano-proxy agent launch claude-code`（CLI 2.8 以上）啟動。它會顯示加了幾個 connectors，工具名稱和用 claude.ai 登入時一樣（`mcp__claude_ai_Gmail__…`）。
 
-帳號的 token 只留在伺服器上。呼叫 connector 不是模型請求，不會記錄，也不算用量；但 connector 回傳的內容會進到對話裡，跟你貼上的文字一樣計算。只有 CLI 建立的 key 能使用 connectors。Remote Control 仍然需要 Claude Code 直接連 `api.anthropic.com`。
+帳號的 token 只留在伺服器上。呼叫 connector 不是模型請求，不會寫進請求紀錄，也不算用量；但 connector 回傳的內容會進到對話裡，跟你貼上的文字一樣計算。只有正在執行的 `agent launch` session 的 key 能使用 connectors：在 Access 建立的 key 不行，`agent setup` 寫進 `settings.json` 的 key 也不行。不過任何登入了 CLI 的機器都能啟動 launch，不該碰到你信件的機器請登出（`kano-proxy logout`）或撤銷該裝置。[Access](/zh-TW/app/access) 的 **Connectors** 分頁會列出哪個 launch key、從哪台裝置、呼叫了哪個 connector、幾次、什麼時候。Remote Control 仍然需要 Claude Code 直接連 `api.anthropic.com`。
 
 ## 確認可用
 

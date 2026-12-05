@@ -255,7 +255,7 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
 
     // The record first, locked, so a sweep running beside this launch leaves it alone.
     let mut record = Record::create(&dir, RecordBody { base_url: base_url.clone(), device_id, key_name: key_name.clone(), key_id: None })?;
-    let minted = match tokio::time::timeout(MINT_TIMEOUT, api::create_key(&base_url, &access, &key_name)).await {
+    let minted = match tokio::time::timeout(MINT_TIMEOUT, api::create_launch_key(&base_url, &access, &key_name)).await {
         Ok(result) => result,
         Err(_) => Err(anyhow!("cannot reach {base_url} (no answer in {} s)", MINT_TIMEOUT.as_secs())),
     };
@@ -1606,7 +1606,9 @@ exit @CODE@
 
             let seen = server.requests.lock().unwrap();
             let minted = seen.iter().find(|(m, p, _)| m == "POST" && p == "/cli/v1/keys").expect("a key for this launch");
-            assert_eq!(serde_json::from_str::<Value>(&minted.2).unwrap()["name"], "claude-code-launch@my-mac");
+            let minted: Value = serde_json::from_str(&minted.2).unwrap();
+            assert_eq!(minted["name"], "claude-code-launch@my-mac");
+            assert_eq!(minted["launch"], true, "a launch key: the only kind the connector routes take");
             assert_eq!(count(&seen, "DELETE", "/cli/v1/keys/key_"), 1, "revoked when the agent exited: {seen:?}");
             assert_eq!(count(&seen, "POST", "/cli/v1/token"), 2, "a token for the start and a fresh one for the revoke — a session can outlive the first");
             // The group: what it held is sent back exactly as it was, with the models the

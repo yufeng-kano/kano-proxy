@@ -1127,6 +1127,8 @@ mod tests {
         {
             let seen = server.requests.lock().unwrap();
             let created = seen.iter().find(|(m, p, _)| m == "POST" && p == "/cli/v1/model-groups").expect("group created");
+            let minted = seen.iter().find(|(m, p, _)| m == "POST" && p == "/cli/v1/keys").expect("a key minted");
+            assert_eq!(serde_json::from_str::<Value>(&minted.2).unwrap().get("launch"), None, "a setup key lives on in a file: never a launch key");
             let body: Value = serde_json::from_str(&created.2).unwrap();
             assert_eq!(body["slug"], "claude-code");
             assert_eq!(body["models"][0]["name"], "claude-opus-5");

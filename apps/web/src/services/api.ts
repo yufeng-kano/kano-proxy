@@ -5,6 +5,7 @@ import type {
   CliDevice,
   CliLoginRequest,
   CliProvider,
+  ConnectorUse,
   CreatedKey,
   CustomProvider,
   CustomProviderCountTokensMode,
@@ -155,6 +156,11 @@ export function loginUrl(): string {
 export async function listKeys(): Promise<ApiKey[]> {
   const data = await request<{ keys: ApiKey[] }>("/api/keys")
   return data.keys
+}
+
+export async function listConnectorUse(): Promise<ConnectorUse[]> {
+  const data = await request<{ rows: ConnectorUse[] }>("/api/mcp-connector-use")
+  return data.rows
 }
 
 export async function listModels(opts?: {

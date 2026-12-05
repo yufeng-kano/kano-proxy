@@ -381,7 +381,7 @@ Session-gated like any admin page (redirects through login), but rendered **outs
 
 ## Access page
 
-Route `/access`, nav item **Access** (last of the core's nav items). The page holds the user's credentials — three tabs in the sticky header: **Keys**, **Devices** (CLI devices, [cli.md](./cli.md)) and **Connect** (the client setup details). The rename from API keys (operator decision 2026-10-11): once a CLI device can mint keys, the device is a credential in its own right — a rotating token family — and belongs beside the keys it mints, where both are revoked; a page named after one credential kind could not hold the other.
+Route `/access`, nav item **Access** (last of the core's nav items). The page holds the user's credentials — four tabs in the sticky header: **Keys**, **Devices** (CLI devices, [cli.md](./cli.md)), **Connectors** (where launch keys used claude.ai connectors) and **Connect** (the client setup details). The rename from API keys (operator decision 2026-10-11): once a CLI device can mint keys, the device is a credential in its own right — a rotating token family — and belongs beside the keys it mints, where both are revoked; a page named after one credential kind could not hold the other.
 
 ### Keys tab
 
@@ -399,6 +399,14 @@ Key creation and editing run in a **dialog**, opened from a Create key button in
 The CLI devices card, moved here from the Providers page: name, last seen, created, and **Keys** — how many API keys the device minted that still exist (`key_count`). Row actions behind the section edit gate (§ Providers page): **Rename** as the pencil, then **Revoke**, danger tone, confirm-first, and the confirmation names the key count — revoking a device deletes the keys it minted ([cli.md](./cli.md) § Keys and groups), which is exactly the thing the user must know before pressing it. Revoking deletes the device, so it leaves the list at once — there is no revoked history to show (operator decision, 2026-09-23). Data: `GET /api/cli/devices`, through the shared CLI cache (§ CLI section).
 
 **No create flow** — signing in is the CLI's job. When there are no devices the card shows the install one-liners (brew + install script, from the message catalog) and `kano-proxy login --base-url <location.origin>` (this instance's own address, since the CLI's compiled-in default is the hosted edition — [cli.md](./cli.md) § Command surface), and links the GitHub Releases page.
+
+### Connectors tab
+
+Which launch keys called which claude.ai connectors through a group's MCP account ([mcp-connectors.md](./mcp-connectors.md) § What is recorded) — the page answers "who reached my mail" where the keys and devices that could are revoked. Data: `GET /api/mcp-connector-use`, loaded with the page's other lists and on refresh, not cached (the Keys list is not either). Read-only, no actions: revoking happens on the Keys and Devices tabs.
+
+- Columns: **Connector** (display name, else the `mcpsrv_…` id in mono; under it `via <account label>`), **Key** (the key name; under it `from <device name>`, and `still active` in the warning tone while `key_live` is true — a launch key normally dies with its session, so a live one is either a session running now or a launch that died, worth a look), **Calls** (numeric; `· N failed` after it when `failures > 0`), **Last used** (relative, absolute on hover) and **First used** (hidden on mobile).
+- Empty state: no connector use recorded, with one line on where it comes from (a launch of a group with an MCP account) — never sample rows.
+- The tab count is the row count.
 
 ### Connect tab
 

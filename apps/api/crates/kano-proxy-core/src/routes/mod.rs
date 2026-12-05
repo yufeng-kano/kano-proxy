@@ -11,6 +11,7 @@ pub mod group_endpoints;
 pub(crate) mod group_mcp;
 pub mod keys;
 pub(crate) mod logs;
+pub(crate) mod mcp_connector_use;
 pub mod model_groups;
 pub mod models;
 pub(crate) mod openai;
@@ -43,6 +44,7 @@ pub fn core_routes(state: &AppState, shadowed: &[String]) -> Router<AppState> {
         .nest("/api/model-groups", model_groups::routes())
         .nest("/api/usage", usage::routes())
         .nest("/api/logs", logs::routes())
+        .nest("/api/mcp-connector-use", mcp_connector_use::routes())
         .merge(if shadows("/api/changelog") { Router::new() } else { Router::new().nest("/api/changelog", changelog::routes()) })
         .layer(crate::http::cors::admin_cors(&state.config().app_url))
         .layer(crate::http::cors::no_store_layer());

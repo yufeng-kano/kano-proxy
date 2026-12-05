@@ -105,9 +105,9 @@ With the proxy's key in place, Claude Code does not load your claude.ai connecto
 
 1. On [Groups](/app/groups), edit the `claude-code` group and pick one of your own Claude Code accounts under **MCP account**.
 2. If that account was signed in before December 5, 2026, use **Sign in again** on its row on [Providers](/app/providers) once, so it gets connector access.
-3. Start a session with `kano-proxy agent launch claude-code` (CLI 2.7 or later). It prints how many connectors it added, and their tools keep the names they have with a claude.ai login (`mcp__claude_ai_Gmail__…`).
+3. Start a session with `kano-proxy agent launch claude-code` (CLI 2.8 or later). It prints how many connectors it added, and their tools keep the names they have with a claude.ai login (`mcp__claude_ai_Gmail__…`).
 
-The account's token stays on the server. Connector calls are not model requests: they are not logged and do not count toward usage, but what a connector returns becomes part of the conversation, like text you paste. Only keys the CLI mints can reach the connectors. Remote Control still needs Claude Code to talk to `api.anthropic.com` directly.
+The account's token stays on the server. Connector calls are not model requests: they write no request log and do not count toward usage, but what a connector returns becomes part of the conversation, like text you paste. Only the key of a running `agent launch` session can reach the connectors: not a key you create on Access, and not the key `agent setup` writes into `settings.json`. Any machine where the CLI is signed in can still start a launch, so sign out (`kano-proxy logout`) or revoke the devices that should not reach your mail. The **Connectors** tab on [Access](/app/access) lists which launch key, from which device, called which connector, how often and when. Remote Control still needs Claude Code to talk to `api.anthropic.com` directly.
 
 ## Check it
 

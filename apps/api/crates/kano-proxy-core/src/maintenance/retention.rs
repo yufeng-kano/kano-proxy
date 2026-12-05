@@ -2,7 +2,8 @@
 //! § Retention sweep, docs/deployment.md, docs/database.md).
 //!
 //! Deletes `request_logs` rows past the retention window in bounded batches, plus
-//! expired `sessions`, `oauth_login_states` and `cli_login_requests` rows. Nothing
+//! expired `sessions`, `oauth_login_states` and `cli_login_requests` rows and idle
+//! `mcp_connector_use` rows. Nothing
 //! here is ever called from the request path: [`spawn_scheduler`] owns the daily
 //! wake-up.
 
@@ -22,6 +23,10 @@ pub const REQUEST_LOG_BATCH_SIZE: i64 = 2000;
 /// Hard cap on batches per run — bounds run time; a larger backlog drains over more days.
 pub const MAX_BATCHES_PER_RUN: usize = 40;
 
+/// `mcp_connector_use` rows without a call for this long go (docs/mcp-connectors.md § What is
+/// recorded). Fixed, unlike the request-log window.
+pub const CONNECTOR_USE_RETENTION_DAYS: i64 = 90;
+
 /// UTC hour and minute of the daily sweep.
 pub const SWEEP_HOUR: u8 = 3;
 pub const SWEEP_MINUTE: u8 = 17;
@@ -33,6 +38,7 @@ pub struct RetentionCounts {
     pub sessions: u64,
     pub oauth_states: u64,
     pub cli_login_requests: u64,
+    pub connector_use: u64,
 }
 
 /// An edition's own retention, chained after the core's inside the same daily run
@@ -87,12 +93,18 @@ pub async fn run_retention(cx: &AppState) -> Result<RetentionCounts, sqlx::Error
         sessions: delete_expired(cx.pool(), "sessions", &now).await?,
         oauth_states: delete_expired(cx.pool(), "oauth_login_states", &now).await?,
         cli_login_requests: delete_expired(cx.pool(), "cli_login_requests", &now).await?,
+        connector_use: crate::db::mcp_connector_use::delete_idle_before(
+            cx.pool(),
+            &iso_from_ms(cx.now_ms() - CONNECTOR_USE_RETENTION_DAYS * 86_400_000),
+        )
+        .await?,
     };
     tracing::info!(
         request_logs = counts.request_logs,
         sessions = counts.sessions,
         oauth_login_states = counts.oauth_states,
         cli_login_requests = counts.cli_login_requests,
+        mcp_connector_use = counts.connector_use,
         "retention sweep"
     );
     Ok(counts)
@@ -292,13 +304,30 @@ mod tests {
             .unwrap();
         }
         seed_log(state.pool(), &iso_from_ms(now - 91 * 86_400_000)).await;
+        // Connector use goes by its last call: 91 idle days go, a row first used long ago but
+        // called yesterday stays.
+        for (id, first, last) in [("mcpuse_idle", 120, 91), ("mcpuse_recent", 120, 1)] {
+            sqlx::query(
+                "INSERT INTO mcp_connector_use (id, user_id, api_key_id, api_key_name, account_id, server_id, calls, first_used_at, last_used_at)
+                 VALUES ($1, $2, $1, 'k', 'acc', 'mcpsrv_x', 1, $3, $4)",
+            )
+            .bind(id)
+            .bind(&user.id)
+            .bind(iso_from_ms(now - first * 86_400_000))
+            .bind(iso_from_ms(now - last * 86_400_000))
+            .execute(state.pool())
+            .await
+            .unwrap();
+        }
 
         let counts = run_retention(&state).await.unwrap();
         assert_eq!(
             counts,
-            RetentionCounts { request_logs: 1, sessions: 1, oauth_states: 1, cli_login_requests: 1 },
-            "all four counts come back together"
+            RetentionCounts { request_logs: 1, sessions: 1, oauth_states: 1, cli_login_requests: 1, connector_use: 1 },
+            "all five counts come back together"
         );
+        let use_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM mcp_connector_use").fetch_all(state.pool()).await.unwrap();
+        assert_eq!(use_ids, ["mcpuse_recent"]);
 
         for (table, kept) in [
             ("sessions", "sess_active"),

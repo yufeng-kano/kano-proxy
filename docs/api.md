@@ -332,7 +332,7 @@ Every model group ([providers.md](./providers.md) § Model groups) is its own vi
 | `POST /g/<slug>/anthropic/v1/messages/count_tokens` | `POST /anthropic/v1/messages/count_tokens` |
 | `GET /g/<slug>/anthropic/v1/models` | `GET /anthropic/v1/models` |
 
-Each group also serves its MCP account's claude.ai connectors at `GET /g/<slug>/mcp` and `POST|DELETE /g/<slug>/mcp/<server_id>` — CLI-device keys only, contract in [mcp-connectors.md](./mcp-connectors.md).
+Each group also serves its MCP account's claude.ai connectors at `GET /g/<slug>/mcp` and `POST|DELETE /g/<slug>/mcp/<server_id>` — launch keys only, contract in [mcp-connectors.md](./mcp-connectors.md).
 
 - **Auth is unchanged:** the same project-issued API keys, either header. The slug is resolved **scoped to the key's owner** — another user's slug is a 404, exactly like a cross-user custom slug on the shared base.
 - **Unknown slug → `404`** (surface-shaped error envelope): the endpoint does not exist. Unknown `model` on a known slug → `400 invalid_model`, same envelope as the shared base but the message points at the group's configured model names.

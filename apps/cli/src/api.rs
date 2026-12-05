@@ -256,6 +256,13 @@ pub async fn create_key(base_url: &str, access_token: &str, name: &str) -> Resul
     post_json(&format!("{base_url}/cli/v1/keys"), json!({ "name": name }), Some(access_token)).await
 }
 
+/// Mint the key of one `agent launch` session: marked `launch`, the only kind the claude.ai
+/// connector routes accept (docs/mcp-connectors.md § Routes). A server older than the flag
+/// ignores it and mints an ordinary device key.
+pub async fn create_launch_key(base_url: &str, access_token: &str, name: &str) -> Result<CreatedKey> {
+    post_json(&format!("{base_url}/cli/v1/keys"), json!({ "name": name, "launch": true }), Some(access_token)).await
+}
+
 /// Revoke a key this device minted. `Ok(false)` when it was already gone.
 pub async fn delete_key(base_url: &str, access_token: &str, id: &str) -> Result<bool> {
     delete(&format!("{base_url}/cli/v1/keys/{id}"), access_token, Some(reqwest::StatusCode::NOT_FOUND)).await

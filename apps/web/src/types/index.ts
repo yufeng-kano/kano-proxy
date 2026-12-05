@@ -180,6 +180,24 @@ export type ApiKey = {
   device_name?: string | null
 }
 
+/**
+ * One launch key's calls to one claude.ai connector (docs/mcp-connectors.md
+ * § What is recorded). Names are as they were at first use; no ids.
+ */
+export type ConnectorUse = {
+  server_id: string
+  server_name: string | null
+  api_key_name: string
+  /** The key still exists: a session running now, or a launch that died. */
+  key_live: boolean
+  device_name: string | null
+  account_label: string | null
+  calls: number
+  failures: number
+  first_used_at: string
+  last_used_at: string
+}
+
 export type CreatedKey = ApiKey & {
   key: string
 }
