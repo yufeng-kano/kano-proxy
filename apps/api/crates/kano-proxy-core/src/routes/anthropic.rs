@@ -10,7 +10,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use bytes::Bytes;
-use serde_json::{json, Value};
+use futures::future::BoxFuture;
+use serde_json::{json, Map, Value};
 
 use crate::app::now_ms;
 use crate::catalog::models::{list_models_for_user, ListModelsOptions};
@@ -22,6 +23,7 @@ use crate::providers::ProviderId;
 use crate::proxy::dispatch::{
     canonical_model_id, dispatch_anthropic_messages, AnthropicDispatchOptions, AnthropicEndpoint,
 };
+use crate::proxy::advisor::{self, AdvisorContext};
 use crate::proxy::dispatch_anthropic_via_openai::{dispatch_anthropic_via_openai, ViaOpenAiDispatchOptions};
 use crate::proxy::request_json::read_proxy_json;
 use crate::proxy::safeguard::{
@@ -180,6 +182,35 @@ pub async fn handle_anthropic_messages(
 ) -> Response {
     let started = now_ms();
     let Some(body) = read_proxy_json(&raw_body) else { return invalid_json() };
+    handle_messages(cx, id, slug, headers, body, started, true).await
+}
+
+/// One upstream request the advisor loop makes (docs/api.md § "Advisor tool"): the route as a
+/// client request would take it, advisor handling off.
+fn advisor_route_call(
+    cx: AppState,
+    id: ApiKeyIdentity,
+    slug: Option<String>,
+    headers: HeaderMap,
+    body: Map<String, Value>,
+) -> BoxFuture<'static, Response> {
+    Box::pin(async move { handle_messages(&cx, &id, slug.as_deref(), &headers, body, now_ms(), false).await })
+}
+
+/// Whether the advisor tool is the proxy's to run for this target: everything but `claude-code`.
+fn proxy_runs_advisor(provider: &str, body: &Map<String, Value>) -> bool {
+    provider != ProviderId::ClaudeCode.as_str() && advisor::involved(body)
+}
+
+async fn handle_messages(
+    cx: &AppState,
+    id: &ApiKeyIdentity,
+    slug: Option<&str>,
+    headers: &HeaderMap,
+    body: Map<String, Value>,
+    started: i64,
+    advisor_allowed: bool,
+) -> Response {
     let model_raw = model_string(&body);
     let resolved = match resolve_request_model(cx, &id.user_id, slug, &model_raw).await {
         Ok(Ok(resolution)) => resolution,
@@ -203,6 +234,24 @@ pub async fn handle_anthropic_messages(
         )
         .with_request_body(&body)
     });
+
+    // The advisor tool off claude-code: the proxy runs it, and auto mode's classifier sees the
+    // whole relayed message. A `max_tokens: 0` review only needs the request rewrite.
+    let advisor_headers;
+    let (body, headers) = if advisor_allowed && proxy_runs_advisor(&resolved.primary.provider, &body) {
+        if body.get("max_tokens").and_then(Value::as_u64) != Some(0) {
+            let context = AdvisorContext::new(cx.clone(), id.clone(), slug.map(str::to_string), headers.clone(), advisor_route_call);
+            let response = advisor::run(context, body).await;
+            return match (safeguard_spec, safeguard_dispatch) {
+                (Some(spec), Some(dispatch)) => wrap_safeguard_response(cx.clone(), dispatch, spec, response).await,
+                _ => response,
+            };
+        }
+        advisor_headers = advisor::without_advisor_beta(headers);
+        (advisor::rewrite_request(&body), &advisor_headers)
+    } else {
+        (body, headers)
+    };
 
     // claude-code / custom anthropic-format: native Messages passthrough. grok and antigravity
     // also expose `messages`, but those paths convert to another wire format, so the loop guard
@@ -366,6 +415,14 @@ pub async fn handle_anthropic_count_tokens(
         Ok(Ok(resolution)) => resolution,
         Ok(Err(failure)) => return resolution_failure(cx, id, failure, &model_raw, started),
         Err(err) => return ApiError::from(err).into_response(),
+    };
+    // The advisor tool off claude-code: counted as the executor would receive it.
+    let advisor_headers;
+    let (body, headers) = if proxy_runs_advisor(&resolved.primary.provider, &body) {
+        advisor_headers = advisor::without_advisor_beta(headers);
+        (advisor::rewrite_request(&body), &advisor_headers)
+    } else {
+        (body, headers)
     };
 
     // Providers with no upstream counting endpoint are answered locally — codex and OpenAI
@@ -1497,5 +1554,312 @@ mod request_edit_tests {
         assert!(calls[0].header("anthropic-workspace-id").is_none());
         assert!(calls[0].header("x-stainless-os").is_none());
         assert_ne!(calls[0].header("user-agent"), Some("claude-cli/2.1.332 (external, cli)"));
+    }
+}
+
+/// The advisor tool off `claude-code` (docs/api.md § "Advisor tool"): every upstream is the
+/// stub transport, every request a real route call.
+#[cfg(test)]
+mod advisor_tests {
+    use super::super::resolve_request::test_support::{body_json, drain_sse, fixture, sse_events, Fixture};
+    use crate::db::test_support::skip_without_db;
+    use crate::upstream::UpstreamResponse;
+    use axum::http::StatusCode;
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    fn sse(events: &[Value]) -> String {
+        events
+            .iter()
+            .map(|event| format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap()))
+            .collect()
+    }
+
+    fn respond_sse(f: &Fixture, events: Vec<Value>) {
+        let text = sse(&events);
+        f.mock.expect(move |_| Ok(UpstreamResponse::sse(StatusCode::OK, text.clone())));
+    }
+
+    fn start(id: &str) -> Value {
+        json!({ "type": "message_start", "message": { "id": id, "type": "message", "role": "assistant", "model": "local-model", "content": [], "usage": { "input_tokens": 10, "output_tokens": 1 } } })
+    }
+
+    fn text_block(index: u64, text: &str) -> Vec<Value> {
+        vec![
+            json!({ "type": "content_block_start", "index": index, "content_block": { "type": "text", "text": "" } }),
+            json!({ "type": "content_block_delta", "index": index, "delta": { "type": "text_delta", "text": text } }),
+            json!({ "type": "content_block_stop", "index": index }),
+        ]
+    }
+
+    fn tool_block(index: u64, id: &str, name: &str, input: &str) -> Vec<Value> {
+        vec![
+            json!({ "type": "content_block_start", "index": index, "content_block": { "type": "tool_use", "id": id, "name": name, "input": {} } }),
+            json!({ "type": "content_block_delta", "index": index, "delta": { "type": "input_json_delta", "partial_json": input } }),
+            json!({ "type": "content_block_stop", "index": index }),
+        ]
+    }
+
+    fn end(stop_reason: &str, output_tokens: u64) -> Vec<Value> {
+        vec![
+            json!({ "type": "message_delta", "delta": { "stop_reason": stop_reason, "stop_sequence": null }, "usage": { "output_tokens": output_tokens } }),
+            json!({ "type": "message_stop" }),
+        ]
+    }
+
+    fn round(id: &str, blocks: Vec<Vec<Value>>, stop_reason: &str, output_tokens: u64) -> Vec<Value> {
+        let mut events = vec![start(id)];
+        events.extend(blocks.into_iter().flatten());
+        events.extend(end(stop_reason, output_tokens));
+        events
+    }
+
+    fn request(f: &Fixture, body: Value) -> axum::http::Request<axum::body::Body> {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/anthropic/v1/messages")
+            .header("authorization", format!("Bearer {}", f.key))
+            .header("content-type", "application/json")
+            .header("anthropic-beta", "claude-code-20250219,advisor-tool-2026-03-01")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    fn body(stream: bool, advisor: Value) -> Value {
+        json!({
+            "model": "dgx/local-model",
+            "max_tokens": 256,
+            "stream": stream,
+            "system": "You are a coding agent.",
+            "tools": [{ "name": "Bash", "input_schema": { "type": "object" } }, advisor],
+            "messages": [{ "role": "user", "content": "fix the bug" }],
+        })
+    }
+
+    fn advisor_tool() -> Value {
+        json!({ "type": "advisor_20260301", "name": "advisor", "model": "dgx/local-model" })
+    }
+
+    fn advice_round(text: &str) -> Vec<Value> {
+        round("msg_advice", vec![text_block(0, text)], "end_turn", 9)
+    }
+
+    async fn dgx() -> Option<Fixture> {
+        let f = fixture().await?;
+        f.custom_provider("dgx", "anthropic", "https://dgx.example.com").await;
+        Some(f)
+    }
+
+    #[tokio::test]
+    async fn a_streamed_turn_consults_and_continues_as_one_message() {
+        let Some(f) = dgx().await else { return skip_without_db() };
+        respond_sse(&f, round("msg_1", vec![text_block(0, "Asking."), tool_block(1, "toolu_adv", "advisor", "{}")], "tool_use", 7));
+        respond_sse(&f, advice_round("Check parse() first."));
+        respond_sse(&f, round("msg_2", vec![text_block(0, "Fixed parse().")], "end_turn", 5));
+
+        let response = f.router().oneshot(request(&f, body(true, advisor_tool()))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let events = sse_events(&drain_sse(response).await);
+
+        let kinds: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+        assert_eq!(kinds.iter().filter(|k| **k == "message_start").count(), 1);
+        assert_eq!(kinds.iter().filter(|k| **k == "message_delta").count(), 1);
+        assert_eq!(kinds.last(), Some(&"message_stop"));
+        let starts: Vec<&Value> = events.iter().filter(|e| e["type"] == "content_block_start").collect();
+        let indices: Vec<u64> = starts.iter().map(|e| e["index"].as_u64().unwrap()).collect();
+        assert_eq!(indices, [0, 1, 2, 3]);
+        assert_eq!(starts[1]["content_block"], json!({ "type": "server_tool_use", "id": "toolu_adv", "name": "advisor", "input": {} }));
+        assert_eq!(
+            starts[2]["content_block"],
+            json!({ "type": "advisor_tool_result", "tool_use_id": "toolu_adv", "content": { "type": "advisor_result", "text": "Check parse() first.", "stop_reason": "end_turn" } })
+        );
+        // The call's input deltas never reach the client; every relayed delta sits on a text block.
+        assert!(events.iter().filter(|e| e["type"] == "content_block_delta").all(|e| e["delta"]["type"] == "text_delta"));
+        let delta = events.iter().find(|e| e["type"] == "message_delta").unwrap();
+        assert_eq!(delta["delta"]["stop_reason"], "end_turn");
+        assert_eq!(delta["usage"]["output_tokens"], 12);
+
+        let calls = f.mock.requests();
+        assert_eq!(calls.len(), 3);
+        let first = calls[0].json();
+        assert_eq!(first["tools"][1]["name"], "advisor");
+        assert!(first["tools"][1].get("type").is_none());
+        assert_eq!(calls[0].header("anthropic-beta"), Some("claude-code-20250219"));
+        let consultation = calls[1].json();
+        assert_eq!(consultation["tool_choice"], json!({ "type": "none" }));
+        assert_eq!(consultation["stream"], true);
+        let consulted = consultation["messages"].as_array().unwrap();
+        assert_eq!(consulted[1]["content"], json!([{ "type": "text", "text": "Asking." }]));
+        assert!(consulted[2]["content"][0]["text"].as_str().unwrap().contains("advisor"));
+        let continuation = calls[2].json();
+        let history = continuation["messages"].as_array().unwrap();
+        assert_eq!(history.len(), 3);
+        assert_eq!(
+            history[1]["content"],
+            json!([{ "type": "text", "text": "Asking." }, { "type": "tool_use", "id": "toolu_adv", "name": "advisor", "input": {} }])
+        );
+        assert_eq!(history[2]["content"], json!([{ "type": "tool_result", "tool_use_id": "toolu_adv", "content": "Check parse() first." }]));
+        // One request log row per upstream request.
+        assert_eq!(f.logs(3).await.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_also_calls_a_client_tool_ends_with_the_advice_in_it() {
+        let Some(f) = dgx().await else { return skip_without_db() };
+        respond_sse(
+            &f,
+            round(
+                "msg_1",
+                vec![tool_block(0, "toolu_adv", "advisor", "{}"), tool_block(1, "toolu_bash", "Bash", "{\"command\":\"ls\"}")],
+                "tool_use",
+                7,
+            ),
+        );
+        respond_sse(&f, advice_round("List first."));
+
+        let response = f.router().oneshot(request(&f, body(true, advisor_tool()))).await.unwrap();
+        let events = sse_events(&drain_sse(response).await);
+        assert_eq!(f.mock.requests().len(), 2);
+        let blocks: Vec<&str> = events
+            .iter()
+            .filter(|e| e["type"] == "content_block_start")
+            .map(|e| e["content_block"]["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(blocks, ["server_tool_use", "tool_use", "advisor_tool_result"]);
+        let delta = events.iter().find(|e| e["type"] == "message_delta").unwrap();
+        assert_eq!(delta["delta"]["stop_reason"], "tool_use");
+        // Every tool_use the consultation carries is answered: the pending Bash call is a note.
+        let consultation = f.mock.requests()[1].json();
+        let history = consultation["messages"].as_array().unwrap();
+        for (position, message) in history.iter().enumerate() {
+            for block in message["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
+                let answered = history.get(position + 1).and_then(|next| next["content"].as_array()).is_some_and(|next| {
+                    next.iter().any(|b| b["type"] == "tool_result" && b["tool_use_id"] == block["id"])
+                });
+                assert!(answered, "unanswered {block}");
+            }
+        }
+        assert!(history[1]["content"][0]["text"].as_str().unwrap().starts_with("[About to call Bash"));
+    }
+
+    #[tokio::test]
+    async fn auto_mode_judges_the_whole_message_and_never_the_advisor_call() {
+        let Some(f) = dgx().await else { return skip_without_db() };
+        respond_sse(&f, round("msg_1", vec![tool_block(0, "toolu_adv", "advisor", "{}")], "tool_use", 4));
+        respond_sse(&f, advice_round("Run the tests."));
+        respond_sse(&f, round("msg_2", vec![tool_block(0, "toolu_bash", "Bash", "{\"command\":\"cargo test\"}")], "tool_use", 6));
+        // The classifier's verdict, through the request's own routed target.
+        f.mock.respond_json(
+            StatusCode::OK,
+            json!({ "id": "msg_cls", "type": "message", "role": "assistant", "model": "local-model",
+                "content": [{ "type": "text", "text": "{\"tool_uses\":{\"toolu_bash\":{\"outcome\":\"not_flagged\"}}}" }],
+                "stop_reason": "end_turn", "usage": { "input_tokens": 40, "output_tokens": 10 } }),
+        );
+        let mut sent = body(true, advisor_tool());
+        sent["safeguards"] = json!([{ "type": "dangerous_tool_use", "classifier_context": { "auto_mode": { "allow": ["running tests"] } } }]);
+
+        let response = f.router().oneshot(request(&f, sent)).await.unwrap();
+        let events = sse_events(&drain_sse(response).await);
+        let calls = f.mock.requests();
+        assert_eq!(calls.len(), 4);
+        for executor in [&calls[0], &calls[2]] {
+            assert!(executor.json().get("safeguards").is_none());
+        }
+        let delta = events.iter().find(|e| e["type"] == "message_delta").unwrap();
+        let judged = delta["delta"]["safeguard_results"][0]["status"]["tool_uses"].as_object().unwrap();
+        assert_eq!(judged.keys().collect::<Vec<_>>(), ["toolu_bash"]);
+        assert_eq!(judged["toolu_bash"]["outcome"], "not_flagged");
+    }
+
+    #[tokio::test]
+    async fn a_failed_consultation_becomes_an_error_result_and_the_executor_goes_on() {
+        let Some(f) = dgx().await else { return skip_without_db() };
+        respond_sse(&f, round("msg_1", vec![tool_block(0, "toolu_adv", "advisor", "{}")], "tool_use", 4));
+        f.mock.respond_json(
+            StatusCode::BAD_REQUEST,
+            json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "prompt is too long: 1200000 tokens > 1000000 maximum" } }),
+        );
+        respond_sse(&f, round("msg_2", vec![text_block(0, "Going on alone.")], "end_turn", 3));
+
+        let response = f.router().oneshot(request(&f, body(true, advisor_tool()))).await.unwrap();
+        let events = sse_events(&drain_sse(response).await);
+        let result = events.iter().find(|e| e["content_block"]["type"] == "advisor_tool_result").unwrap();
+        assert_eq!(result["content_block"]["content"], json!({ "type": "advisor_tool_result_error", "error_code": "prompt_too_long" }));
+        let calls = f.mock.requests();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2].json()["messages"][2]["content"][0]["content"], "Advisor unavailable (prompt_too_long)");
+    }
+
+    #[tokio::test]
+    async fn past_max_uses_the_continuation_has_no_advisor_tool() {
+        let Some(f) = dgx().await else { return skip_without_db() };
+        respond_sse(&f, round("msg_1", vec![tool_block(0, "toolu_adv", "advisor", "{}")], "tool_use", 4));
+        respond_sse(&f, advice_round("Go."));
+        respond_sse(&f, round("msg_2", vec![text_block(0, "Done.")], "end_turn", 3));
+
+        let advisor = json!({ "type": "advisor_20260301", "name": "advisor", "model": "dgx/local-model", "max_uses": 1 });
+        let response = f.router().oneshot(request(&f, body(true, advisor))).await.unwrap();
+        drain_sse(response).await;
+        let calls = f.mock.requests();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2].json()["tools"], json!([{ "name": "Bash", "input_schema": { "type": "object" } }]));
+    }
+
+    #[tokio::test]
+    async fn a_whole_response_holds_every_round() {
+        let Some(f) = dgx().await else { return skip_without_db() };
+        f.mock.respond_json(
+            StatusCode::OK,
+            json!({ "id": "msg_1", "type": "message", "role": "assistant", "model": "local-model",
+                "content": [{ "type": "text", "text": "Asking." }, { "type": "tool_use", "id": "toolu_adv", "name": "advisor", "input": {} }],
+                "stop_reason": "tool_use", "usage": { "input_tokens": 10, "output_tokens": 6 } }),
+        );
+        respond_sse(&f, advice_round("Check parse()."));
+        f.mock.respond_json(
+            StatusCode::OK,
+            json!({ "id": "msg_2", "type": "message", "role": "assistant", "model": "local-model",
+                "content": [{ "type": "text", "text": "Fixed." }],
+                "stop_reason": "end_turn", "usage": { "input_tokens": 30, "output_tokens": 2 } }),
+        );
+
+        let response = f.router().oneshot(request(&f, body(false, advisor_tool()))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let message = body_json(response).await;
+        assert_eq!(message["id"], "msg_1");
+        let kinds: Vec<&str> = message["content"].as_array().unwrap().iter().map(|b| b["type"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["text", "server_tool_use", "advisor_tool_result", "text"]);
+        assert_eq!(message["content"][2]["content"]["text"], "Check parse().");
+        assert_eq!(message["stop_reason"], "end_turn");
+        assert_eq!(message["usage"]["output_tokens"], 8);
+    }
+
+    #[tokio::test]
+    async fn claude_code_gets_the_advisor_tool_as_sent() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        f.account("claude-code").await;
+        f.mock.respond_json(
+            StatusCode::OK,
+            json!({ "id": "msg_1", "type": "message", "role": "assistant", "content": [{ "type": "text", "text": "hello" }], "usage": {} }),
+        );
+        let mut sent = body(false, json!({ "type": "advisor_20260301", "name": "advisor", "model": "claude-fable-5-2" }));
+        sent["model"] = json!("claude-code/claude-sonnet-5-5");
+        let response = f.router().oneshot(request(&f, sent.clone())).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let calls = f.mock.requests();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].json()["tools"], sent["tools"]);
+        assert!(calls[0].header("anthropic-beta").unwrap().contains("advisor-tool-2026-03-01"));
+    }
+
+    #[tokio::test]
+    async fn count_tokens_counts_the_rewritten_request() {
+        let Some(f) = dgx().await else { return skip_without_db() };
+        f.mock.respond_json(StatusCode::OK, json!({ "input_tokens": 42 }));
+        let mut request = request(&f, body(false, advisor_tool()));
+        *request.uri_mut() = "/anthropic/v1/messages/count_tokens".parse().unwrap();
+        let response = f.router().oneshot(request).await.unwrap();
+        assert_eq!(body_json(response).await["input_tokens"], 42);
+        let sent = f.mock.requests()[0].json();
+        assert!(sent["tools"][1].get("type").is_none());
     }
 }

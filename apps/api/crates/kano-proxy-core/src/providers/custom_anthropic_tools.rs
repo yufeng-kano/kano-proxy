@@ -35,7 +35,28 @@ fn parse_pydantic_missing_input_schema(body_text: &str) -> Option<usize> {
     PYDANTIC_LOCATION_RE.captures(body_text)?.get(1)?.as_str().parse().ok()
 }
 
-const PARSERS: &[MissingSchemaParser] = &[parse_pydantic_missing_input_schema];
+/// The tool's own location, whatever follows it: `body.tools.246`, `('body', 'tools', 246)`.
+static PYDANTIC_TOOL_LOCATION_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\btools\W{1,8}(\d{1,6})\b").expect("tool location regex"));
+
+/// A validator's own check refusing the tool's `type` for want of a schema:
+/// `tool type 'advisor_20260301' is not supported; only custom tools with an input_schema …`.
+static UNSUPPORTED_TOOL_TYPE_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)\btool type \\?['"][\w.-]+\\?['"] is not supported\b[^\n]{0,80}\binput_schema\b"#)
+        .expect("unsupported tool type regex")
+});
+
+/// The same server's model-level check, 2026-12-05:
+/// `{'type': 'value_error', 'loc': 'body.tools.246', 'msg': "Value error, tool type
+/// 'advisor_20260301' is not supported; only custom tools with an input_schema are supported", …}`.
+fn parse_pydantic_unsupported_tool_type(body_text: &str) -> Option<usize> {
+    if !UNSUPPORTED_TOOL_TYPE_RE.is_match(body_text) {
+        return None;
+    }
+    PYDANTIC_TOOL_LOCATION_RE.captures(body_text)?.get(1)?.as_str().parse().ok()
+}
+
+const PARSERS: &[MissingSchemaParser] = &[parse_pydantic_missing_input_schema, parse_pydantic_unsupported_tool_type];
 
 fn parse_missing_input_schema_rejection(body_text: &str) -> Option<usize> {
     PARSERS.iter().find_map(|parse| parse(body_text))
@@ -150,6 +171,36 @@ mod tests {
         }
     }
 
+    /// What Claude Code showed with `/advisor` on, against the same kind of provider, 2026-12-05.
+    const PYDANTIC_UNSUPPORTED_TYPE: &str = "1 validation error:\n    {'type': 'value_error', 'loc': 'body.tools.246', 'msg': \"Value error, tool type 'advisor_20260301' is not supported; only custom tools with an input_schema are supported\", 'input': '<dict of 4 items>', 'ctx': {'error': ValueError(\"tool type 'advisor_20260301' is not supported; only custom tools with an input_schema are supported\")}}";
+
+    #[test]
+    fn reads_the_tool_index_from_an_unsupported_tool_type() {
+        for (text, index) in [
+            (PYDANTIC_UNSUPPORTED_TYPE.to_string(), 246),
+            (
+                json!({ "detail": [{
+                    "type": "value_error", "loc": ["body", "tools", 3],
+                    "msg": "Value error, tool type 'web_search_20250305' is not supported; only custom tools with an input_schema are supported",
+                }] })
+                .to_string(),
+                3,
+            ),
+        ] {
+            assert_eq!(parse_missing_input_schema_rejection(&text), Some(index), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_unsupported_tool_type_refusal_retries_without_that_tool() {
+        let mut sent = body();
+        let mut tools = vec![json!({ "name": "lookup", "input_schema": { "type": "object" } }); 246];
+        tools.push(json!({ "type": "advisor_20260301", "name": "advisor", "model": "x" }));
+        sent.insert("tools".into(), Value::Array(tools.clone()));
+        let retry = without_anthropic_defined_tools(&sent, PYDANTIC_UNSUPPORTED_TYPE).expect("a retry body");
+        assert_eq!(retry["tools"], Value::Array(tools[..246].to_vec()));
+    }
+
     #[test]
     fn other_400s_are_not_recognized() {
         for text in [
@@ -160,6 +211,10 @@ mod tests {
             // The right kind on another field.
             "{'type': 'missing', 'loc': 'body.tools.1.name', 'msg': 'Field required'}",
             "{\"error\":{\"message\":\"max_tokens: Field required\"}}",
+            // A value error on a tool that is not about its type or schema.
+            "{'type': 'value_error', 'loc': 'body.tools.2', 'msg': 'Value error, tool names must be unique'}",
+            // An unsupported type with no tool location to point at.
+            "tool type 'advisor_20260301' is not supported; only custom tools with an input_schema are supported",
         ] {
             assert_eq!(parse_missing_input_schema_rejection(text), None, "{text}");
         }
