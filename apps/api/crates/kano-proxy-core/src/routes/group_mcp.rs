@@ -238,7 +238,7 @@ pub(crate) async fn relay(
         Err(response) => return *response,
     };
 
-    let request = relay_request(&method, &server_id, &headers, &account.credential.access_token, body);
+    let request = relay_request(&method, &server_id, &headers, &identity.api_key_id, &account.credential.access_token, body);
     let response = match state.transport().send(request).await {
         Ok(response) => response,
         Err(error) => {
@@ -257,13 +257,32 @@ pub(crate) async fn relay(
     relayed_response(response)
 }
 
-fn relay_request(method: &Method, server_id: &str, headers: &HeaderMap, access_token: &str, body: Bytes) -> UpstreamRequest {
+/// Anthropic's MCP proxy requires `x-mcp-client-session-id`, which Claude Code sends only to
+/// its own claude.ai transport. Stand-in when the client sends none: UUID-shaped, derived from
+/// the key so one launch keeps one id, and never the key id itself.
+fn client_session_id(api_key_id: &str) -> String {
+    use sha2::Digest;
+    let hex = hex::encode(sha2::Sha256::digest(format!("kano-proxy mcp client session\0{api_key_id}")));
+    format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
+}
+
+fn relay_request(
+    method: &Method,
+    server_id: &str,
+    headers: &HeaderMap,
+    api_key_id: &str,
+    access_token: &str,
+    body: Bytes,
+) -> UpstreamRequest {
     let url = format!("{MCP_PROXY_URL}/{server_id}");
     let mut request = if *method == Method::DELETE { UpstreamRequest::delete(url) } else { UpstreamRequest::post(url) };
     for name in FORWARDED_REQUEST_HEADERS {
         if let Some(value) = headers.get(name) {
             request.headers.insert(name, value.clone());
         }
+    }
+    if !request.headers.contains_key("x-mcp-client-session-id") {
+        request = request.header("x-mcp-client-session-id", &client_session_id(api_key_id));
     }
     let user_agent = headers
         .get(header::USER_AGENT)
@@ -474,6 +493,45 @@ mod tests {
         assert_eq!(sent[0].header("mcp-session-id"), Some("sess-1"));
         assert_eq!(sent[0].header("accept"), Some("application/json, text/event-stream"));
         assert_eq!(sent[0].json(), rpc);
+    }
+
+    /// Anthropic's MCP proxy answers 400 without `x-mcp-client-session-id`, which Claude Code
+    /// does not send to a `--mcp-config` server: the relay fills in one id per key — the same on
+    /// every call of a launch, another for another launch, never the key id — and keeps the
+    /// client's own when it sends one.
+    #[tokio::test]
+    async fn every_relayed_call_carries_one_client_session_id_per_key() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        let key = device_key(&f).await;
+        let device = crate::db::cli::insert_cli_device(f.state.pool(), &f.user.id, "my-laptop", "hash-2").await.unwrap();
+        let other = crate::db::keys::create_key_for_device(f.state.pool(), &f.user.id, Some(&device.id), "claude-code-launch@my-laptop", None)
+            .await
+            .unwrap();
+        let account = claude_account(&f, &f.user.id, "tok-own").await;
+        group_with_account(&f, Some(&account)).await;
+        for _ in 0..4 {
+            f.mock.respond_json(StatusCode::OK, json!({ "jsonrpc": "2.0", "id": 1, "result": {} }));
+        }
+
+        let rpc = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
+        for k in [&key, &key, &other.plaintext] {
+            let response = f.router().oneshot(request("POST", "/g/claude-code/mcp/mcpsrv_a", k, Some(rpc.clone()))).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        let mut own = request("POST", "/g/claude-code/mcp/mcpsrv_a", &key, Some(rpc.clone()));
+        own.headers_mut().insert("x-mcp-client-session-id", "client-chosen".parse().unwrap());
+        assert_eq!(f.router().oneshot(own).await.unwrap().status(), StatusCode::OK);
+
+        let ids: Vec<String> =
+            f.mock.requests().iter().map(|r| r.header("x-mcp-client-session-id").expect("always sent").to_owned()).collect();
+        assert_eq!(ids[0], ids[1], "one launch keeps one id");
+        assert_ne!(ids[0], ids[2], "another key gets another id");
+        assert_eq!(ids[3], "client-chosen", "the client's own id is kept");
+        let keys = crate::db::keys::list_keys(f.state.pool(), &f.user.id).await.unwrap();
+        for id in &ids[..3] {
+            assert_eq!(id.len(), 36, "UUID-shaped: {id}");
+            assert!(!keys.iter().any(|k| id.contains(&k.id)), "the key id never travels");
+        }
     }
 
     /// An expired MCP session's 404 reaches the client as a 404 — the signal to initialize again.
