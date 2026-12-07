@@ -35,11 +35,11 @@ Model group 不會出現在這裡。Group 有自己的端點和自己的模型�
 
 ### 空白與錯誤
 
-卡片沒有內容可列時，會改顯示一段說明：
+卡片沒有內容可列時，會顯示 **No models**。常見原因：
 
-- **Connect an account to load these models.**：這個供應商還沒有可用的帳號。
-- **This provider doesn't publish a model list.**：Codex 沒有公開的模型清單。請使用你的 ChatGPT 方案提供的模型 id，前面加上 `codex/`。
-- **Add model ids to this endpoint, or let it load them automatically.**：這個自訂端點沒有任何模型，請到 Providers 編輯它。
+- 這個供應商還沒有可用的帳號。
+- Codex 的模型清單都讀不到。請使用你的 ChatGPT 方案提供的模型 id，前面加上 `codex/`。
+- 這個自訂端點沒有任何模型。請到 Providers 編輯它：自己填模型 id，或讓它自動載入。
 
 某個供應商的清單載入失敗時，錯誤訊息會顯示在那張卡片裡，不影響其他卡片。
 

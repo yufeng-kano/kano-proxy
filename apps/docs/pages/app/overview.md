@@ -29,7 +29,7 @@ Three cards sit at the top: **Spend**, **Requests**, and **Tokens**. Each one sh
 
 **Spend** is an estimate in USD, not a bill. It prices each request's tokens at the model's public API list price, including requests that went through a subscription. The line under the total says how much of it is priced:
 
-- **Estimated from list prices**: every request in the range has a price.
+- **Estimated**: every request in the range has a price.
 - **Estimated · covers N of M requests**: some models have no known price, so the total is low.
 - **No priced requests in this range**: the total shows `—`, not `$0.00`.
 

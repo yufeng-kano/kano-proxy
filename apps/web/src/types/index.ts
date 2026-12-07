@@ -118,17 +118,13 @@ export type CodexCredits = {
 /**
  * How a pool or a group orders the candidates a request may run on
  * (docs/providers.md § Routing module). `ordered` — priority order, first
- * usable candidate — is the only value today; future ones (usage balancing)
- * plug into the same field, which is why the UI writes it through a select
- * rather than stating it as text.
+ * usable candidate — is the only value today, so the UI offers no choice and
+ * sends the stored value back unchanged.
  */
 export type RoutingStrategy = "ordered"
 
-/** What the server falls back to, and what a new group or a pool not yet loaded shows. */
+/** What the server falls back to, and what a new group sends. */
 export const DEFAULT_ROUTING_STRATEGY: RoutingStrategy = "ordered"
-
-/** Every strategy the UI offers, in display order. */
-export const ROUTING_STRATEGIES: RoutingStrategy[] = ["ordered"]
 
 export type AccountsResponse = {
   accounts: ProviderAccount[]
@@ -150,6 +146,19 @@ export type RequestEdits = {
   strip_claude_code_line: boolean
   force_cache_ttl_1h: boolean
   request_body: RequestBodyFields | null
+}
+
+/**
+ * What the Edit account dialog writes to one builtin account and the server
+ * stores (docs/auth.md): the display name, Codex's credit opt-in and the
+ * request-edit switches.
+ */
+export type AccountSettings = {
+  custom_label: string | null
+  allow_credits: boolean
+  strip_fast_mode: boolean
+  strip_claude_code_line: boolean
+  force_cache_ttl_1h: boolean
 }
 
 /** Reset window for a key's spend limit (docs/pricing.md). */

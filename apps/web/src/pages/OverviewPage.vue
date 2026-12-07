@@ -352,7 +352,7 @@ function coverageNote(row: ModelUsageRow): string | null {
     </div>
 
     <AppCard v-if="isEmpty">
-      <EmptyState :title="t('overview.empty.title')" :body="t('overview.empty.body')">
+      <EmptyState :title="t('overview.empty.title')">
         <template #action>
           <AppButton variant="primary" to="/access">
             {{ t("overview.empty.action") }}

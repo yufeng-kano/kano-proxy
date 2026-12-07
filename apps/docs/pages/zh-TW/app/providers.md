@@ -26,7 +26,7 @@ Providers 是連接帳號和端點的地方，負責回應你的請求。你能�
 
 每一列顯示：
 
-- **帳號名稱**：供應商回報的 email 或使用者名稱，或是你用 Rename 取的名字。改過名的帳號，底下仍會顯示供應商那邊的身分。
+- **帳號名稱**：供應商回報的 email 或使用者名稱，或是你在 **Edit account** 取的名字。改過名的帳號，底下仍會顯示供應商那邊的身分。
 - **Primary**：帳號池順序中的第一個。它被限制或暫停時仍保留這個標記，讓你看得出流量已經離開它。
 - **方案**：例如 `Pro plan`，供應商有回報時才顯示。Claude 用的是 Anthropic 從 2026 年 10 月 30 日起的名稱：原本的 Max 5x 顯示為 `Max plan`，原本的 Max 20x 顯示為 `Ultra plan`。
 - **狀態**：圓點旁一定附文字。
@@ -45,7 +45,7 @@ Providers 是連接帳號和端點的地方，負責回應你的請求。你能�
 - **On credits**：狀態旁的標記。Codex 帳號只靠付費點數才接得了請求時，就會顯示它。
 - **Sign-in ends in …**：你自己的帳號狀態旁的標記，旁邊附 **Sign in again**。帳號在標記顯示的時間之前還能用；滑鼠移到標記上可以看到確切時間。在那之前重新登入，請求就不會中斷。Claude Code 的帳號會在登入到期前七天出現這個標記，因為 Claude 在你登入時就會告知到期日。另外，不管哪個供應商，只要供應商拒絕更新一個目前還能用的登入，也會出現：Claude Code 最多提早四小時，Grok 一小時，其他最多五分鐘。在 Kano Proxy 開始記錄這個日期之前登入的 Claude Code 帳號，要重新登入一次之後才會有七天的提示。
 - **Couldn't read usage**：上一次讀取用量失敗時，狀態旁會出現這段簡短提示。滑鼠移到上面可以看到供應商回傳的錯誤。用量條保留最後一次讀到的數值。分享給你的帳號、**Sign-in expired** 的帳號，以及不影響請求的讀取錯誤（例如讀取用量本身被限流），都不會顯示這段提示。
-- **用量條**：供應商回報幾個用量區間就有幾條，例如 **5h** 和 **Week**，各自顯示已用百分比和重置時間。通過驗證的 Claude Ultra 帳號沒有 5 小時限制，所以只有週額度的用量條。Antigravity 依序是 **Gemini 5h**、**Gemini Week**，Google AI Pro 方案接著是 Gemini 4 Argon 專屬的週額度 **Argon Week**，最後是 **Other 5h**、**Other Week**。這幾條各對應一組模型。某一條滿了，只會擋下那一組的模型，帳號狀態不會改變。沒有組名的用量條（例如 **Week**）涵蓋所有模型，滿了會讓這一列變成 **Limit reached**。剛加入的帳號會顯示 **Usage will appear once this account is used**。**Sign-in expired** 的帳號，用量條會變淡，顯示的是最後一次讀到的用量。
+- **用量條**：供應商回報幾個用量區間就有幾條，例如 **5h** 和 **Week**，各自顯示已用百分比和重置時間。通過驗證的 Claude Ultra 帳號沒有 5 小時限制，所以只有週額度的用量條。Antigravity 依序是 **Gemini 5h**、**Gemini Week**，Google AI Pro 方案接著是 Gemini 4 Argon 專屬的週額度 **Argon Week**，最後是 **Other 5h**、**Other Week**。這幾條各對應一組模型。某一條滿了，只會擋下那一組的模型，帳號狀態不會改變。沒有組名的用量條（例如 **Week**）涵蓋所有模型，滿了會讓這一列變成 **Limit reached**。剛加入的帳號在用過之前沒有用量條。**Sign-in expired** 的帳號，用量條會變淡，顯示的是最後一次讀到的用量。
 - **Today's pace**：一天以上的用量條（例如 **Week**）上會有一條細線，標出這段區間平均分著用，到今天結束時該用到哪裡。例如一週的第 4 天，線在 57%。重置時間後面也會寫出同一個數字，例如 **Today's pace 57%**。用量條超過那條線，就是用得比平均快。這條線只是參考，不會改變用量條的顏色、帳號狀態，也不影響請求由哪個帳號處理。5h 用量條和 Grok 的 **Week** 沒有這條線。滑鼠移到用量條上（手機上點一下）會出現說明。在 **Settings › General › Usage pace** 可以關掉這條線、改成只把一週分給平日（週末時線會停在週五的位置），或設定一天從幾點開始。這些設定只存在這個瀏覽器。
 - **Credits**：Codex 或 Antigravity 回報點數餘額時，用量條下方會多一列，例如 `1,500 left` 或 `Unlimited`。Codex 帳號有點數但沒有回報餘額時，顯示 `Available`。餘額沒有總量，所以不畫成用量條。
 
@@ -61,11 +61,11 @@ Providers 是連接帳號和端點的地方，負責回應你的請求。你能�
 
 平常每一列只顯示身分和用量，唯一的例外是你自己的帳號登入失效或即將失效時出現的 **Sign in again**。在編輯模式下，你自己的每個帳號都會顯示它。要修改其他東西，先按該區標題列的鉛筆（**Edit Claude Code**、**Edit Custom endpoints**、**Edit CLI providers** 等）。該區至少有一列時才會出現鉛筆。按下後，該區每一列的操作按鈕會一起出現。再按一次（這時變成打勾按鈕）就收起來。編輯模式開著時，加號按鈕會隱藏。
 
-在編輯模式下，訂閱帳號的卡片會在標題列和帳號列之間多出一塊設定區，裡面是 **Strategy**。目前只有 **Ordered** 一個選項：依優先順序，用第一個可用的帳號。你自己的每個帳號，該列最下面也會出現它自己的勾選項，說明見[轉送前的修改](#轉送前的修改)。自訂端點和 CLI 供應商也有自己的勾選項，各自的位置列在[轉送前的修改](#轉送前的修改)。
+編輯模式只會多出每一列的操作按鈕，卡片高度不變。你自己的每個帳號，列上的鉛筆（**Edit**）會打開 **Edit account**，裡面是帳號名稱和它的勾選項，說明見[轉送前的修改](#轉送前的修改)。自訂端點和 CLI 供應商的勾選項在它們自己的 **Edit** 對話框。同一個供應商的帳號一律依順序使用，規則見[請求如何分配](/zh-TW/reference/routing)。
 
 ### 轉送前的修改
 
-這些勾選項會改變 Kano Proxy 轉送給帳號的內容，每個帳號最多三個，預設都不勾選。每個帳號各自設定，所以兩個 Claude Code 帳號可以勾得不一樣。勾選或取消勾選都會立刻儲存。
+這些勾選項會改變 Kano Proxy 轉送給帳號的內容，每個帳號最多三個，預設都不勾選。每個帳號各自設定，所以兩個 Claude Code 帳號可以勾得不一樣。改完在對話框按 **Save changes** 才會儲存。
 
 **Remove fast mode** 讓請求以標準速度送出。Claude 的 fast mode 一律以額外用量點數（usage credits）計費，方案額度還有剩也一樣。Codex 的 fast mode 會更快耗掉方案額度。
 
@@ -75,7 +75,7 @@ Providers 是連接帳號和端點的地方，負責回應你的請求。你能�
 
 勾選項在編輯模式下的位置：
 
-- **Claude Code** 帳號：三個都有，在你自己每個帳號那一列最下面的 **Request edits for this account**。
+- **Claude Code** 帳號：三個都有，在該帳號 **Edit account** 對話框的 **Requests**（編輯模式下按該列的鉛筆）。
 - **Codex** 帳號：**Remove fast mode** 和 **Hide Claude Code identity**，位置一樣。
 - **Grok** 和 **Antigravity** 帳號：只有 **Hide Claude Code identity**，位置一樣。Kano Proxy 本來就不會把 fast mode 送給這兩個供應商。
 - 每個自訂端點：**Remove fast mode**、**Hide Claude Code identity**、**Keep prompt cache for 1 hour**（僅 Anthropic 格式），以及 **Custom request fields (JSON)**，在端點的 **Edit** 對話框 **Request** 分頁。
@@ -176,34 +176,36 @@ JSON 物件裡任何位置的字串——獨立值、內嵌在較長字串裡、
 訂閱帳號：
 
 1. 在該供應商的卡片上按鉛筆。
-2. 在該帳號那一列最下面的 **Request edits for this account**，勾選 **Remove fast mode**、**Hide Claude Code identity** 或 **Keep prompt cache for 1 hour**。會立刻儲存，那一列也會馬上出現對應的標記。
-3. 按打勾按鈕收起編輯模式。
+2. 按該帳號那一列的鉛筆（**Edit**）。
+3. 在 **Requests** 勾選 **Remove fast mode**、**Hide Claude Code identity** 或 **Keep prompt cache for 1 hour**，再按 **Save changes**。那一列會出現對應的標記。
+4. 按 **Done** 收起編輯模式。
 
-每個帳號在自己那一列設定，要改幾個帳號，就在每一列各做一次第 2 步。自訂端點：在 **Custom endpoints** 卡片上按鉛筆，再到該端點那一列勾選。CLI 供應商：在 **CLI providers** 卡片上按鉛筆，再到表格下方該供應商那一組勾選。要還原，用同樣的方式取消勾選。
+每個帳號有自己的對話框，要改幾個帳號，就各做一次第 2、3 步。自訂端點：在 **Custom endpoints** 卡片上按鉛筆，再按該端點那一列的鉛筆，到 **Request** 分頁勾選。CLI 供應商：在 **CLI providers** 卡片上按鉛筆，再按該供應商那一列的鉛筆。要還原，用同樣的方式取消勾選。
 
 ### 讓 Codex 帳號在額度用完後改用點數
 
 1. 在 **Codex** 卡片上按鉛筆。
-2. 勾選帳號用量條下方的 **Use credits after limits**。
+2. 按該帳號那一列的鉛筆（**Edit**）。
+3. 在 **Credits** 勾選 **Use credits after limits**，再按 **Save changes**。
 
-這個勾選項只會出現在你自己的帳號上，而且供應商要回報這個帳號有點數。勾選之後，就算點數用完，它也會留在該列，所以隨時都能取消勾選。
+這個勾選項只會出現在你自己的帳號上，而且供應商要回報這個帳號有點數。勾選之後，就算點數用完，它也會留在對話框裡，所以隨時都能取消勾選。
 
 方案額度用完之後才會開始花點數。帳號改用點數時，狀態會是 **Active** 或 **Standby**，而不是 **Limit reached**，旁邊會多一個 **On credits** 標記。取消勾選就會停止。
 
 ### 改名或移除帳號
 
-在編輯模式下，列上的鉛筆（**Rename**）可以設定顯示名稱。留空就恢復成供應商那邊的名稱。改名不會影響分配。
+在編輯模式下，列上的鉛筆（**Edit**）會打開 **Edit account**，用 **Name** 設定顯示名稱。留空就恢復成供應商那邊的名稱，空白欄位裡會顯示它。改名不會影響分配。
 
 垃圾桶（**Remove**）會先請你確認，再刪除這個帳號。請求會立刻停止使用它。要加回來就得重新登入一次。
 
-只有你自己的帳號才有 Rename 和 Remove。
+只有你自己的帳號才有 Edit 和 Remove。
 
 ### 新增自訂端點
 
 1. 在 **Custom endpoints** 卡片上按加號（**Add endpoint**）。
 2. 選 **API format**：**OpenAI** 或 **Anthropic**。之後不能更改。
 3. 填 **Name**。**Model prefix** 會依名稱自動產生，這個端點的模型就用 `<prefix>/<model>` 呼叫。
-4. 填 **Base URL**，必須以 `https://` 開頭。欄位下方會顯示請求實際送往的網址：
+4. 填 **Base URL**，必須以 `https://` 開頭。請求實際送往的網址：
    - OpenAI 格式：自己加上 `/v1`，例如 `https://api.example.com/v1`。請求會送到 `<base>/chat/completions`。
    - Anthropic 格式：不要加 `/v1`。請求會送到 `<base>/v1/messages`。
 5. 填 **API key**。它會加密儲存，之後不會再顯示。
@@ -227,16 +229,15 @@ JSON 物件裡任何位置的字串——獨立值、內嵌在較長字串裡、
 
 - 播放鍵（**Resume**）：只出現在 **Paused** 的端點上。按下後端點會立刻重新接受請求。
 - **Test**：送一個探測請求到端點，結果顯示在該列。
-- 鉛筆（**Edit**）：打開同一個表單。**API key** 留空代表沿用原本的金鑰。
+- 鉛筆（**Edit**）：打開同一個表單。**API key** 留空代表沿用原本的金鑰。它的 **Request** 分頁有 **Remove fast mode**、**Hide Claude Code identity**，以及 Anthropic 格式端點的 **Keep prompt cache for 1 hour**，說明見[轉送前的修改](#轉送前的修改)。
 - 垃圾桶（**Remove**）：確認後刪除端點和它的金鑰。`<prefix>/…` 的請求會立刻失效。
 - **Move up** 和 **Move down**：只改變這個頁面上的顯示順序，不影響分配。
-- **Remove fast mode**、**Hide Claude Code identity**，以及 Anthropic 格式端點的 **Keep prompt cache for 1 hour**：說明見[轉送前的修改](#轉送前的修改)。
 
 修改既有端點的 **Model prefix** 時，會先跳出確認畫面，列出哪些群組目標會被改成新前綴。還在呼叫舊前綴的客戶端，在你更新之前都會收到模型無效的錯誤。
 
 ### 改名或移除 CLI 供應商
 
-在編輯模式下，CLI 供應商那一列的鉛筆（**Rename**）可以設定顯示名稱。垃圾桶（**Remove**）會先請你確認，再移除這個供應商。`<prefix>/…` 的請求會立刻失效。
+在編輯模式下，CLI 供應商那一列的鉛筆（**Edit**）會打開它的 **Display name** 和轉送前的修改。垃圾桶（**Remove**）會先請你確認，再移除這個供應商。`<prefix>/…` 的請求會立刻失效。
 
 ## 相關頁面
 

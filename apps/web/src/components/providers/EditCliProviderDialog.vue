@@ -148,10 +148,9 @@ async function submit() {
         <RequestEditSwitches
           :strip-fast-mode="switches.strip_fast_mode"
           :strip-claude-code-line="switches.strip_claude_code_line"
-          :fast-mode-hint="t('providers.edits.fastModeHintEndpoint')"
-          :line-hint="t('providers.edits.lineHintEndpoint')"
           :force-cache-ttl1h="switches.force_cache_ttl_1h"
-          :cache-hint="cacheAvailable ? t('providers.edits.cacheHintEndpoint') : undefined"
+          offer-fast-mode
+          :offer-cache="cacheAvailable"
           :busy="saving"
           @change="onSwitch"
         />

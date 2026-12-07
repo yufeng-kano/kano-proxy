@@ -38,7 +38,6 @@ import { useAuth } from "@/composables/useAuth"
 import { useCli } from "@/composables/useCli"
 import { reachableShared, useCustomProviders } from "@/composables/useCustomProviders"
 import { PROVIDER_NAME_KEY, useI18n } from "@/i18n"
-import type { MessageKey } from "@/i18n"
 import { listModels } from "@/services/api"
 import {
   isModelsCacheFresh,
@@ -52,8 +51,6 @@ import {
   type CustomProviderFormat,
   type ModelsResponse,
 } from "@/types"
-
-type EmptyKind = "codex" | "custom" | "shared" | "generic"
 
 type ModelGroup = {
   key: string
@@ -75,21 +72,12 @@ type ModelGroup = {
   models: CatalogModel[]
   /** Upstream error text: server data, shown verbatim, not catalog copy. */
   error: string | null
-  emptyKind: EmptyKind
 }
 
 const { t } = useI18n()
 const { user } = useAuth()
 const customProviders = useCustomProviders()
 const cli = useCli()
-
-/** Why a group is empty decides what it tells the user to do about it. */
-const GROUP_EMPTY_KEY: Record<EmptyKind, MessageKey> = {
-  codex: "models.group.emptyCodex",
-  custom: "models.group.emptyCustom",
-  shared: "models.group.emptyShared",
-  generic: "models.group.emptyGeneric",
-}
 
 /** The wire format an endpoint speaks, named as the custom endpoint dialog names it. */
 function formatLabel(format: CustomProviderFormat): string {
@@ -142,7 +130,6 @@ const groups = computed<ModelGroup[]>(() => {
       sharedBy: null,
       models: byPrefix.get(p.id) ?? [],
       error: metaFor(p.id)?.error ?? null,
-      emptyKind: p.id === "codex" ? "codex" : "generic",
     })
   }
 
@@ -157,7 +144,6 @@ const groups = computed<ModelGroup[]>(() => {
       sharedBy: null,
       models: byPrefix.get(cp.slug) ?? [],
       error: metaFor(cp.slug)?.error ?? null,
-      emptyKind: "custom",
     })
   }
 
@@ -174,7 +160,6 @@ const groups = computed<ModelGroup[]>(() => {
       sharedBy: null,
       models: byPrefix.get(cp.slug) ?? [],
       error: metaFor(cp.slug)?.error ?? null,
-      emptyKind: "generic",
     })
   }
 
@@ -193,7 +178,6 @@ const groups = computed<ModelGroup[]>(() => {
       sharedBy: t("providers.account.shared", { owner: sp.share.ownerLabel }),
       models: byPrefix.get(sp.slug) ?? [],
       error: metaFor(sp.slug)?.error ?? null,
-      emptyKind: "shared",
     })
   }
 
@@ -209,7 +193,6 @@ const groups = computed<ModelGroup[]>(() => {
       sharedBy: null,
       models: list,
       error: metaFor(key)?.error ?? null,
-      emptyKind: "generic",
     })
   }
 
@@ -252,7 +235,7 @@ const shownCount = computed(() =>
   scoped.value.reduce((n, g) => n + g.models.length, 0),
 )
 
-/** A search hides the groups it did not match; without one, empty groups explain themselves. */
+/** A search hides the groups it did not match; without one, empty groups stay and say "No models". */
 const visibleGroups = computed(() =>
   hasQuery.value ? scoped.value.filter((g) => g.models.length > 0) : scoped.value,
 )
@@ -275,8 +258,8 @@ const showSkeleton = computed(() => loading.value && models.value.length === 0)
 const noResults = computed(() => hasQuery.value && shownCount.value === 0)
 /**
  * Nothing anywhere, on the tab that covers everything — the one case where
- * "connect a provider" is the whole answer. A single group being empty is a
- * different question, and its own empty state answers it.
+ * "connect a provider" is the whole answer. A single empty group shows its
+ * own "No models" line.
  */
 const noModels = computed(
   () => !hasQuery.value && models.value.length === 0 && activeTab.value === ALL,
@@ -431,12 +414,11 @@ async function copyId(id: string) {
       <AppCard v-else-if="noResults">
         <EmptyState
           :title="t('models.noResults.title')"
-          :body="t('models.noResults.body', { query: trimmedQuery })"
         />
       </AppCard>
 
       <AppCard v-else-if="noModels">
-        <EmptyState :title="t('models.empty.title')" :body="t('models.empty.body')">
+        <EmptyState :title="t('models.empty.title')">
           <template #action>
             <AppButton variant="primary" to="/providers">
               {{ t("models.empty.action") }}
@@ -505,8 +487,7 @@ async function copyId(id: string) {
           <EmptyState
             v-else
             compact
-            :title="t('models.empty.title')"
-            :body="t(GROUP_EMPTY_KEY[group.emptyKind])"
+            :title="t('models.group.empty')"
           />
         </AppCard>
       </template>

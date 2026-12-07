@@ -226,10 +226,6 @@ function backToStart() {
   <Modal :title="title" @close="emit('close')">
     <div class="body">
       <template v-if="step === 'idle'">
-        <p v-if="reconnect" class="lede">
-          {{ t("addAccount.reconnect.intro", { name: reconnect.name, provider: providerName }) }}
-        </p>
-        <p v-else class="lede">{{ t("addAccount.intro", { provider: providerName }) }}</p>
         <!-- docs/admin-ui.md § Providers page: every sign-in to a subscription account says this first. -->
         <Banner tone="warn">
           {{ t("addAccount.warning") }}
@@ -272,8 +268,6 @@ function backToStart() {
       </template>
 
       <template v-else>
-        <p class="lede">{{ t("addAccount.manual.intro") }}</p>
-
         <FormField v-slot="field" :label="t('addAccount.manual.accessToken')">
           <TextInput
             :id="field.id"

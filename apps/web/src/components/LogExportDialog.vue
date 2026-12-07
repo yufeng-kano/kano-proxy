@@ -91,8 +91,6 @@ async function submit() {
 <template>
   <Modal :title="t('logs.export.title')" size="sm" @close="emit('close')">
     <div class="body">
-      <p class="intro">{{ t("logs.export.intro") }}</p>
-
       <fieldset class="group">
         <legend class="legend">{{ t("logs.export.range") }}</legend>
         <Segmented v-model="form.range" :options="rangeOptions" :label="t('logs.export.range')" />
@@ -123,26 +121,17 @@ async function submit() {
         <legend class="legend">{{ t("logs.export.columns") }}</legend>
         <label class="check">
           <input v-model="form.columns" type="radio" name="export-columns" value="visible" />
-          <span class="check-text">
-            <span class="check-title">{{ t("logs.export.columns.visible") }}</span>
-            <span class="check-hint">{{ t("logs.export.columns.visibleNote", { count: columns.length }) }}</span>
-          </span>
+          <span class="check-title">{{ t("logs.export.columns.visible") }}</span>
         </label>
         <label class="check">
           <input v-model="form.columns" type="radio" name="export-columns" value="all" />
-          <span class="check-text">
-            <span class="check-title">{{ t("logs.export.columns.all") }}</span>
-            <span class="check-hint">{{ t("logs.export.columns.allNote") }}</span>
-          </span>
+          <span class="check-title">{{ t("logs.export.columns.all") }}</span>
         </label>
       </fieldset>
 
       <fieldset class="group">
         <legend class="legend">{{ t("logs.export.format") }}</legend>
         <Segmented v-model="form.format" :options="formatOptions" :label="t('logs.export.format')" />
-        <p class="check-hint">
-          {{ form.format === "csv" ? t("logs.export.format.csvNote") : t("logs.export.format.jsonNote") }}
-        </p>
       </fieldset>
 
       <Banner v-if="error" tone="error">{{ error }}</Banner>
@@ -164,12 +153,6 @@ async function submit() {
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
-}
-
-.intro {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
 }
 
 .group {
@@ -216,7 +199,10 @@ async function submit() {
   font-size: var(--text-sm);
 }
 
-/* The same row shape as the key dialog's checkbox. */
+/*
+ * The key dialog's checkbox row. The filter row keeps a second line (the
+ * page's filters in words), so the box aligns with the first line's top.
+ */
 .check {
   display: flex;
   align-items: flex-start;

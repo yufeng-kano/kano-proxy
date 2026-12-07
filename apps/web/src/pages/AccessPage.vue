@@ -38,13 +38,10 @@ import type { ApiKey, ConnectorUse } from "@/types"
 type Tab = "keys" | "devices" | "connectors" | "connect"
 
 /**
- * Wire identifiers, not copy: the header name a client sends and the shape of
- * a model id on both bases (docs/api.md). They are protocol, so they read the
- * same in every locale — same call as the `slug/*` preview in the custom
- * endpoint dialog.
+ * A wire identifier, not copy: the header name a client sends (docs/api.md).
+ * It is protocol, so it reads the same in every locale.
  */
 const API_KEY_HEADER = "x-api-key"
-const MODEL_ID_FORM = "provider/model"
 
 const { t, format } = useI18n()
 const { user } = useAuth()
@@ -221,7 +218,6 @@ function spendCell(key: ApiKey): string {
         <EmptyState
           v-else-if="!keys.length"
           :title="t('keys.empty.title')"
-          :body="t('keys.empty.body')"
         />
 
         <DataTable
@@ -300,7 +296,6 @@ function spendCell(key: ApiKey): string {
         <EmptyState
           v-else-if="!connectorUse.length"
           :title="t('connectors.empty.title')"
-          :body="t('connectors.empty.body')"
         />
 
         <DataTable
@@ -375,16 +370,10 @@ function spendCell(key: ApiKey): string {
 
           <dl class="details">
             <div class="detail">
-              <dt>{{ t("keys.connect.protocols") }}</dt>
-              <dd>{{ t("keys.connect.protocolsValue") }}</dd>
-            </div>
-            <div class="detail">
               <dt>{{ t("keys.connect.auth") }}</dt>
               <dd>{{ t("keys.connect.authValue", { header: API_KEY_HEADER }) }}</dd>
             </div>
           </dl>
-
-          <p class="hint">{{ t("keys.connect.modelHint", { example: MODEL_ID_FORM }) }}</p>
         </div>
       </AppCard>
     </section>
@@ -507,13 +496,6 @@ function spendCell(key: ApiKey): string {
   min-width: 0;
   color: var(--text-secondary);
   font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-}
-
-.hint {
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--text-xs);
   overflow-wrap: anywhere;
 }
 

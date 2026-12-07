@@ -350,7 +350,7 @@ function endpointUrls(group: ModelGroup): Array<{ key: string; label: string; ur
          scroll depth and in every state of the page (docs/admin-ui.md
          § Component primitives). -->
     <section v-else-if="!rows.length" class="body body-empty">
-      <EmptyState :title="t('groups.empty.title')" :body="t('groups.empty.body')" />
+      <EmptyState :title="t('groups.empty.title')" />
     </section>
 
     <section v-else class="body" :class="{ 'detail-open': detailOpen }">

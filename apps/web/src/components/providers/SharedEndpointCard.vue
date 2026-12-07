@@ -40,9 +40,11 @@ const windows = computed(() => props.provider.usage?.windows ?? [])
       <span class="name" :title="provider.name">{{ provider.name }}</span>
       <div class="tags">
         <!-- The viewer's own prefix wins every request, so this row's own
-             status says nothing about where their traffic goes. -->
-        <span v-if="provider.shadowed" class="unavailable">
+             status says nothing about where their traffic goes. Why is on
+             hover, and read out after the word. -->
+        <span v-if="provider.shadowed" class="unavailable" :title="t('custom.shared.shadowed')">
           <span class="dot" aria-hidden="true" />{{ t("custom.shared.unavailable") }}
+          <span class="sr-only">{{ t("custom.shared.shadowed") }}</span>
         </span>
         <StatusDot v-else :status="provider.status" />
         <Badge>{{ formatLabel }}</Badge>
@@ -57,8 +59,6 @@ const windows = computed(() => props.provider.usage?.windows ?? [])
         </Badge>
       </div>
     </div>
-
-    <p v-if="provider.shadowed" class="reason">{{ t("custom.shared.shadowed") }}</p>
 
     <!-- The same one-line strip as an own endpoint, with only the field a
          borrower can use: the prefix to call. -->
@@ -138,12 +138,6 @@ const windows = computed(() => props.provider.usage?.windows ?? [])
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.reason {
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--text-xs);
 }
 
 .details {

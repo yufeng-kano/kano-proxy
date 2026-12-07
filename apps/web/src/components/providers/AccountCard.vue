@@ -9,11 +9,12 @@
  * rather than each row carrying a pencil that restates the same affordance. A
  * resting row is identity and usage only, so the trash is never one accidental
  * click away — except Sign in again on an expired sign-in, which is the fix for
- * what the dot reports and destroys nothing. The status dot always ships its
- * text label (§ Accessibility floor).
+ * what the dot reports and destroys nothing. Opening the gate adds the actions
+ * and nothing else: the account's settings live in the dialog its pencil
+ * opens, so the row is the same height either way, like a custom endpoint's.
+ * The status dot always ships its text label (§ Accessibility floor).
  */
-import { computed, ref, watch } from "vue"
-import RequestEditSwitches from "@/components/providers/RequestEditSwitches.vue"
+import { computed } from "vue"
 import ActionIcon from "@/components/ui/ActionIcon.vue"
 import AppButton from "@/components/ui/AppButton.vue"
 import Badge from "@/components/ui/Badge.vue"
@@ -21,7 +22,7 @@ import StatusDot from "@/components/ui/StatusDot.vue"
 import UsageBar from "@/components/ui/UsageBar.vue"
 import { useWebExtensions } from "@/extensions"
 import { useI18n } from "@/i18n"
-import type { CodexCredits, ProviderAccount, RequestEdits } from "@/types"
+import type { CodexCredits, ProviderAccount } from "@/types"
 
 const props = defineProps<{
   account: ProviderAccount
@@ -49,14 +50,10 @@ const emit = defineEmits<{
   moveUp: []
   moveDown: []
   /** Carries the upstream identity: the dialog shows what a blank name falls back to. */
-  rename: [identity: string]
+  edit: [identity: string]
   remove: []
   /** Carries the display name: the sign-in dialog says which account to use. */
   reconnect: [name: string]
-  /** The owner's new choice for routing on credits after the plan's limits. */
-  allowCredits: [allow: boolean]
-  /** The owner's change to this account's request-edit switches. */
-  edits: [patch: Partial<RequestEdits>]
 }>()
 
 const { t, format } = useI18n()
@@ -109,7 +106,7 @@ const renamed = computed(() => !!props.account.custom_label)
  * borrower (their allowance, and where the edition shows them, the account's
  * windows and Codex balance). The only
  * mutation a borrower may make on it is Move up / down, which reorders it
- * inside their own pool; Rename, Resume and Remove are the owner's alone and
+ * inside their own pool; Edit, Resume and Remove are the owner's alone and
  * answer 403, so they are not rendered here.
  */
 const share = computed(() => props.account.share ?? null)
@@ -285,55 +282,6 @@ function creditAmount(n: number): number {
   return n >= 1 ? Math.round(n) : n
 }
 
-/**
- * The opt-in to keep routing on credits after the plan's limits: the owner's
- * alone (a shared row answers 403), and only where there are credits to spend.
- * An opted-in row keeps the control after its balance runs out, so the choice
- * can always be undone.
- */
-const showAllowCredits = computed(
-  () =>
-    !!props.editing &&
-    !share.value &&
-    props.provider === "codex" &&
-    (!!codexCredits.value?.has_credits ||
-      !!codexCredits.value?.unlimited ||
-      props.account.allow_credits),
-)
-
-/**
- * This account's request-edit switches (docs/admin-ui.md § Providers page):
- * the owner's alone, so a shared row gets no block, only the tags. Grok and
- * Antigravity never forward fast mode, so their rows offer only the line.
- */
-const showEdits = computed(() => !!props.editing && !share.value)
-
-const fastModeHint = computed(() => {
-  if (props.provider === "claude-code") return t("providers.edits.fastModeHintClaude")
-  if (props.provider === "codex") return t("providers.edits.fastModeHint")
-  return undefined
-})
-
-const lineHint = computed(() => {
-  if (props.provider === "claude-code") return t("providers.edits.lineHintClaude")
-  if (props.provider === "antigravity") return t("providers.edits.lineHintAntigravity")
-  return t("providers.edits.lineHint")
-})
-
-/**
- * The native checkbox flips itself on click, and Vue patches nothing back
- * when the bound value never changed — so once the write settles, the box is
- * put back to whatever the reloaded row says (a failure reverts it).
- */
-const allowCreditsBox = ref<HTMLInputElement | null>(null)
-watch(
-  () => props.busy,
-  (busy) => {
-    if (!busy && allowCreditsBox.value) {
-      allowCreditsBox.value.checked = props.account.allow_credits
-    }
-  },
-)
 </script>
 
 <template>
@@ -395,62 +343,73 @@ watch(
       </div>
 
       <!-- The blank space at the row's right edge, filled only while the
-           section's gate is open. All icons (docs/admin-ui.md § Providers
-           page): each glyph's words live in `label`, which is both the
+           section's gate is open. All icons, in the same three groups as a
+           custom endpoint's (docs/admin-ui.md § Providers page): order, the
+           account's own actions, then the one destructive control alone at
+           the far edge. Each glyph's words live in `label`, which is both the
            accessible name and the tooltip, and each name carries the account —
-           several rows offer the same actions. Remove is the trash in the
-           danger tone, last in the row, and confirms before it deletes. -->
+           several rows offer the same actions. Remove confirms before it
+           deletes. -->
       <div v-if="editing" class="actions">
         <template v-if="reorderable">
-          <AppButton
-            icon-only
-            variant="ghost"
-            :label="t('providers.account.moveUp', { name: displayName })"
-            :disabled="busy || !canMoveUp"
-            @click="emit('moveUp')"
-          >
-            <template #icon><ActionIcon name="arrow-up" /></template>
-          </AppButton>
-          <AppButton
-            icon-only
-            variant="ghost"
-            :label="t('providers.account.moveDown', { name: displayName })"
-            :disabled="busy || !canMoveDown"
-            @click="emit('moveDown')"
-          >
-            <template #icon><ActionIcon name="arrow-down" /></template>
-          </AppButton>
+          <div class="action-group">
+            <AppButton
+              icon-only
+              variant="ghost"
+              :label="t('providers.account.moveUp', { name: displayName })"
+              :disabled="busy || !canMoveUp"
+              @click="emit('moveUp')"
+            >
+              <template #icon><ActionIcon name="arrow-up" /></template>
+            </AppButton>
+            <AppButton
+              icon-only
+              variant="ghost"
+              :label="t('providers.account.moveDown', { name: displayName })"
+              :disabled="busy || !canMoveDown"
+              @click="emit('moveDown')"
+            >
+              <template #icon><ActionIcon name="arrow-down" /></template>
+            </AppButton>
+          </div>
+          <span v-if="paused || !share" class="action-sep" aria-hidden="true" />
         </template>
-        <AppButton
-          v-if="paused"
-          icon-only
-          variant="ghost"
-          :label="t('providers.account.resume', { name: displayName })"
-          :disabled="busy"
-          @click="emit('resume')"
-        >
-          <template #icon><ActionIcon name="play" /></template>
-        </AppButton>
-        <AppButton
-          v-if="!share"
-          icon-only
-          variant="ghost"
-          :label="t('providers.account.rename', { name: displayName })"
-          :disabled="busy"
-          @click="emit('rename', identity)"
-        >
-          <template #icon><ActionIcon name="edit" /></template>
-        </AppButton>
-        <AppButton
-          v-if="!share"
-          icon-only
-          variant="danger"
-          :label="t('providers.account.remove', { name: displayName })"
-          :disabled="busy"
-          @click="emit('remove')"
-        >
-          <template #icon><ActionIcon name="trash" /></template>
-        </AppButton>
+        <div v-if="paused || !share" class="action-group">
+          <AppButton
+            v-if="paused"
+            icon-only
+            variant="ghost"
+            :label="t('providers.account.resume', { name: displayName })"
+            :disabled="busy"
+            @click="emit('resume')"
+          >
+            <template #icon><ActionIcon name="play" /></template>
+          </AppButton>
+          <AppButton
+            v-if="!share"
+            icon-only
+            variant="ghost"
+            :label="t('providers.account.edit', { name: displayName })"
+            :disabled="busy"
+            @click="emit('edit', identity)"
+          >
+            <template #icon><ActionIcon name="edit" /></template>
+          </AppButton>
+        </div>
+        <template v-if="!share">
+          <span class="action-sep" aria-hidden="true" />
+          <div class="action-group">
+            <AppButton
+              icon-only
+              variant="danger"
+              :label="t('providers.account.remove', { name: displayName })"
+              :disabled="busy"
+              @click="emit('remove')"
+            >
+              <template #icon><ActionIcon name="trash" /></template>
+            </AppButton>
+          </div>
+        </template>
       </div>
     </div>
 
@@ -481,39 +440,6 @@ watch(
         <span class="credits-label">{{ t("providers.account.credits") }}</span>
         <span class="credits-value tabular">{{ creditsText }}</span>
       </div>
-    </div>
-    <!-- Usage never "appears" on a shared row or on an expired sign-in, so
-         neither promises it. -->
-    <p v-else-if="!share && !hideUsageError && !reauth" class="no-usage">
-      {{ t("providers.account.noUsage") }}
-    </p>
-    <!-- Behind the section's gate: it changes routing and spends money, so
-         it sits with the pool's other edits rather than on the resting row. -->
-    <label v-if="showAllowCredits" class="check">
-      <input
-        ref="allowCreditsBox"
-        type="checkbox"
-        :checked="account.allow_credits"
-        :disabled="busy"
-        @change="emit('allowCredits', ($event.target as HTMLInputElement).checked)"
-      />
-      <span class="check-text">
-        <span class="check-title">{{ t("providers.account.allowCredits") }}</span>
-        <span class="check-hint">{{ t("providers.account.allowCreditsHint") }}</span>
-      </span>
-    </label>
-    <div v-if="showEdits" class="edits">
-      <span class="edits-title">{{ t("providers.edits.accountTitle") }}</span>
-      <RequestEditSwitches
-        :strip-fast-mode="account.strip_fast_mode"
-        :strip-claude-code-line="account.strip_claude_code_line"
-        :fast-mode-hint="fastModeHint"
-        :line-hint="lineHint"
-        :force-cache-ttl1h="account.force_cache_ttl_1h"
-        :cache-hint="provider === 'claude-code' ? t('providers.edits.cacheHint') : undefined"
-        :busy="busy"
-        @change="emit('edits', $event)"
-      />
     </div>
   </div>
 </template>
@@ -625,6 +551,20 @@ watch(
   flex-shrink: 0;
 }
 
+.action-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* The hairline between groups, the same one a custom endpoint's row uses. */
+.action-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 var(--space-1);
+  background: var(--border);
+}
+
 /* Label, track and amount are columns of the whole list, not of each bar:
    UsageBar and the credits row take them as a subgrid, so every track ends at
    the same x and the amounts line up however wide one is — an edition's
@@ -670,57 +610,5 @@ watch(
     grid-template-columns: 68px minmax(0, 1fr) minmax(40px, auto);
     column-gap: var(--space-2);
   }
-}
-
-.no-usage {
-  margin: 0;
-  color: var(--faint);
-  font-size: var(--text-xs);
-}
-
-/* The row's own settings, set off from its usage by a wash rather than a
-   second card border, so it reads as part of this account. */
-.edits {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border-top: 1px solid var(--border);
-  background: var(--surface-2);
-}
-
-.edits-title {
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-semibold);
-}
-
-/* Same checkbox spec as the key dialog's: box, then label over its hint. */
-.check {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
-  cursor: pointer;
-}
-
-.check input {
-  flex-shrink: 0;
-  margin: 3px 0 0;
-  accent-color: var(--accent);
-}
-
-.check-text {
-  display: grid;
-  gap: var(--space-1);
-  min-width: 0;
-}
-
-.check-title {
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-}
-
-.check-hint {
-  color: var(--muted);
-  font-size: var(--text-xs);
 }
 </style>

@@ -42,7 +42,6 @@ const emit = defineEmits<{
 const { t, locale } = useI18n()
 const inputId = useId()
 const errorId = useId()
-const hintId = useId()
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 
 function formatBody(body: RequestBodyFields | null | undefined): string {
@@ -92,7 +91,7 @@ const dirty = computed(() => {
   return canonical(parsed.value.value) !== canonical(storedValue.value)
 })
 
-const describedBy = computed(() => (errorText.value ? `${errorId} ${hintId}` : hintId))
+const describedBy = computed(() => (errorText.value ? errorId : undefined))
 
 function insertSessionId() {
   const el = textareaRef.value
@@ -133,8 +132,6 @@ function onClear() {
         {{ t("providers.edits.bodyDocs") }}
       </a>
     </div>
-
-    <p :id="hintId" class="hint">{{ t("providers.edits.bodyHint") }}</p>
 
     <textarea
       :id="inputId"
@@ -220,12 +217,6 @@ function onClear() {
   color: var(--text);
 }
 
-.hint {
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--text-xs);
-  line-height: 1.5;
-}
 
 .textarea {
   width: 100%;

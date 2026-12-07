@@ -6,7 +6,7 @@ import {
   readAccountsCache,
   writeAccountsCache,
 } from "@/services/cache"
-import { PROVIDER_IDS, type AccountsResponse, type ProviderId, type RequestEdits, type RoutingStrategy } from "@/types"
+import { PROVIDER_IDS, type AccountSettings, type AccountsResponse, type ProviderId } from "@/types"
 
 type ProviderState = {
   data: AccountsResponse | null
@@ -84,29 +84,25 @@ export function useAccounts() {
   }
 
   /**
-   * Records the strategy a write just saved. The whole payload is re-cached
-   * with it, so the next cache-first paint shows the new value instead of the
-   * one the last read happened to carry — a re-fetch would cost an upstream
-   * usage round trip to learn one field the response already told us.
+   * Records what an Edit account save stored on that one row. The whole
+   * payload is re-cached with it, so the next cache-first paint shows the new
+   * values even if the re-read that follows a rename fails — and a switch alone
+   * needs no re-read at all, which would cost an upstream usage round trip to
+   * learn fields the write already answered with.
    */
-  function setStrategy(provider: ProviderId, strategy: RoutingStrategy) {
-    const data = byProvider[provider].data
-    if (!data) return
-    data.strategy = strategy
-    writeAccountsCache(userId.value, provider, data)
-  }
-
-  /**
-   * Records the switches a write just saved on that one row, the same way:
-   * the write's answer is the stored pair, and nothing else on the row moved.
-   */
-  function setAccountEdits(provider: ProviderId, id: string, edits: RequestEdits) {
+  function setAccountSettings(provider: ProviderId, id: string, settings: AccountSettings) {
     const data = byProvider[provider].data
     const row = data?.accounts.find((a) => a.id === id)
     if (!data || !row) return
-    row.strip_fast_mode = edits.strip_fast_mode
-    row.strip_claude_code_line = edits.strip_claude_code_line
-    row.force_cache_ttl_1h = edits.force_cache_ttl_1h
+    // The server resolves `label` to the custom name while one is set, so a
+    // changed or cleared name has to move it too: otherwise the old name
+    // stays on the row, and in the cache if the re-read fails.
+    if (row.label === row.custom_label) row.label = settings.custom_label
+    row.custom_label = settings.custom_label
+    row.allow_credits = settings.allow_credits
+    row.strip_fast_mode = settings.strip_fast_mode
+    row.strip_claude_code_line = settings.strip_claude_code_line
+    row.force_cache_ttl_1h = settings.force_cache_ttl_1h
     writeAccountsCache(userId.value, provider, data)
   }
 
@@ -115,8 +111,7 @@ export function useAccounts() {
     setUserId,
     loadProvider,
     loadAll,
-    setStrategy,
-    setAccountEdits,
+    setAccountSettings,
     CACHE_TTL_MS,
   }
 }

@@ -184,7 +184,6 @@ const title = computed(() => {
         v-slot="field"
         :label="t('keys.dialog.limitLabel')"
         :optional-text="t('keys.dialog.limitOptional')"
-        :hint="t('keys.dialog.limitHint')"
         :error="fieldError ?? undefined"
       >
         <div class="limit-row">
@@ -218,10 +217,7 @@ const title = computed(() => {
 
       <label class="check">
         <input v-model="form.includeOauth" type="checkbox" :disabled="saving" />
-        <span class="check-text">
-          <span class="check-title">{{ t("keys.dialog.includeOauth") }}</span>
-          <span class="check-hint">{{ t("keys.dialog.includeOauthHint") }}</span>
-        </span>
+        <span class="check-title">{{ t("keys.dialog.includeOauth") }}</span>
       </label>
 
       <!-- Edit shows the window's spend so "how close is this key" is
@@ -299,31 +295,20 @@ const title = computed(() => {
    one checkbox does not need a card. */
 .check {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-3);
   cursor: pointer;
 }
 
 .check input {
   flex-shrink: 0;
-  margin: 3px 0 0;
+  margin: 0;
   accent-color: var(--accent);
-}
-
-.check-text {
-  display: grid;
-  gap: var(--space-1);
-  min-width: 0;
 }
 
 .check-title {
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
-}
-
-.check-hint {
-  color: var(--muted);
-  font-size: var(--text-xs);
 }
 
 .spend-note {
