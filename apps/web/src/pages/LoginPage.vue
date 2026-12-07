@@ -38,7 +38,6 @@ function signIn() {
     </template>
 
     <h1>{{ t("login.signIn") }}</h1>
-    <p class="login-lede">{{ t("login.lede") }}</p>
 
     <button type="button" class="btn-google" @click="signIn">
       <svg
@@ -102,16 +101,10 @@ function signIn() {
 }
 
 h1 {
-  margin: 0 0 var(--space-1);
+  margin: 0 0 var(--space-6);
   font-size: var(--text-xl);
   font-weight: var(--weight-semibold);
   letter-spacing: var(--tracking-tighter);
-}
-
-.login-lede {
-  margin: 0 0 var(--space-6);
-  color: var(--muted);
-  font-size: var(--text-base);
 }
 
 /* Google Sign-In branding: white surface, #dadce0 border, four-color mark.

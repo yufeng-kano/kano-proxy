@@ -5,7 +5,7 @@
  * list (docs/admin-ui.md § Groups page).
  *
  * Three columns, one surface: ① identity (name, slug + live endpoint URL
- * preview, strategy), ② the picker, ③ the group's models. Column ③ is a stack
+ * preview, MCP account), ② the picker, ③ the group's models. Column ③ is a stack
  * of model sections; exactly one is **active**, and the picker feeds it —
  * clicking a catalog model adds it as a target of the active model, pinned to
  * the selected account. The picker is an inverted L of provider tabs, account
@@ -27,7 +27,6 @@ import { useCli } from "@/composables/useCli"
 import { reachableShared, useCustomProviders } from "@/composables/useCustomProviders"
 import { useConfirm } from "@/composables/useConfirm"
 import { PROVIDER_NAME_KEY, useI18n } from "@/i18n"
-import type { MessageKey } from "@/i18n"
 import {
   ApiError,
   createModelGroup,
@@ -44,7 +43,6 @@ import {
   MODEL_GROUP_TARGETS_MAX,
   PROVIDERS,
   PROVIDER_IDS,
-  ROUTING_STRATEGIES,
   type CatalogModel,
   type ModelGroup,
   type ModelGroupTarget,
@@ -78,19 +76,6 @@ const { user } = useAuth()
 const accounts = useAccounts()
 const customProviders = useCustomProviders()
 const cli = useCli()
-
-/**
- * Each strategy's name and the line saying what it does to this group's
- * targets. Explicit maps, like `PROVIDER_NAME_KEY`, and the seam a second
- * strategy lands in: an entry in each, an entry in `ROUTING_STRATEGIES`.
- */
-const STRATEGY_KEY: Record<RoutingStrategy, MessageKey> = {
-  ordered: "strategy.ordered",
-}
-
-const STRATEGY_HINT_KEY: Record<RoutingStrategy, MessageKey> = {
-  ordered: "strategy.group.ordered",
-}
 
 /**
  * How many models the list draws at once. It scrolls, so this is only a ceiling
@@ -128,8 +113,11 @@ const models = ref<ModelRow[]>((props.group?.models ?? []).map(toModelRow))
 /** The model the picker feeds. Defaults to the first, so edit mode starts live. */
 const activeModelUid = ref<number | null>(models.value[0]?.uid ?? null)
 const modelDraft = ref("")
-/** How the group orders its targets. A new group starts on the server's default. */
-const strategy = ref<RoutingStrategy>(props.group?.strategy ?? DEFAULT_ROUTING_STRATEGY)
+/**
+ * How the group orders its targets, sent back unchanged: `ordered` is the only
+ * strategy, so the dialog offers no choice. A new group starts on the default.
+ */
+const strategy: RoutingStrategy = props.group?.strategy ?? DEFAULT_ROUTING_STRATEGY
 /** The group's MCP account: "" for none (a select's value), else an own Claude Code account id. */
 const mcpAccountId = ref<string>(props.group?.mcp_account_id ?? "")
 
@@ -738,7 +726,7 @@ async function submit() {
         name: m.name.trim(),
         targets: m.targets.map((t) => ({ model: t.model, account_id: t.account_id })),
       })),
-      strategy: strategy.value,
+      strategy,
       mcp_account_id: mcpAccountId.value || null,
     }
     if (props.group) await updateModelGroup(props.group.id, body)
@@ -794,9 +782,7 @@ async function remove() {
 
         <FormField
           v-slot="field"
-          hint-above
           :label="t('groups.dialog.nameLabel')"
-          :hint="t('groups.dialog.nameHint')"
           :error="nameError ?? undefined"
         >
           <TextInput
@@ -812,9 +798,7 @@ async function remove() {
 
         <FormField
           v-slot="field"
-          hint-above
           :label="t('groups.dialog.slugLabel')"
-          :hint="t('groups.dialog.slugHint')"
           :error="slugError ?? undefined"
         >
           <TextInput
@@ -836,34 +820,11 @@ async function remove() {
             <span class="endpoint-kind">{{ entry.label }}</span>
             <code class="mono endpoint-url" :title="entry.url">{{ entry.url }}</code>
           </p>
-          <p class="field-hint">{{ t("groups.dialog.slugMoves") }}</p>
         </div>
-
-        <!-- How the group picks among its targets. One option today, and the
-             select still renders: it is the seam future strategies appear in,
-             and it says the group has a routing policy at all. -->
-        <FormField
-          v-slot="field"
-          hint-above
-          :label="t('strategy.label')"
-          :hint="t(STRATEGY_HINT_KEY[strategy])"
-        >
-          <select
-            :id="field.id"
-            v-model="strategy"
-            class="select"
-            :aria-describedby="field.describedBy"
-            :disabled="saving || deleting"
-          >
-            <option v-for="option in ROUTING_STRATEGIES" :key="option" :value="option">
-              {{ t(STRATEGY_KEY[option]) }}
-            </option>
-          </select>
-        </FormField>
 
         <!-- Whose claude.ai connectors this group's Claude Code launches get. Own
              accounts only: a shared row's connectors are its owner's mail and files. -->
-        <FormField v-slot="field" hint-above :label="t('groups.dialog.mcpLabel')" :hint="t('groups.dialog.mcpHint')">
+        <FormField v-slot="field" :label="t('groups.dialog.mcpLabel')">
           <select
             :id="field.id"
             v-model="mcpAccountId"
@@ -982,12 +943,7 @@ async function remove() {
                 v-else-if="!railPending && !rail.length"
                 compact
                 :title="t('groups.dialog.railEmpty.title')"
-                :body="t('groups.dialog.railEmpty.body', { page: t('providers.title') })"
               />
-
-              <p v-else-if="!railPending" class="note pick-note">
-                {{ t("groups.dialog.pickAccount") }}
-              </p>
             </div>
           </div>
         </div>
@@ -1026,8 +982,6 @@ async function remove() {
         </div>
 
         <p v-if="modelsError" class="field-error" role="alert">{{ modelsError }}</p>
-
-        <p v-if="!models.length" class="field-hint">{{ t("groups.dialog.modelsHint") }}</p>
 
         <!-- The model sections. Exactly one is active (radio semantics — the
              picker feeds one model at a time); the active one is marked by a
@@ -1473,12 +1427,6 @@ async function remove() {
   overflow-wrap: anywhere;
 }
 
-/* Nothing picked yet: the region says what to do instead of standing empty. */
-.pick-note {
-  margin: auto;
-  text-align: center;
-}
-
 /* --- Group models (column ③) ---------------------------------------------- */
 
 .add-model {
@@ -1629,7 +1577,7 @@ async function remove() {
 /* The global select at the small size, so the re-pick select sits level with
    the ghost buttons sharing its row. It borrows the warn tone from the badge
    beside it: the row is telling the user something is wrong, and the control
-   is the fix. The strategy select keeps the global full size: it is a form
+   is the fix. The MCP account select keeps the global full size: it is a form
    field like the name input above it. */
 .select.repick {
   width: auto;

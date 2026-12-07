@@ -47,14 +47,14 @@ async function onSignOut() {
   </SettingsGroup>
 
   <SettingsGroup v-if="notice?.accepted" :heading="t('settings.notice')">
-    <SettingsRow :label="t('settings.noticeAgreed', { date: noticeDate })" :description="t('settings.noticeHint')">
+    <SettingsRow :label="t('settings.noticeAgreed', { date: noticeDate })">
       <a href="/docs/guide/risks" target="_blank" rel="noopener">{{ t("settings.risks") }}</a>
       <a v-for="link in noticeTerms" :key="link.href" :href="link.href" target="_blank" rel="noopener">{{ link.label }}</a>
     </SettingsRow>
   </SettingsGroup>
 
   <SettingsGroup>
-    <SettingsRow :label="t('app.signOut')" :description="t('settings.signOutHint')">
+    <SettingsRow :label="t('app.signOut')">
       <AppButton size="sm" @click="onSignOut">{{ t("app.signOut") }}</AppButton>
     </SettingsRow>
   </SettingsGroup>

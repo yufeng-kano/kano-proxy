@@ -114,7 +114,6 @@ async function deny() {
       <div v-else-if="view === 'code'" class="state">
         <p class="question">{{ t("cli.authorize.codeTitle") }}</p>
         <CopyField class="code" :value="code" emphasis @error="error = $event" />
-        <p class="hint">{{ t("cli.authorize.codeHint") }}</p>
       </div>
 
       <div v-else class="state">

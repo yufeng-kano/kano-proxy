@@ -4,6 +4,7 @@ import { renderToString, type SSRContext } from "vue/server-renderer"
 import AccountCard from "@/components/providers/AccountCard.vue"
 import AddAccountDialog from "@/components/AddAccountDialog.vue"
 import CustomProviderCard from "@/components/providers/CustomProviderCard.vue"
+import EditAccountDialog from "@/components/providers/EditAccountDialog.vue"
 import { webExtensionsKey, type WebExtensions } from "@/extensions"
 import type { CustomProvider, ProviderAccount } from "@/types"
 
@@ -55,16 +56,10 @@ it("offers Sign in again on an expired row while the section is not being edited
   expect(html).not.toContain("Remove owner@example.com")
 })
 
-it("never prints the raw auth error or promises usage on an expired row", async () => {
+it("never prints the raw auth error on an expired row", async () => {
   const withBars = await render(AccountCard, { account: expired, provider: "claude-code" })
   expect(withBars).not.toContain("usage 401")
   expect(withBars).toContain("frozen")
-
-  const noBars = await render(AccountCard, {
-    account: { ...expired, usage: null },
-    provider: "claude-code",
-  })
-  expect(noBars).not.toContain("Usage will appear")
 })
 
 it("leaves Sign in again to the owner on a borrowed row", async () => {
@@ -234,14 +229,12 @@ it("keeps the balance in the bars' list: muted with them on an expired sign-in, 
     provider: "codex",
   })
   expect(noBars).toContain(">42 left<")
-  expect(noBars).not.toContain("Usage will appear")
 
-  // Neither bars nor balance: the usual empty state, not an empty list.
+  // Neither bars nor balance: nothing under the identity, not an empty list.
   const empty = await render(AccountCard, {
     account: codexAccount(null, { usage: null }),
     provider: "codex",
   })
-  expect(empty).toContain("Usage will appear")
   expect(empty).not.toContain('class="windows"')
 })
 
@@ -287,56 +280,46 @@ it("shows a borrower the owner's balance only where the edition handed it", asyn
   expect(withheld).not.toContain('class="credits"')
 })
 
-it("offers the credits opt-in only to the owner of a Codex row with credits, behind the gate", async () => {
+it("offers the credits opt-in in the edit dialog only for a Codex account with credits", async () => {
   const withCredits = codexAccount({ has_credits: true, unlimited: false, balance: "41.5" })
   const label = "Use credits after limits"
 
-  const open = await render(AccountCard, { account: withCredits, provider: "codex", editing: true })
-  expect(open).toContain(label)
-  expect(open).not.toMatch(/type="checkbox"[^>]*checked/)
+  const offered = await render(EditAccountDialog, { account: withCredits, provider: "codex", identity: "x" })
+  expect(offered).toContain(label)
+  expect(offered).not.toMatch(/<input[^>]*\bchecked\b[^>]*>\s*<span class="check-title"[^>]*>Use credits/)
 
-  const optedIn = await render(AccountCard, {
+  const optedIn = await render(EditAccountDialog, {
     account: { ...withCredits, allow_credits: true },
     provider: "codex",
-    editing: true,
+    identity: "x",
   })
-  expect(optedIn).toMatch(/type="checkbox"[^>]*checked/)
+  expect(optedIn).toMatch(/<input[^>]*\bchecked\b[^>]*>\s*<span class="check-title"[^>]*>Use credits/)
 
-  const resting = await render(AccountCard, { account: withCredits, provider: "codex" })
-  expect(resting).not.toContain(label)
+  // The row itself never carries the switch, with the gate open or closed.
+  const row = await render(AccountCard, { account: withCredits, provider: "codex", editing: true })
+  expect(row).not.toContain(label)
 
-  const shared = await render(AccountCard, {
-    account: { ...withCredits, share: { teamId: "t", teamName: "Team", ownerLabel: "Owner" } },
-    provider: "codex",
-    editing: true,
-  })
-  expect(shared).not.toContain(label)
-
-  const noCredits = await render(AccountCard, {
+  const noCredits = await render(EditAccountDialog, {
     account: codexAccount({ has_credits: false, unlimited: false, balance: "0" }),
     provider: "codex",
-    editing: true,
+    identity: "x",
   })
   expect(noCredits).not.toContain(label)
 
-  const otherProvider = await render(AccountCard, {
+  const otherProvider = await render(EditAccountDialog, {
     account: withCredits,
     provider: "claude-code",
-    editing: true,
+    identity: "x",
   })
   expect(otherProvider).not.toContain(label)
-})
 
-it("keeps the opt-in on an opted-in row whose credits ran out, so it can be turned off", async () => {
-  const html = await render(AccountCard, {
-    account: codexAccount(
-      { has_credits: false, unlimited: false, balance: "0" },
-      { allow_credits: true },
-    ),
+  // An opted-in row whose credits ran out keeps it, so it can be turned off.
+  const ranOut = await render(EditAccountDialog, {
+    account: codexAccount({ has_credits: false, unlimited: false, balance: "0" }, { allow_credits: true }),
     provider: "codex",
-    editing: true,
+    identity: "x",
   })
-  expect(html).toContain("Use credits after limits")
+  expect(ranOut).toContain(label)
 })
 
 it("marks a row that routes only on credits, without opening the gate", async () => {

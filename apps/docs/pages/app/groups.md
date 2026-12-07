@@ -71,7 +71,7 @@ This view reads the same stored state the proxy uses to route, so it matches wha
 
 A group needs at least one model, and every model needs at least one target. Limits: 50 groups, 20 models per group, 20 targets per model.
 
-**Strategy** in the first column has one option, **Ordered**: targets are tried in list order.
+Targets are tried in list order.
 
 ### Point a client at a group
 

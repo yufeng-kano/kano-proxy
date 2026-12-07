@@ -295,25 +295,10 @@ function onFormatChange(value: string | number) {
 
 /**
  * A URL, not copy — `example.com` is the reserved documentation domain and the
- * `/v1` suffix is the OpenAI wire path, so neither is translated. It doubles as
- * the stand-in the endpoint preview shows before the user types anything.
+ * `/v1` suffix is the OpenAI wire path, so neither is translated.
  */
 const baseUrlPlaceholder = computed(() =>
   form.format === "anthropic" ? "https://api.example.com" : "https://api.example.com/v1",
-)
-
-const resolvedEndpointPreview = computed(() => {
-  const raw = form.base_url.trim().replace(/\/+$/, "")
-  const base = raw || baseUrlPlaceholder.value
-  return form.format === "anthropic" ? `${base}/v1/messages` : `${base}/chat/completions`
-})
-
-/**
- * The `slug/*` model-prefix form the card and docs use. The wildcard is a
- * symbol rather than a translatable word, so the preview needs no second key.
- */
-const slugPreview = computed(
-  () => `${form.slug || t("custom.dialog.slugPlaceholder")}/*`,
 )
 
 /**
@@ -588,10 +573,7 @@ async function submit() {
           :label="t('custom.dialog.format')"
           @update:model-value="onFormatChange"
         />
-        <template v-else>
-          <Badge>{{ formatLabel }}</Badge>
-          <p class="field-hint">{{ t("custom.dialog.formatLocked") }}</p>
-        </template>
+        <Badge v-else>{{ formatLabel }}</Badge>
       </div>
 
       <FormField v-slot="field" :label="t('custom.dialog.name')">
@@ -604,15 +586,7 @@ async function submit() {
         />
       </FormField>
 
-      <FormField
-        v-slot="field"
-        :label="t('custom.dialog.slug')"
-        :hint="
-          isEdit
-            ? t('custom.dialog.slugEditHint', { example: slugPreview })
-            : t('custom.dialog.slugHint', { example: slugPreview })
-        "
-      >
+      <FormField v-slot="field" :label="t('custom.dialog.slug')">
         <TextInput
           :id="field.id"
           :model-value="form.slug"
@@ -623,11 +597,7 @@ async function submit() {
         />
       </FormField>
 
-      <FormField
-        v-slot="field"
-        :label="t('custom.dialog.baseUrl')"
-        :hint="t('custom.dialog.baseUrlHint', { url: resolvedEndpointPreview })"
-      >
+      <FormField v-slot="field" :label="t('custom.dialog.baseUrl')">
         <TextInput
           :id="field.id"
           v-model="form.base_url"
@@ -662,17 +632,11 @@ async function submit() {
         <div class="modes">
           <label class="mode" :class="{ selected: form.models_mode === 'auto' }">
             <input v-model="form.models_mode" type="radio" name="cp-models-mode" value="auto" />
-            <span class="mode-text">
-              <span class="mode-title">{{ t("custom.dialog.modelsAuto") }}</span>
-              <span class="mode-hint">{{ t("custom.dialog.modelsAutoHint") }}</span>
-            </span>
+            <span class="mode-title">{{ t("custom.dialog.modelsAuto") }}</span>
           </label>
           <label class="mode" :class="{ selected: form.models_mode === 'manual' }">
             <input v-model="form.models_mode" type="radio" name="cp-models-mode" value="manual" />
-            <span class="mode-text">
-              <span class="mode-title">{{ t("custom.dialog.modelsManual") }}</span>
-              <span class="mode-hint">{{ t("custom.dialog.modelsManualHint") }}</span>
-            </span>
+            <span class="mode-title">{{ t("custom.dialog.modelsManual") }}</span>
           </label>
         </div>
       </fieldset>
@@ -681,7 +645,6 @@ async function submit() {
         v-if="form.models_mode === 'manual'"
         v-slot="field"
         :label="t('custom.dialog.manualModels')"
-        :hint="t('custom.dialog.manualModelsHint')"
       >
         <TextInput
           :id="field.id"
@@ -705,10 +668,7 @@ async function submit() {
               name="cp-count-tokens-mode"
               value="estimate"
             />
-            <span class="mode-text">
-              <span class="mode-title">{{ t("custom.dialog.countTokensEstimate") }}</span>
-              <span class="mode-hint">{{ t("custom.dialog.countTokensEstimateHint") }}</span>
-            </span>
+            <span class="mode-title">{{ t("custom.dialog.countTokensEstimate") }}</span>
           </label>
           <label class="mode" :class="{ selected: form.count_tokens_mode === 'url' }">
             <input
@@ -717,10 +677,7 @@ async function submit() {
               name="cp-count-tokens-mode"
               value="url"
             />
-            <span class="mode-text">
-              <span class="mode-title">{{ t("custom.dialog.countTokensUrlMode") }}</span>
-              <span class="mode-hint">{{ t("custom.dialog.countTokensUrlModeHint") }}</span>
-            </span>
+            <span class="mode-title">{{ t("custom.dialog.countTokensUrlMode") }}</span>
           </label>
           <label class="mode" :class="{ selected: form.count_tokens_mode === 'off' }">
             <input
@@ -729,10 +686,7 @@ async function submit() {
               name="cp-count-tokens-mode"
               value="off"
             />
-            <span class="mode-text">
-              <span class="mode-title">{{ t("custom.dialog.countTokensOff") }}</span>
-              <span class="mode-hint">{{ t("custom.dialog.countTokensOffHint") }}</span>
-            </span>
+            <span class="mode-title">{{ t("custom.dialog.countTokensOff") }}</span>
           </label>
         </div>
       </fieldset>
@@ -741,7 +695,6 @@ async function submit() {
         v-if="showCountTokens && form.count_tokens_mode === 'url'"
         v-slot="field"
         :label="t('custom.dialog.countTokensUrl')"
-        :hint="t('custom.dialog.countTokensUrlHint')"
       >
         <TextInput
           :id="field.id"
@@ -780,10 +733,9 @@ async function submit() {
           <RequestEditSwitches
             :strip-fast-mode="requestSwitches.strip_fast_mode"
             :strip-claude-code-line="requestSwitches.strip_claude_code_line"
-            :fast-mode-hint="t('providers.edits.fastModeHintEndpoint')"
-            :line-hint="t('providers.edits.lineHintEndpoint')"
             :force-cache-ttl1h="requestSwitches.force_cache_ttl_1h"
-            :cache-hint="cacheAvailable ? t('providers.edits.cacheHintEndpoint') : undefined"
+            offer-fast-mode
+            :offer-cache="cacheAvailable"
             :busy="saving"
             @change="onRequestSwitch"
           />
@@ -869,15 +821,18 @@ async function submit() {
   line-height: 1.5;
 }
 
+/* One row of options: each is a single word, so stacking them full width
+   spends a line per choice on nothing. */
 .modes {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: var(--space-2);
   margin-top: var(--space-2);
 }
 
 .mode {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-3);
   padding: var(--space-3);
   border: 1px solid var(--border);
@@ -897,27 +852,15 @@ async function submit() {
   background: var(--surface-2);
 }
 
-/* Nudged down to sit on the title's baseline rather than its line box top. */
 .mode input {
   flex-shrink: 0;
-  margin: var(--space-1) 0 0;
+  margin: 0;
   accent-color: var(--accent);
-}
-
-.mode-text {
-  display: grid;
-  gap: var(--space-1);
-  min-width: 0;
 }
 
 .mode-title {
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
-}
-
-.mode-hint {
-  color: var(--muted);
-  font-size: var(--text-xs);
 }
 
 /* The rename's before/after, in the same mono the slug field uses. */

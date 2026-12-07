@@ -26,7 +26,7 @@ Each provider has its own card with one row per account. Accounts of one provide
 
 A row shows:
 
-- **The account name.** The email or username the provider reports, or a name you gave it with Rename. A renamed account still shows the provider's identity underneath.
+- **The account name.** The email or username the provider reports, or a name you gave it in **Edit account**. A renamed account still shows the provider's identity underneath.
 - **Primary.** The first account in the pool's order. It keeps this badge while it is limited or paused, so you can see that traffic has moved away from it.
 - **The plan**, such as `Pro plan`, when the provider reports one. Claude uses Anthropic's names since October 30, 2026: the old Max 5x reads `Max plan` and the old Max 20x reads `Ultra plan`.
 - **A status**, always with a word beside the dot:
@@ -45,7 +45,7 @@ A row shows:
 - **On credits**, a badge beside the status. A Codex account shows it while it takes requests only because it spends paid credits.
 - **Sign-in ends in …**, a badge beside the status on your own account, with **Sign in again** next to it. The account still works until the time shown; hover the badge for the exact time. Sign in again before then and nothing is interrupted. On Claude Code the badge appears seven days before the sign-in ends, because Claude states that date when you sign in. On every provider it also appears when the provider refuses to renew a sign-in that still works for now: at most four hours ahead on Claude Code, an hour on Grok, and five minutes or less on the others. A Claude Code account signed in before Kano Proxy recorded that date shows the seven-day notice only after you sign in to it again.
 - **Couldn't read usage**, a short note beside the status when the last usage check failed. Hover it to see the provider's error. The bars keep the last values that were read. The note is not shown on accounts shared with you, on **Sign-in expired** rows, or for check errors that leave requests working, such as a rate limit on the usage check itself.
-- **Usage bars**, one per usage window the provider reports, such as **5h** and **Week**, each with the percentage used and when it resets. A verified Claude Ultra account has no 5-hour limit, so it shows only its weekly bars. Antigravity shows **Gemini 5h** and **Gemini Week**, then **Argon Week** on Google AI Pro, where Gemini 4 Argon has its own weekly quota, then **Other 5h** and **Other Week**. Each of these bars covers one group of models. A full one blocks only the models in its group, so the account's status does not change. A bar without a group name, such as **Week**, covers every model: a full one turns the row **Limit reached**. A new account shows **Usage will appear once this account is used**. On a **Sign-in expired** account the bars are dimmed: they show the last usage that was read.
+- **Usage bars**, one per usage window the provider reports, such as **5h** and **Week**, each with the percentage used and when it resets. A verified Claude Ultra account has no 5-hour limit, so it shows only its weekly bars. Antigravity shows **Gemini 5h** and **Gemini Week**, then **Argon Week** on Google AI Pro, where Gemini 4 Argon has its own weekly quota, then **Other 5h** and **Other Week**. Each of these bars covers one group of models. A full one blocks only the models in its group, so the account's status does not change. A bar without a group name, such as **Week**, covers every model: a full one turns the row **Limit reached**. A new account has no bars until it is used. On a **Sign-in expired** account the bars are dimmed: they show the last usage that was read.
 - **Today's pace**, a thin mark on a bar of a day or longer, such as **Week**. It shows how much of the window you would have used by the end of today if you spread it evenly: on the fourth day of a week it sits at 57%. The same number follows the reset time, as **Today's pace 57%**. A bar that runs past the mark is being used faster than that. The mark is only a guide: it never changes the bar's color, the status or which account takes requests. 5h bars and Grok's **Week** have no mark. Hover a bar, or tap it on a phone, to see the mark explained. In **Settings › General › Usage pace** you can hide the mark, spread the week over weekdays only (on a weekend the mark then stays where Friday left it), or set the hour your day starts. Those choices are kept in this browser only.
 - **Credits**, a row under the bars when Codex or Antigravity reports a credit balance, such as `1,500 left` or `Unlimited`. A Codex account that has credits without a balance shows `Available`. A balance has no total, so it has no bar.
 
@@ -61,11 +61,11 @@ One row per local model server registered from the CLI: its name and prefix, for
 
 Rows show identity and usage only. The one exception is **Sign in again** on your own accounts whose sign-in expired or is about to. In edit mode every one of your own accounts shows it. To change anything else, choose the pencil in a section's header (**Edit Claude Code**, **Edit Custom endpoints**, **Edit CLI providers**, and so on). The pencil appears once the section has at least one row. It reveals the actions on every row of that section. Choose it again, now a check, to close them. The plus button is hidden while edit mode is open.
 
-In edit mode a subscription card shows a settings block between its header and its rows. It holds **Strategy**. **Ordered** is the only option: priority order, first usable account. Each of your own accounts also shows its own checkboxes at the bottom of its row, described in [Request edits](#request-edits). Custom endpoints and CLI providers have their own checkboxes too; [Request edits](#request-edits) lists where each one is.
+Edit mode adds the row actions and nothing else, so a card keeps its height. On each of your own accounts the pencil (**Edit**) opens **Edit account**: the account's name and its checkboxes, described in [Request edits](#request-edits). Custom endpoints and CLI providers keep theirs in their own **Edit** dialog. A pool always uses its accounts in order; [How requests are routed](/reference/routing) has the rules.
 
 ### Request edits
 
-Request edits are up to three checkboxes per account that change what Kano Proxy sends to it. Each account has its own, so two Claude Code accounts can be set differently. All are cleared by default. A box is saved as soon as you select or clear it.
+Request edits are up to three checkboxes per account that change what Kano Proxy sends to it. Each account has its own, so two Claude Code accounts can be set differently. All are cleared by default. Changes are saved when you choose **Save changes** in the dialog.
 
 **Remove fast mode** sends requests at standard speed. Claude bills fast mode to usage credits, even when plan limits are left. Codex fast mode uses up plan limits faster.
 
@@ -75,7 +75,7 @@ Request edits are up to three checkboxes per account that change what Kano Proxy
 
 Where the boxes are, in edit mode:
 
-- **Claude Code** accounts: all three boxes, under **Request edits for this account** at the bottom of each of your own rows.
+- **Claude Code** accounts: all three boxes, under **Requests** in the account's **Edit account** dialog (the pencil on its row in edit mode).
 - **Codex** accounts: **Remove fast mode** and **Hide Claude Code identity**, in the same place.
 - **Grok** and **Antigravity** accounts: **Hide Claude Code identity** only, in the same place. Kano Proxy never sends fast mode to these providers.
 - Each custom endpoint: **Remove fast mode**, **Hide Claude Code identity**, **Keep prompt cache for 1 hour** (Anthropic format only), and **Custom request fields (JSON)** in the endpoint's **Edit** dialog, on its **Request** tab.
@@ -176,34 +176,36 @@ Resume is offered only on your own accounts. A paused account shared with you is
 For a subscription account:
 
 1. Choose the pencil in the provider's card.
-2. At the bottom of the account's row, under **Request edits for this account**, select **Remove fast mode**, **Hide Claude Code identity** or **Keep prompt cache for 1 hour**. It is saved at once, and the matching tag appears on the row.
-3. Choose the check to close edit mode.
+2. Choose the pencil (**Edit**) on the account's row.
+3. Under **Requests**, select **Remove fast mode**, **Hide Claude Code identity** or **Keep prompt cache for 1 hour**, then choose **Save changes**. The matching tag appears on the row.
+4. Choose **Done** to close edit mode.
 
-Each account is set on its own row, so repeat step 2 for every account you want to change. For a custom endpoint, choose the pencil in the **Custom endpoints** card, then select the box on the endpoint's row. For a CLI provider, choose the pencil in the **CLI providers** card, then select the box in that provider's group under the table. Clear a box the same way to undo it.
+Each account has its own dialog, so repeat steps 2 and 3 for every account you want to change. For a custom endpoint, choose the pencil in the **Custom endpoints** card, then the pencil on the endpoint's row, and use the **Request** tab. For a CLI provider, choose the pencil in the **CLI providers** card, then the pencil on the provider's row. Clear a box the same way to undo it.
 
 ### Let a Codex account use credits after its limits
 
 1. Choose the pencil in the **Codex** card.
-2. Select **Use credits after limits** under the account's usage bars.
+2. Choose the pencil (**Edit**) on the account's row.
+3. Under **Credits**, select **Use credits after limits**, then choose **Save changes**.
 
-The box appears only on your own accounts that report credits. Once selected, it stays on the row even after the credits run out, so you can always clear it.
+The box appears only on your own accounts that report credits. Once selected, it stays in the dialog even after the credits run out, so you can always clear it.
 
 Credits are spent only after the plan's limits run out. While the account runs on credits, it reads **Active** or **Standby** instead of **Limit reached**, with **On credits** beside the status. Clear the box to stop.
 
 ### Rename or remove an account
 
-In edit mode, the pencil on a row (**Rename**) sets a display name. Leave the name blank to go back to the provider's own. Renaming changes nothing about routing.
+In edit mode, the pencil on a row (**Edit**) opens **Edit account**. Its **Name** sets a display name. Leave it blank to go back to the provider's own, which the empty field shows. Renaming changes nothing about routing.
 
 The trash button (**Remove**) asks for confirmation, then deletes the account. Requests stop using it immediately. Adding it back means signing in again.
 
-Rename and Remove appear only on your own accounts.
+Edit and Remove appear only on your own accounts.
 
 ### Add a custom endpoint
 
 1. In the **Custom endpoints** card, choose the plus button (**Add endpoint**).
 2. Choose the **API format**: **OpenAI** or **Anthropic**. It cannot be changed later.
 3. Enter a **Name**. The **Model prefix** is filled from it. Your models from this endpoint are called `<prefix>/<model>`.
-4. Enter the **Base URL**. It must start with `https://`. The line under the field shows the exact address requests go to:
+4. Enter the **Base URL**. It must start with `https://`. Requests go to:
    - OpenAI format: include `/v1` yourself, for example `https://api.example.com/v1`. Requests go to `<base>/chat/completions`.
    - Anthropic format: leave `/v1` out. Requests go to `<base>/v1/messages`.
 5. Enter the **API key**. It is stored encrypted and never shown again.
@@ -227,16 +229,15 @@ In edit mode each custom row has:
 
 - The play button (**Resume**), shown only on a **Paused** endpoint. The endpoint takes requests again right away.
 - **Test**, which sends a probe to the endpoint and shows the result on the row.
-- The pencil (**Edit**), which opens the same form. Leave **API key** blank to keep the stored key.
+- The pencil (**Edit**), which opens the same form. Leave **API key** blank to keep the stored key. Its **Request** tab holds **Remove fast mode**, **Hide Claude Code identity** and, on an Anthropic-format endpoint, **Keep prompt cache for 1 hour**, described in [Request edits](#request-edits).
 - The trash button (**Remove**), which deletes the endpoint and its key after you confirm. Requests to `<prefix>/…` stop resolving.
 - **Move up** and **Move down**, which change only the display order on this page. They do not affect routing.
-- **Remove fast mode**, **Hide Claude Code identity** and, on an Anthropic-format endpoint, **Keep prompt cache for 1 hour**, described in [Request edits](#request-edits).
 
 Changing the **Model prefix** of an existing endpoint opens a confirmation first. It lists the group targets that will be rewritten to the new prefix. Clients that still call the old prefix fail with an invalid model error until you update them.
 
 ### Rename or remove a CLI provider
 
-In edit mode, the pencil on a CLI provider's row (**Rename**) sets its display name. The trash button (**Remove**) asks for confirmation, then removes the provider. Requests to `<prefix>/…` stop resolving immediately.
+In edit mode, the pencil on a CLI provider's row (**Edit**) opens its **Display name** and its request edits. The trash button (**Remove**) asks for confirmation, then removes the provider. Requests to `<prefix>/…` stop resolving immediately.
 
 ## Related pages
 

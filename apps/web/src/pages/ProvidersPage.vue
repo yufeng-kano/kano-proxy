@@ -11,13 +11,13 @@
  *
  * The poll runs only while the page is visible — see `syncToVisibility`.
  */
-import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
+import { computed, onMounted, onUnmounted, ref } from "vue"
 import AddAccountDialog from "@/components/AddAccountDialog.vue"
 import CustomProviderDialog from "@/components/CustomProviderDialog.vue"
-import RenameAccountDialog from "@/components/RenameAccountDialog.vue"
 import AccountCard from "@/components/providers/AccountCard.vue"
 import CliSection from "@/components/providers/CliSection.vue"
 import CustomProviderCard from "@/components/providers/CustomProviderCard.vue"
+import EditAccountDialog from "@/components/providers/EditAccountDialog.vue"
 import SharedEndpointCard from "@/components/providers/SharedEndpointCard.vue"
 import ActionIcon from "@/components/ui/ActionIcon.vue"
 import AppButton from "@/components/ui/AppButton.vue"
@@ -33,50 +33,30 @@ import { useCli } from "@/composables/useCli"
 import { customEndpointCount, useCustomProviders } from "@/composables/useCustomProviders"
 import { useConfirm } from "@/composables/useConfirm"
 import { PROVIDER_NAME_KEY, useI18n } from "@/i18n"
-import type { MessageKey } from "@/i18n"
 import {
   deleteCustomProvider,
   reorderAccounts,
   removeAccount,
-  setAccountAllowCredits,
   unpauseAccount,
-  setProviderStrategy,
   unpauseCustomProvider,
-  updateAccountEdits,
 } from "@/services/api"
 import { invalidateModelCaches } from "@/services/cache"
 import { getProvidersPrefs, setProvidersPrefs } from "@/services/prefs"
 import {
-  DEFAULT_ROUTING_STRATEGY,
   PROVIDERS,
-  ROUTING_STRATEGIES,
+  type AccountSettings,
   type CustomProvider,
   type ProviderAccount,
   type ProviderId,
-  type RequestEdits,
-  type RoutingStrategy,
 } from "@/types"
 
 const { t } = useI18n()
 const confirm = useConfirm()
 const { user } = useAuth()
-const { byProvider, setUserId, loadAll, loadProvider, setStrategy, setAccountEdits, CACHE_TTL_MS } =
+const { byProvider, setUserId, loadAll, loadProvider, setAccountSettings, CACHE_TTL_MS } =
   useAccounts()
 const customProviders = useCustomProviders()
 const cli = useCli()
-
-/**
- * Each strategy's own name and the line that says what it does to a pool. A
- * map, like `PROVIDER_NAME_KEY` — and it is the seam a second strategy lands
- * in: an entry here, an entry in `ROUTING_STRATEGIES`, and the select offers it.
- */
-const STRATEGY_KEY: Record<RoutingStrategy, MessageKey> = {
-  ordered: "strategy.ordered",
-}
-
-const STRATEGY_HINT_KEY: Record<RoutingStrategy, MessageKey> = {
-  ordered: "strategy.pool.ordered",
-}
 
 /** The custom-endpoints tab is not a `ProviderId`, so it gets its own id. */
 const CUSTOM = "custom"
@@ -93,8 +73,8 @@ const refreshing = ref(false)
 const addFor = ref<ProviderId | null>(null)
 const showCustomDialog = ref(false)
 const editingCustomProvider = ref<CustomProvider | null>(null)
-/** The row being renamed, with the upstream identity the card resolved for it. */
-const renaming = ref<{
+/** The row whose Edit account dialog is open, with the upstream identity the card resolved for it. */
+const editingAccount = ref<{
   provider: ProviderId
   account: ProviderAccount
   identity: string
@@ -303,24 +283,6 @@ async function onMove(provider: ProviderId, from: number, to: number) {
   }
 }
 
-/**
- * The owner's opt-in to route on credits after the plan's limits. The reload
- * reads the stored choice back without forcing a usage probe, like a move; a
- * refusal leaves the row's data untouched, so the card puts its box back.
- */
-async function onAllowCredits(provider: ProviderId, id: string, allow: boolean) {
-  busyId.value = id
-  actionError.value = null
-  try {
-    await setAccountAllowCredits(provider, id, allow)
-    await loadProvider(provider, { forceNetwork: true })
-  } catch {
-    actionError.value = t("providers.error.allowCredits")
-  } finally {
-    busyId.value = null
-  }
-}
-
 async function onRemove(provider: ProviderId, id: string) {
   const confirmed = await confirm({
     title: t("providers.account.removeTitle"),
@@ -341,68 +303,14 @@ async function onRemove(provider: ProviderId, id: string) {
 }
 
 /**
- * The pool's current strategy. Before the pool has loaded it is the server's
- * default — never a blank select.
+ * An Edit account save. The stored answer goes straight onto the row and its
+ * cache, so a failed re-read can never paint the old values over saved ones;
+ * only a new name or credit choice reads the row again, without forcing a
+ * usage probe, since the server resolves the label and the status from them.
  */
-function strategyOf(provider: ProviderId): RoutingStrategy {
-  return byProvider[provider].data?.strategy ?? DEFAULT_ROUTING_STRATEGY
-}
-
-/**
- * The pools with a settings write in flight; their controls stay put until the
- * server answers. Per pool, so one section's answer never re-enables another's.
- */
-const settingsBusy = reactive<Partial<Record<ProviderId, boolean>>>({})
-
-/**
- * Saves on change, and paints what the server stored rather than what was
- * sent. A refusal puts the element back by hand: the native select has already
- * moved, and Vue patches nothing back because the bound value never changed.
- * The failure is reported in the page's banner, like the row actions' are —
- * nothing blocks.
- */
-async function onStrategyChange(provider: ProviderId, event: Event) {
-  const el = event.target as HTMLSelectElement
-  const previous = strategyOf(provider)
-  const next = el.value as RoutingStrategy
-  if (next === previous) return
-
-  settingsBusy[provider] = true
-  actionError.value = null
-  try {
-    setStrategy(provider, await setProviderStrategy(provider, next))
-    // Same reason as the rollback below: if the stored value is not the one
-    // that was sent, the bound value never changed and nothing is patched back.
-    el.value = strategyOf(provider)
-  } catch {
-    actionError.value = t("providers.error.strategy")
-    el.value = previous
-  } finally {
-    delete settingsBusy[provider]
-  }
-}
-
-/**
- * One account's request-edit switch flipped. The write answers with the
- * stored pair, which goes straight onto the row and its cache: no reload, so
- * a failed re-read can never paint the old value over a saved one. A refusal
- * is reported in the page's banner, and the row puts its box back once
- * `busyId` clears.
- */
-async function onAccountEdits(provider: ProviderId, id: string, patch: Partial<RequestEdits>) {
-  busyId.value = id
-  actionError.value = null
-  try {
-    setAccountEdits(provider, id, await updateAccountEdits(provider, id, patch))
-  } catch {
-    actionError.value = t("providers.error.settings")
-  } finally {
-    busyId.value = null
-  }
-}
-
-async function onRenamed(provider: ProviderId) {
-  await loadProvider(provider, { refresh: true })
+async function onAccountSaved(provider: ProviderId, id: string, settings: AccountSettings, reload: boolean) {
+  setAccountSettings(provider, id, settings)
+  if (reload) await loadProvider(provider, { forceNetwork: true })
 }
 
 async function onAdded(provider: ProviderId) {
@@ -626,34 +534,6 @@ async function onRemoveCustomProvider(provider: CustomProvider) {
           </AppButton>
         </template>
 
-        <!-- Section-level config, between the header and the rows while the
-             gate is open — never on a row. The strategy select renders with
-             one option on purpose: it is the seam future strategies appear
-             in, and it tells the operator the pool has a routing policy at
-             all (docs/admin-ui.md § Providers page). -->
-        <template v-if="isEditing(pid)" #toolbar>
-          <div class="settings">
-            <div class="setting-row">
-              <label class="setting-label" :for="`strategy-${pid}`">{{ t("strategy.label") }}</label>
-              <select
-                :id="`strategy-${pid}`"
-                class="select setting-select"
-                :value="strategyOf(pid)"
-                :aria-describedby="`strategy-hint-${pid}`"
-                :disabled="settingsBusy[pid]"
-                @change="onStrategyChange(pid, $event)"
-              >
-                <option v-for="option in ROUTING_STRATEGIES" :key="option" :value="option">
-                  {{ t(STRATEGY_KEY[option]) }}
-                </option>
-              </select>
-              <span :id="`strategy-hint-${pid}`" class="setting-hint">
-                {{ t(STRATEGY_HINT_KEY[strategyOf(pid)]) }}
-              </span>
-            </div>
-          </div>
-        </template>
-
         <div class="section-body">
           <Banner v-if="byProvider[pid].error" tone="warn">
             {{ t("providers.error.load", { provider: t(PROVIDER_NAME_KEY[pid]) }) }}
@@ -685,11 +565,9 @@ async function onRemoveCustomProvider(provider: CustomProvider) {
               @resume="onResume(pid, account.id)"
               @move-up="onMove(pid, i, i - 1)"
               @move-down="onMove(pid, i, i + 1)"
-              @rename="renaming = { provider: pid, account, identity: $event }"
+              @edit="editingAccount = { provider: pid, account, identity: $event }"
               @remove="onRemove(pid, account.id)"
               @reconnect="reconnecting = { provider: pid, id: account.id, name: $event }"
-              @allow-credits="onAllowCredits(pid, account.id, $event)"
-              @edits="onAccountEdits(pid, account.id, $event)"
             />
           </div>
 
@@ -697,7 +575,6 @@ async function onRemoveCustomProvider(provider: CustomProvider) {
             v-else
             compact
             :title="t('providers.empty.title', { provider: t(PROVIDER_NAME_KEY[pid]) })"
-            :body="t('providers.empty.body', { provider: t(PROVIDER_NAME_KEY[pid]) })"
           />
         </div>
       </AppCard>
@@ -779,7 +656,6 @@ async function onRemoveCustomProvider(provider: CustomProvider) {
             v-else
             compact
             :title="t('custom.empty.title')"
-            :body="t('custom.empty.body')"
           />
 
           <!-- Outside the v-if chain above, so it survives the list rerendering:
@@ -811,13 +687,13 @@ async function onRemoveCustomProvider(provider: CustomProvider) {
       @added="onAdded(reconnecting!.provider)"
     />
 
-    <RenameAccountDialog
-      v-if="renaming"
-      :provider="renaming.provider"
-      :account="renaming.account"
-      :identity="renaming.identity"
-      @close="renaming = null"
-      @saved="onRenamed(renaming!.provider)"
+    <EditAccountDialog
+      v-if="editingAccount"
+      :provider="editingAccount.provider"
+      :account="editingAccount.account"
+      :identity="editingAccount.identity"
+      @close="editingAccount = null"
+      @saved="(settings, reload) => onAccountSaved(editingAccount!.provider, editingAccount!.account.id, settings, reload)"
     />
 
     <CustomProviderDialog
@@ -846,39 +722,6 @@ async function onRemoveCustomProvider(provider: CustomProvider) {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-}
-
-/* The section's settings block: the strategy row. A grid, so a future
-   setting sits under it. */
-.settings {
-  display: grid;
-  gap: var(--space-4);
-}
-
-/* Label, select and the line saying what the choice does, on one row that
-   wraps under the label on a narrow screen. */
-.setting-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.setting-label {
-  width: 96px;
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-}
-
-.setting-select {
-  width: 220px;
-  max-width: 100%;
-}
-
-.setting-hint {
-  color: var(--muted);
-  font-size: var(--text-sm);
 }
 
 /* The card body's own padding already spaces the first and last row, so the

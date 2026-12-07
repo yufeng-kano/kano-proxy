@@ -55,4 +55,4 @@ After minting its key, a Claude Code launch reads `GET <base>/g/claude-code/mcp`
 
 ## Web UI
 
-The Groups page's create/edit dialog column ① gets an **MCP account** select under Strategy: **None** plus the viewer's own Claude Code accounts (shared rows are not offered), with a hint that the group's Claude Code launches get that account's claude.ai connectors and that an account signed in before this feature needs **Sign in again** first. The detail head shows "MCP: {account label}" when one is set ([admin-ui.md](./admin-ui.md) § Groups page).
+The Groups page's create/edit dialog column ① gets an **MCP account** select under the slug: **None** plus the viewer's own Claude Code accounts (shared rows are not offered). It carries no hint (operator decision 2026-12-07, [admin-ui.md](./admin-ui.md) § Design restraint): the group's Claude Code launches get that account's claude.ai connectors, and an account signed in before this feature needs **Sign in again** first, which the docs site says. The detail head shows "MCP: {account label}" when one is set ([admin-ui.md](./admin-ui.md) § Groups page).

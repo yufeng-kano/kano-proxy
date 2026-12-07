@@ -150,7 +150,7 @@ async function saveRename() {
     </template>
 
     <!-- Empty state: the install path is the content. -->
-    <EmptyState v-if="isEmpty" :title="t('cli.empty.title')" :body="t('cli.empty.body')">
+    <EmptyState v-if="isEmpty" :title="t('cli.empty.title')">
       <template #action>
         <div class="install">
           <span class="install-label">{{ t("cli.empty.install") }}</span>
