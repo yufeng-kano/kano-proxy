@@ -40,12 +40,12 @@ use crate::db::cli::get_cli_provider_by_slug;
 use crate::db::custom_providers::get_custom_provider_by_slug;
 use crate::http::errors::{admin_error as error, internal_error};
 use crate::ids::{new_id, now_iso};
-use crate::pool::bench::{bench_until_from_row, clear_bench};
+use crate::pool::bench::{bench_until_from_row, clear_bench, scope_bench_until_from_row};
 use crate::pool::extension::ListSharedOptions;
 use crate::pool::sign_in::{sign_in_end_notice, sign_in_state, SignIn};
 use crate::pool::{SharedAccount, StoredCredential};
 use crate::providers::antigravity::bootstrap_antigravity_project;
-use crate::providers::claude_code::FABLE_MODEL_PREFIX;
+use crate::providers::claude_code::{FABLE_MODEL_PREFIX, FABLE_QUOTA_SCOPE};
 use crate::providers::codex_usage::{fetch_codex_usage_json, usage_payload_value};
 use crate::providers::identity::{
     codex_identity, fetch_antigravity_identity, fetch_claude_identity, fetch_grok_identity, pick_account_label,
@@ -148,11 +148,12 @@ struct AccountView {
     // Routing facts behind the dot, never serialized: the router's merge key (the row's
     // priority in the viewer's pool, then created_at), the end of the limit that reads
     // "limited" (computed before any edition bar is added, so those never colour the dot), and
-    // whether the seat can serve Fable at all (always true for adapters without a rule).
+    // whether the row can serve Fable right now: a seat with Fable whose Fable scope is neither
+    // spent nor benched (always true for adapters without either rule).
     priority: i32,
     created_at: String,
     limited_until: Option<i64>,
-    fable_eligible: bool,
+    serves_fable: bool,
 }
 
 impl AccountView {
@@ -332,6 +333,9 @@ async fn list_accounts_route(
         return internal_error();
     };
     let adapter = get_adapter(provider);
+    // The scope a claude-fable request draws on. Claude Code only: another provider's scope for
+    // that name (Antigravity reads it as "Other") has nothing to do with the Fable route.
+    let fable_scope = (provider == ProviderId::ClaudeCode).then_some(FABLE_QUOTA_SCOPE);
     let now = state.now_ms();
 
     let mut accounts: Vec<AccountView> = Vec::with_capacity(rows.len());
@@ -374,7 +378,7 @@ async fn list_accounts_route(
             },
             created_at: row.created_at.clone(),
             limited_until: None,
-            fable_eligible: true,
+            serves_fable: true,
         };
         account_usage(&state, row, &adapter, force, &mut view).await;
         view.label = display_label(row, view.account.as_ref());
@@ -385,7 +389,14 @@ async fn list_accounts_route(
         let exhausted = view.usage_windows.as_ref().and_then(|w| windows_unusable_until(w, None, now));
         view.on_credits = exhausted.is_some() && row.allow_credits && credits_usable(view.account.as_ref());
         view.limited_until = if view.on_credits { None } else { exhausted };
-        view.fable_eligible = adapter.supports_model(view.account.as_ref(), FABLE_MODEL_PREFIX);
+        // The Fable route also passes over a row whose Fable scope is spent or benched, as the
+        // router does for a claude-fable request (docs/providers.md § Claude Code "Fable weekly
+        // limit"). Read off the same fresh windows as the dot.
+        let fable_blocked = fable_scope.is_some_and(|scope| {
+            view.usage_windows.as_ref().and_then(|w| windows_unusable_until(w, Some(scope), now)).is_some()
+                || scope_bench_until_from_row(row, scope, now).is_some()
+        });
+        view.serves_fable = adapter.supports_model(view.account.as_ref(), FABLE_MODEL_PREFIX) && !fable_blocked;
         accounts.push(view);
     }
 
@@ -448,7 +459,13 @@ async fn list_accounts_route(
             sign_in_expires_at: None,
             created_at: row.created_at.clone(),
             limited_until: limited,
-            fable_eligible: adapter.supports_model(None, FABLE_MODEL_PREFIX),
+            // The owner's plan facts decide the seat rule here as they do in the router; they
+            // only feed this yes/no and never reach the borrower.
+            serves_fable: adapter.supports_model(account_profile_meta(row).as_ref(), FABLE_MODEL_PREFIX)
+                && fable_scope.is_none_or(|scope| {
+                    usage_window_unusable_until(row, Some(scope), now).is_none()
+                        && scope_bench_until_from_row(row, scope, now).is_none()
+                }),
         });
     }
 
@@ -474,7 +491,7 @@ async fn list_accounts_route(
             accounts[i].status = "limited";
             continue;
         }
-        let fable = accounts[i].fable_eligible;
+        let fable = accounts[i].serves_fable;
         if !routed {
             routed = true;
             fable_routed = fable;
@@ -2840,6 +2857,54 @@ mod tests {
                 rows.iter().zip(expected.iter()).map(|((id, _, _), status)| (format!("{n}_{id}"), status.to_string())).collect();
             assert_eq!(read, want, "{case}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_spent_fable_limit_moves_only_the_fable_route() {
+        // REGRESSION (owner report 2026-12-07): Week 77% with Fable 100% read Limit reached and
+        // the account served nothing. Fable's own cap gates Fable only (docs/providers.md
+        // § Claude Code "Fable weekly limit"), so the row stays active for every other model
+        // and Fable moves to the next account.
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let state = test_state(pool.clone(), MockTransport::new());
+        let (user, cookie) = signed_in(&state, "fable_spent@example.com").await;
+        let max = plan("claude_max", TEAM_PREMIUM);
+        seed_account(&pool, &user.id, "spent", "claude-code", 2, max.clone()).await;
+        seed_account(&pool, &user.id, "fresh", "claude-code", 1, max).await;
+        let reset = "2099-01-01T00:00:00Z";
+        let week = json!({ "label": "Week", "utilization": 77, "resets_at": reset, "window_seconds": 604_800 });
+        let fable = json!({ "label": "Fable", "utilization": 100, "resets_at": reset, "scope": "Fable", "window_seconds": 604_800 });
+        seed_snapshot(&pool, "spent", json!([week, fable]), None, false).await;
+        seed_snapshot(&pool, "fresh", json!([{ "label": "Week", "utilization": 10, "resets_at": reset }]), None, false).await;
+        let json = claude_accounts(&state, &cookie, false).await;
+        assert_eq!(
+            statuses(&json),
+            vec![("spent".to_string(), "active_no_fable".to_string()), ("fresh".to_string(), "active_fable".to_string())]
+        );
+
+        // A bench on the Fable scope alone (a 429 on a Fable request) reads the same way.
+        seed_snapshot(&pool, "spent", json!([week]), None, false).await;
+        crate::pool::bench::mark_scope_benched(&pool, &user.id, "claude-code", "spent", FABLE_QUOTA_SCOPE, 60_000, "429", state.now_ms())
+            .await
+            .unwrap();
+        let json = claude_accounts(&state, &cookie, false).await;
+        assert_eq!(
+            statuses(&json),
+            vec![("spent".to_string(), "active_no_fable".to_string()), ("fresh".to_string(), "active_fable".to_string())]
+        );
+
+        // Antigravity maps a claude-fable name to its "Other" scope; a full Other bar there is
+        // not the Fable route, and its pool never shows the two Fable states.
+        seed_account(&pool, &user.id, "ag_other", "antigravity", 2, account_meta("ag@example.com")).await;
+        seed_account(&pool, &user.id, "ag_next", "antigravity", 1, account_meta("ag2@example.com")).await;
+        let other = json!({ "label": "Other Week", "utilization": 100, "resets_at": reset, "scope": "Other" });
+        seed_snapshot(&pool, "ag_other", json!([other]), None, false).await;
+        seed_snapshot(&pool, "ag_next", json!([]), None, false).await;
+        let res = call(&state, request("GET", "/api/providers/antigravity/accounts", Some(&cookie), None)).await;
+        assert_eq!(
+            statuses(&body_json(res).await),
+            vec![("ag_other".to_string(), "active".to_string()), ("ag_next".to_string(), "standby".to_string())]
+        );
     }
 
     // --------------------------------------------------------------- Antigravity login

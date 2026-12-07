@@ -288,6 +288,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_spent_fable_week_parks_fable_requests_and_nothing_else() {
+        // The owner's report (2026-12-07): Week 77%, Fable 100%. Through the real Claude Code
+        // adapter, only a claude-fable candidate is unusable.
+        let mut row = account_row("acc_1", "claude-code");
+        row.usage_snapshot_json = Some(snapshot_json(json!([
+            { "label": "Week", "utilization": 77, "resets_at": "2026-06-05T00:00:00.000Z" },
+            { "label": "Fable", "utilization": 100, "resets_at": "2026-06-05T00:00:00.000Z", "scope": "Fable" },
+        ])));
+        let now = at("2026-06-01T00:00:00.000Z");
+        let candidate = |model: &str| RoutingCandidate {
+            upstream_model: model.into(),
+            adapter: crate::providers::claude_code::adapter(),
+            ..test_candidate(row.clone())
+        };
+        assert_eq!(candidate_facts(&candidate("claude-fable-5-2"), now).unusable_until, Some(at("2026-06-05T00:00:00.000Z")));
+        for model in ["claude-opus-5", "claude-sonnet-5"] {
+            assert!(candidate_facts(&candidate(model), now).usable, "{model}");
+        }
+    }
+
     fn on_credits_row(allow_credits: bool, credits: Value) -> AccountRow {
         let mut row = account_row("acc_1", "codex");
         row.allow_credits = allow_credits;

@@ -33,7 +33,7 @@ The only strategy today is **Ordered**: the first usable candidate gets the requ
 Before anything is sent, a candidate is skipped when:
 
 - **It is paused.** A recent request to it failed in a way that pauses the account (table below). It stays paused until the time shown on Providers, or until you choose **Resume**.
-- **A usage window is full.** Any window the provider reports, such as **5h** or **Week**, at 100%. The account shows **Limit reached** and comes back when that window resets. Resume does not override this.
+- **A usage window is full.** Any window the provider reports, such as **5h** or **Week**, at 100%. The account shows **Limit reached** and comes back when that window resets. Resume does not override this. A window that covers one group of models blocks only that group: Claude Code's **Fable** window stops `claude-fable-*` requests, and the account keeps serving every other model. Antigravity's group windows work the same way.
 - **It cannot serve the model.** Today one rule exists: a standard Claude Team seat cannot serve Fable models, so `claude-fable-*` requests skip it. Its other requests are unaffected.
 - **Its account or provider no longer exists**, for example a deleted custom endpoint in a group.
 
