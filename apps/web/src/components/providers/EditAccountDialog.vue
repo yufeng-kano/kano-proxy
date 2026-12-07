@@ -82,7 +82,8 @@ async function submit() {
   fieldError.value = null
   error.value = null
   const trimmed = name.value.trim()
-  if (trimmed.length > MAX_LENGTH) {
+  // Characters, not UTF-16 units, as the server counts them.
+  if ([...trimmed].length > MAX_LENGTH) {
     fieldError.value = t("providers.edit.tooLong")
     return
   }
@@ -118,7 +119,9 @@ async function submit() {
 </script>
 
 <template>
-  <Modal :title="t('providers.edit.title')" size="sm" @close="emit('close')">
+  <!-- Not closable mid-save: the dialog hands the stored answer up, and an
+       unmounted component's emit is dropped. -->
+  <Modal :title="t('providers.edit.title')" size="sm" @close="!saving && emit('close')">
     <div class="body">
       <FormField v-slot="field" :label="t('providers.edit.name')" :error="fieldError ?? undefined">
         <TextInput

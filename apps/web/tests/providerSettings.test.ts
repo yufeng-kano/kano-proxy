@@ -473,3 +473,39 @@ it("shows token-count mode on OpenAI custom cards only when non-default (url or 
   })
   expect(anthropic).not.toContain("Token count")
 })
+
+it("moves the resolved label with a saved name, so a cleared name never lingers on the row", async () => {
+  const store = new Map<string, string>()
+  vi.stubGlobal("localStorage", {
+    get length() {
+      return store.size
+    },
+    key: (i: number) => [...store.keys()][i] ?? null,
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  })
+  // The server resolves `label` to the custom name while one is set.
+  const named = account({ custom_label: "Work", label: "Work", account: {} })
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ accounts: [named], strategy: "ordered" }), { status: 200 })))
+  const { useAccounts } = await import("@/composables/useAccounts")
+  const accounts = useAccounts()
+  accounts.setUserId("u-label")
+  await accounts.loadProvider("claude-code", { forceNetwork: true })
+
+  const settings = {
+    custom_label: null,
+    allow_credits: false,
+    strip_fast_mode: false,
+    strip_claude_code_line: false,
+    force_cache_ttl_1h: false,
+  }
+  accounts.setAccountSettings("claude-code", named.id, settings)
+
+  const row = accounts.byProvider["claude-code"].data!.accounts[0]!
+  expect(row.custom_label).toBeNull()
+  expect(row.label).toBeNull()
+  // The cache the next paint reads holds the same, not the old name.
+  const cached = [...store.values()].find((v) => v.includes(named.id))!
+  expect(cached).not.toContain('"Work"')
+})

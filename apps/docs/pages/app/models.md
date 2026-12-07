@@ -35,11 +35,11 @@ Model groups do not appear here. A group has its own endpoint and its own model 
 
 ### Empty and error states
 
-A card shows a message instead of rows when it has nothing to list:
+A card with nothing to list reads **No models**. The usual reasons:
 
-- **Connect an account to load these models.** No usable account is connected for that provider.
-- **This provider doesn't publish a model list.** Codex has no public list. Use the model id your ChatGPT plan offers, prefixed with `codex/`.
-- **Add model ids to this endpoint, or let it load them automatically.** A custom endpoint with no models. Edit it on Providers.
+- No usable account is connected for that provider.
+- Codex, when none of its model lists can be read. Use the model id your ChatGPT plan offers, prefixed with `codex/`.
+- A custom endpoint with no models. Edit it on Providers: enter model ids, or let it load them automatically.
 
 If a provider's list fails to load, a warning with its error appears inside that provider's card. The other cards are not affected.
 

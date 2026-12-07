@@ -94,6 +94,10 @@ export function useAccounts() {
     const data = byProvider[provider].data
     const row = data?.accounts.find((a) => a.id === id)
     if (!data || !row) return
+    // The server resolves `label` to the custom name while one is set, so a
+    // changed or cleared name has to move it too: otherwise the old name
+    // stays on the row, and in the cache if the re-read fails.
+    if (row.label === row.custom_label) row.label = settings.custom_label
     row.custom_label = settings.custom_label
     row.allow_credits = settings.allow_credits
     row.strip_fast_mode = settings.strip_fast_mode
