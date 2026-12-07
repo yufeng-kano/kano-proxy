@@ -112,12 +112,11 @@ function onRefresh() {
       <AppCard v-else-if="unavailable">
         <EmptyState
           :title="t('changelog.unavailable.title')"
-          :body="t('changelog.unavailable.body')"
         />
       </AppCard>
 
       <AppCard v-else-if="empty">
-        <EmptyState :title="t('changelog.empty.title')" :body="t('changelog.empty.body')" />
+        <EmptyState :title="t('changelog.empty.title')" />
       </AppCard>
 
       <!-- A timeline: version rail on the left, notes on the right, a hairline

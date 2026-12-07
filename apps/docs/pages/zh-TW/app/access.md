@@ -86,11 +86,9 @@ Access 頁放的是你的憑證：工具送出請求時帶的 API key、用 `kan
 
 - **OpenAI-compatible**：base URL `https://<your-domain>/openai/v1`，附複製按鈕。
 - **Anthropic-compatible**：base URL `https://<your-domain>/anthropic`，附複製按鈕。
-- **Protocols**：OpenAI base 提供 Chat Completions 和 Responses API；Anthropic base 提供 Messages。
 - **Authorization**：key 可以用 bearer token 送，也可以放在 `x-api-key` header。
-- 模型 id 的格式是 `provider/model`。
 
-完整規則見 [端點與模型 id](/zh-TW/reference/endpoints)。
+OpenAI base 提供 Chat Completions 和 Responses API，Anthropic base 提供 Messages。模型 id 的格式是 `provider/model`。完整規則見 [端點與模型 id](/zh-TW/reference/endpoints)。
 
 ## 相關頁面
 

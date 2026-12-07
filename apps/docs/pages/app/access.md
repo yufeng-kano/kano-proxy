@@ -86,11 +86,9 @@ The **Connect a client** card shows what any client needs, for this instance:
 
 - **OpenAI-compatible**: the base URL `https://<your-domain>/openai/v1`, with a copy button.
 - **Anthropic-compatible**: the base URL `https://<your-domain>/anthropic`, with a copy button.
-- **Protocols**: the OpenAI base serves Chat Completions and the Responses API. The Anthropic base serves Messages.
 - **Authorization**: send the key as a bearer token or in the `x-api-key` header.
-- Model ids take the form `provider/model`.
 
-The full rules are in [Endpoints and model ids](/reference/endpoints).
+The OpenAI base serves Chat Completions and the Responses API. The Anthropic base serves Messages. Model ids take the form `provider/model`. The full rules are in [Endpoints and model ids](/reference/endpoints).
 
 ## Related pages
 

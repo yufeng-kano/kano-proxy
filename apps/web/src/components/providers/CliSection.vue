@@ -125,7 +125,6 @@ function modelsCell(provider: CliProvider): string {
       v-if="!state.loading && !providers.length"
       compact
       :title="t('cli.providers.empty.title')"
-      :body="t('cli.providers.empty.body')"
     />
     <DataTable
       v-else-if="providers.length"

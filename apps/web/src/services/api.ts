@@ -1,4 +1,5 @@
 import type {
+  AccountSettings,
   AccountsResponse,
   ApiKey,
   ChangelogResponse,
@@ -209,22 +210,6 @@ export async function listAccounts(
 }
 
 /**
- * Sets the pool's routing strategy (docs/auth.md). `ordered` is the only value
- * the server accepts today; anything else is a 400. Returns the stored value so
- * the caller paints what was saved rather than what it sent.
- */
-export async function setProviderStrategy(
-  provider: ProviderId,
-  strategy: RoutingStrategy,
-): Promise<RoutingStrategy> {
-  const data = await request<{ ok: boolean; strategy: RoutingStrategy }>(
-    `/api/providers/${provider}`,
-    { method: "PATCH", body: JSON.stringify({ strategy }) },
-  )
-  return data.strategy
-}
-
-/**
  * Writes the pool's whole order, first routed first (docs/auth.md). `ids` must
  * list every row the accounts read returned — own and shared — exactly once.
  */
@@ -249,38 +234,36 @@ export async function unpauseAccount(
   )
 }
 
-/** Display-only rename. `null` clears it and the row falls back to the upstream identity. */
-export async function renameAccount(
-  provider: ProviderId,
-  id: string,
-  customLabel: string | null,
-): Promise<void> {
-  await request<{ ok: boolean; custom_label: string | null }>(
-    `/api/providers/${provider}/accounts/${encodeURIComponent(id)}`,
-    { method: "PATCH", body: JSON.stringify({ custom_label: customLabel }) },
-  )
-}
-
 /**
- * The owner's opt-in to keep routing to the account on paid credits once its
- * plan limits are used up. Same PATCH as rename, sent without `custom_label`.
+ * Saves the Edit account dialog in one write (docs/auth.md): the display name
+ * (`null` clears it and the row falls back to the upstream identity), Codex's
+ * credit opt-in and the request-edit switches. Keys left out keep their stored
+ * value. Returns what the server stored, so the caller paints that rather than
+ * what it sent.
  */
-export async function setAccountAllowCredits(
+export async function updateAccountSettings(
   provider: ProviderId,
   id: string,
-  allow: boolean,
-): Promise<void> {
-  await request<{ ok: boolean }>(
+  patch: Partial<AccountSettings>,
+): Promise<AccountSettings> {
+  const data = await request<{ ok: boolean } & AccountSettings>(
     `/api/providers/${provider}/accounts/${encodeURIComponent(id)}`,
-    { method: "PATCH", body: JSON.stringify({ allow_credits: allow }) },
+    { method: "PATCH", body: JSON.stringify(patch) },
   )
+  return {
+    custom_label: data.custom_label,
+    allow_credits: data.allow_credits,
+    strip_fast_mode: data.strip_fast_mode,
+    strip_claude_code_line: data.strip_claude_code_line,
+    force_cache_ttl_1h: data.force_cache_ttl_1h,
+  }
 }
 
 /**
- * Writes some of one account's request-edit switches (docs/auth.md). Same
- * PATCH as rename; keys left out keep their stored value. `provider` is a
- * builtin id, or a custom endpoint's or CLI provider's slug with its
- * `account_id`. Returns what the server stored, so the caller paints that
+ * Writes some of one custom endpoint's or CLI provider's request edits
+ * (docs/auth.md), through the same PATCH as `updateAccountSettings`; keys left
+ * out keep their stored value. `provider` is the endpoint's or CLI provider's
+ * slug, with its `account_id`. Returns what the server stored, so the caller paints that
  * rather than what it sent.
  */
 export async function updateAccountEdits(

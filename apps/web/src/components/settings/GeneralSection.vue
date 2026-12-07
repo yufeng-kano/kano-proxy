@@ -39,7 +39,7 @@ function onReset() {
 
 <template>
   <SettingsGroup :heading="t('settings.appearance')">
-    <SettingsRow :label="t('settings.theme')" :description="t('settings.themeHint')">
+    <SettingsRow :label="t('settings.theme')">
       <Segmented
         :model-value="themeChoice"
         :options="themeOptions"
@@ -51,7 +51,7 @@ function onReset() {
   </SettingsGroup>
 
   <SettingsGroup :heading="t('settings.pace')">
-    <SettingsRow :label="t('settings.pace.show')" :description="t('settings.pace.showHint')">
+    <SettingsRow :label="t('settings.pace.show')">
       <input
         type="checkbox"
         class="check"
@@ -60,7 +60,7 @@ function onReset() {
         @change="setPace({ show: ($event.target as HTMLInputElement).checked })"
       />
     </SettingsRow>
-    <SettingsRow :label="t('settings.pace.days')" :description="t('settings.pace.daysHint')">
+    <SettingsRow :label="t('settings.pace.days')">
       <Segmented
         :model-value="paceSettings.days"
         :options="paceDayOptions"
@@ -69,7 +69,7 @@ function onReset() {
         @update:model-value="setPace({ days: $event as PaceDays })"
       />
     </SettingsRow>
-    <SettingsRow :label="t('settings.pace.dayStart')" :description="t('settings.pace.dayStartHint')">
+    <SettingsRow :label="t('settings.pace.dayStart')">
       <select
         class="select"
         :value="paceSettings.dayStartHour"
@@ -79,14 +79,12 @@ function onReset() {
         <option v-for="hour in dayStartHours" :key="hour.value" :value="hour.value">{{ hour.label }}</option>
       </select>
     </SettingsRow>
-    <template #note>{{ t("settings.pace.note") }}</template>
   </SettingsGroup>
 
   <SettingsGroup :heading="t('settings.thisBrowser')">
-    <SettingsRow :label="t('settings.resetViews')" :description="t('settings.resetViewsHint')">
+    <SettingsRow :label="t('settings.resetViews')">
       <AppButton size="sm" @click="onReset">{{ t("settings.reset") }}</AppButton>
     </SettingsRow>
-    <template #note>{{ t("settings.browserNote") }}</template>
   </SettingsGroup>
 </template>
 

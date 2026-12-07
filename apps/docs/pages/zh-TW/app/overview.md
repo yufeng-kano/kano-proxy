@@ -29,7 +29,7 @@ Overview 顯示你在某一天、某一週或某個月用了多少：估計花�
 
 **Spend** 是以美元計的估計值，不是帳單。它用每個模型公開的 API 牌價乘上 token 數，透過訂閱帳號送出的請求也照算。總數下方那行說明估計涵蓋多少：
 
-- **Estimated from list prices**：期間內每個請求都有價格。
+- **Estimated**：期間內每個請求都有價格。
 - **Estimated · covers N of M requests**：有些模型查不到價格，所以總數偏低。
 - **No priced requests in this range**：完全沒有可計價的請求，總數顯示 `—`，而不是 `$0.00`。
 

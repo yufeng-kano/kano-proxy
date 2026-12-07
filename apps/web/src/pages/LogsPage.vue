@@ -518,7 +518,6 @@ async function onRefresh() {
               <span>{{ t(COLUMN_KEY[key]) }}</span>
             </label>
             <div class="columns-foot">
-              <span>{{ t("logs.columns.note") }}</span>
               <button type="button" class="columns-reset" @click="resetColumns">{{ t("logs.columns.reset") }}</button>
             </div>
           </div>
@@ -552,13 +551,11 @@ async function onRefresh() {
       <EmptyState
         v-else-if="!rows.length && isFiltered"
         :title="t('logs.noResults.title')"
-        :body="t('logs.noResults.body')"
       />
 
       <EmptyState
         v-else-if="!rows.length"
         :title="t('logs.empty.title')"
-        :body="t('logs.empty.body')"
       />
 
       <template v-else>
@@ -764,7 +761,7 @@ async function onRefresh() {
 .columns-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-1);
   padding: var(--space-2) var(--space-2) var(--space-1);

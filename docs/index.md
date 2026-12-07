@@ -16,7 +16,7 @@ Multi-tenant **subscription account-pool** proxy: OpenAI-compatible and Anthropi
 | [pricing.md](./pricing.md) | Estimated per-request cost (LiteLLM + OpenRouter tables), per-key spend limits, `usage.cost` on Chat Completions responses |
 | [mcp-connectors.md](./mcp-connectors.md) | claude.ai connectors for proxied Claude Code: a group's MCP account, the `/g/<slug>/mcp` list and relay routes, launch-key gate, the per-key connector-use record, what `agent launch` writes |
 | [cli.md](./cli.md) | The official `kano-proxy` CLI (device login, Rust/ratatui): `tunnel` — the reverse tunnel exposing local LLMs as first-class providers; `agent` — sets up Claude Code / Codex CLI against the proxy through a model group and a device-minted key, and restores them, or launches one against the proxy for a single session with a key that lives as long as the process |
-| [admin-ui.md](./admin-ui.md) | Web UI: design restraint (the house style), shell layout, the Settings dialog and theme, usage pace settings, pages (the Providers page's pace mark included), responsive rules, cache-first UX |
+| [admin-ui.md](./admin-ui.md) | Web UI: design restraint (the house style, no explanatory text), shell layout, the Settings dialog and theme, usage pace settings, pages (the Providers page's pace mark and Edit account dialog included), responsive rules, cache-first UX |
 | [docs-site.md](./docs-site.md) | Public `/docs/` site (VitePress, en + zh-TW): build, same-host serving, origin fill, page layout (one page per app page) and writing rules, SEO and indexing of the whole host |
 | [i18n.md](./i18n.md) | Message catalog, translation runtime, copy voice |
 | [changelog.md](./changelog.md) | Release notes from GitHub, running version, caching + sanitization |

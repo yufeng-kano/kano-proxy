@@ -4,6 +4,7 @@ import { renderToString, type SSRContext } from "vue/server-renderer"
 import CustomProviderDialog from "@/components/CustomProviderDialog.vue"
 import AccountCard from "@/components/providers/AccountCard.vue"
 import CustomProviderCard from "@/components/providers/CustomProviderCard.vue"
+import EditAccountDialog from "@/components/providers/EditAccountDialog.vue"
 import EditCliProviderDialog from "@/components/providers/EditCliProviderDialog.vue"
 import RequestBodyEditor from "@/components/providers/RequestBodyEditor.vue"
 import {
@@ -13,7 +14,7 @@ import {
 } from "@/components/providers/requestBody"
 import { requestEditSnapshot, requestEditsPatch } from "@/components/providers/requestEdits"
 import RequestEditSwitches from "@/components/providers/RequestEditSwitches.vue"
-import { updateAccountEdits } from "@/services/api"
+import { updateAccountEdits, updateAccountSettings } from "@/services/api"
 import type { CliProvider, CustomProvider, ProviderAccount } from "@/types"
 
 // Server-rendered like providerRows.test.ts: the app has no DOM test
@@ -93,28 +94,31 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it("offers fast mode only where the provider has a line for it", async () => {
-  const both = await render(RequestEditSwitches, {
+it("offers fast mode and the cache switch only where the caller says the target acts on them", async () => {
+  const all = await render(RequestEditSwitches, {
     stripFastMode: true,
     stripClaudeCodeLine: false,
     forceCacheTtl1h: false,
-    fastModeHint: "Requests go at standard speed.",
-    lineHint: "Drops the line.",
+    offerFastMode: true,
+    offerCache: true,
   })
-  expect(both).toContain("Remove fast mode")
-  expect(both).toContain("Hide Claude Code identity")
+  expect(all).toContain("Remove fast mode")
+  expect(all).toContain("Hide Claude Code identity")
+  expect(all).toContain("Keep prompt cache for 1 hour")
   // Each box paints the stored value, not a default.
-  expect(both).toMatch(/<input[^>]*type="checkbox"[^>]*checked[^>]*>[\s\S]*Remove fast mode/)
-  expect(both.match(/checked/g)).toHaveLength(1)
+  expect(all).toMatch(/<input[^>]*type="checkbox"[^>]*checked[^>]*>[\s\S]*Remove fast mode/)
+  expect(all.match(/checked/g)).toHaveLength(1)
 
-  // Grok and Antigravity never forward fast mode: no hint, no switch.
+  // The line is the one switch every target offers.
   const lineOnly = await render(RequestEditSwitches, {
     stripFastMode: false,
     stripClaudeCodeLine: true,
     forceCacheTtl1h: false,
-    lineHint: "Drops the line.",
+    offerFastMode: false,
+    offerCache: false,
   })
   expect(lineOnly).not.toContain("Remove fast mode")
+  expect(lineOnly).not.toContain("Keep prompt cache for 1 hour")
   expect(lineOnly).toContain("Hide Claude Code identity")
 })
 
@@ -138,53 +142,64 @@ it("tags an endpoint whose switch is on, and never expands its switches in the l
   expect(open).not.toContain("<textarea")
 })
 
-it("gives each own account its own block, behind the gate, with that account's values", async () => {
-  const first = await render(AccountCard, {
+it("keeps an own account row as short as a custom endpoint: the gate adds actions, the pencil opens the rest", async () => {
+  const open = await render(AccountCard, {
     account: account({ strip_fast_mode: true }),
     provider: "claude-code",
     editing: true,
   })
-  const second = await render(AccountCard, {
-    account: account({ id: "acct-2" }),
-    provider: "claude-code",
-    editing: true,
-  })
-  expect(first).toContain("Request edits for this account")
-  expect(first).toContain("Claude bills fast mode to usage credits.")
-  expect(first).toContain("Fast mode removed")
-  expect(first.match(/checked/g)).toHaveLength(1)
-  // The second row of the same pool keeps its own value.
-  expect(second).toContain("Request edits for this account")
-  expect(second).not.toContain("Fast mode removed")
-  expect(second).not.toContain("checked")
+  expect(open).toContain("Fast mode removed")
+  expect(open).toContain('aria-label="Edit owner@example.com"')
+  expect(open).not.toContain("Remove fast mode")
+  expect(open).not.toContain('type="checkbox"')
 
   const closed = await render(AccountCard, {
     account: account({ strip_fast_mode: true }),
     provider: "claude-code",
   })
   expect(closed).toContain("Fast mode removed")
-  expect(closed).not.toContain("Request edits for this account")
+  expect(closed).not.toContain("Edit owner@example.com")
 })
 
-it("offers the cache switch only on Claude Code rows and Anthropic-format endpoints", async () => {
-  const claude = await render(AccountCard, {
+it("opens each account's own values in the edit dialog, with the name's fallback in view", async () => {
+  const first = await render(EditAccountDialog, {
+    account: account({ strip_fast_mode: true, custom_label: "Work" }),
+    provider: "claude-code",
+    identity: "owner@example.com",
+  })
+  expect(first).toContain("Edit account")
+  expect(first).toContain('value="Work"')
+  expect(first).toContain('placeholder="owner@example.com"')
+  expect(first).toContain("Remove fast mode")
+  expect(first.match(/checked/g)).toHaveLength(1)
+  expect(first).toContain("Save changes")
+
+  // A second row of the same pool keeps its own value.
+  const second = await render(EditAccountDialog, {
+    account: account({ id: "acct-2" }),
+    provider: "claude-code",
+    identity: "owner@example.com",
+  })
+  expect(second).not.toContain("checked")
+  expect(second).not.toContain('value="Work"')
+})
+
+it("offers the cache switch only on Claude Code accounts and Anthropic-format endpoints", async () => {
+  const claude = await render(EditAccountDialog, {
     account: account({ force_cache_ttl_1h: true }),
     provider: "claude-code",
-    editing: true,
+    identity: "owner@example.com",
   })
   expect(claude).toContain("Keep prompt cache for 1 hour")
-  expect(claude).toContain("sent to this account lasts an hour instead of five minutes.")
-  expect(claude).toContain("Cache kept 1 hour")
   expect(claude.match(/checked/g)).toHaveLength(1)
   // Their conversion drops cache markers, so the switch would change nothing.
   for (const provider of ["codex", "grok", "antigravity"]) {
-    const html = await render(AccountCard, { account: account(), provider, editing: true })
+    const html = await render(EditAccountDialog, { account: account(), provider, identity: "x" })
     expect(html).not.toContain("Keep prompt cache for 1 hour")
   }
 
   const anthropic = await render(CustomProviderDialog, { provider: endpoint() })
   expect(anthropic).toContain("Keep prompt cache for 1 hour")
-  expect(anthropic).toContain("in requests to this endpoint lasts an hour")
   const openai = await render(CustomProviderDialog, {
     provider: endpoint({ format: "openai" }),
   })
@@ -204,22 +219,58 @@ it("offers the cache switch only on Claude Code rows and Anthropic-format endpoi
   expect(lent).not.toContain("Keep prompt cache for 1 hour")
 })
 
-it("offers only the line on grok and antigravity rows", async () => {
+it("offers only the line on grok and antigravity accounts", async () => {
   for (const provider of ["grok", "antigravity"]) {
-    const html = await render(AccountCard, { account: account(), provider, editing: true })
+    const html = await render(EditAccountDialog, { account: account(), provider, identity: "x" })
     expect(html).toContain("Hide Claude Code identity")
     expect(html).not.toContain("Remove fast mode")
   }
 })
 
-it("shows a shared row the owner's switches as tags and gives it no block", async () => {
+it("shows a shared row the owner's switches as tags and gives it no pencil", async () => {
   const html = await render(AccountCard, {
     account: account({ share: shared, strip_claude_code_line: true }),
     provider: "claude-code",
     editing: true,
   })
   expect(html).toContain("Claude Code identity hidden")
-  expect(html).not.toContain("Request edits for this account")
+  expect(html).not.toContain('aria-label="Edit owner@example.com"')
+})
+
+it("saves an account's name and switches in one PATCH and keeps only the stored fields", async () => {
+  const fetch = vi.fn(async () =>
+    new Response(
+      JSON.stringify({
+        ok: true,
+        custom_label: "Work",
+        allow_credits: false,
+        strip_fast_mode: true,
+        strip_claude_code_line: false,
+        force_cache_ttl_1h: false,
+        request_body: null,
+      }),
+      { status: 200 },
+    ),
+  )
+  vi.stubGlobal("fetch", fetch)
+
+  const stored = await updateAccountSettings("claude-code", "acct/1", {
+    custom_label: "Work",
+    strip_fast_mode: true,
+  })
+
+  expect(fetch).toHaveBeenCalledTimes(1)
+  const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit]
+  expect(url).toBe("/api/providers/claude-code/accounts/acct%2F1")
+  expect(init.method).toBe("PATCH")
+  expect(JSON.parse(init.body as string)).toEqual({ custom_label: "Work", strip_fast_mode: true })
+  expect(stored).toEqual({
+    custom_label: "Work",
+    allow_credits: false,
+    strip_fast_mode: true,
+    strip_claude_code_line: false,
+    force_cache_ttl_1h: false,
+  })
 })
 
 it("sends only the switch that changed, to that account's own row", async () => {
