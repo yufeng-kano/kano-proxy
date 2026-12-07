@@ -300,6 +300,11 @@ async fn forward_to_anthropic(
 /// (docs/providers.md § Claude Code "Fable seat eligibility").
 pub const FABLE_MODEL_PREFIX: &str = "claude-fable";
 
+/// The quota scope Fable models draw on: Fable has its own weekly cap inside the account's
+/// allowance, and spending it leaves the other models usable (docs/providers.md § Claude Code
+/// "Fable weekly limit").
+pub const FABLE_QUOTA_SCOPE: &str = "Fable";
+
 pub struct ClaudeCodeAdapter;
 
 /// The builtin claude-code adapter (`providers::registry` wires it in).
@@ -332,6 +337,10 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             Some(Value::String(tier)) => tier == "default_claude_max_5x",
             _ => true,
         }
+    }
+
+    fn quota_scope(&self, upstream_model: &str) -> Option<&'static str> {
+        upstream_model.starts_with(FABLE_MODEL_PREFIX).then_some(FABLE_QUOTA_SCOPE)
     }
 
     fn has_list_models(&self) -> bool {
@@ -548,19 +557,19 @@ impl ProviderAdapter for ClaudeCodeAdapter {
                 // Entries in `limits[]` carry the percent as `percent`, while the top-level
                 // `five_hour`/`seven_day` objects call the same number `utilization`.
                 let pct = lim.get("percent").and_then(Value::as_f64).or_else(|| lim.get("utilization").and_then(Value::as_f64));
-                let label = lim
-                    .get("scope")
-                    .and_then(|s| s.get("model"))
-                    .and_then(|m| m.get("display_name"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("scoped");
+                let model = lim.get("scope").and_then(|s| s.get("model"));
+                let display_name = model.and_then(|m| m.get("display_name")).and_then(Value::as_str).filter(|s| !s.is_empty());
+                let model_id = model.and_then(|m| m.get("id")).and_then(Value::as_str);
+                // A Fable row gates Fable requests only. Any other scoped row stays account-wide:
+                // the proxy cannot tell which requests it covers.
+                let is_fable = display_name.is_some_and(|n| n.to_lowercase().contains("fable"))
+                    || model_id.is_some_and(|id| id.starts_with(FABLE_MODEL_PREFIX));
                 windows.push(UsageWindow {
-                    label: label.to_string(),
+                    label: display_name.unwrap_or("scoped").to_string(),
                     utilization: pct,
                     resets_at: lim.get("resets_at").and_then(Value::as_str).map(str::to_string),
                     value: None,
-                    scope: None,
+                    scope: is_fable.then(|| FABLE_QUOTA_SCOPE.to_string()),
                     // Only `weekly_scoped` entries get here, and the kind is the length.
                     window_seconds: Some(604_800),
                 });
@@ -660,6 +669,17 @@ mod tests {
         assert!(adapter.supports_model(Some(&meta(json!({ "email": "x@example.com" }))), "claude-fable-5-1"));
         assert!(adapter.supports_model(Some(&meta(json!({ "plan_type": "claude_team" }))), "claude-fable-5-1"));
         assert!(adapter.supports_model(Some(&meta(json!({ "plan_type": "claude_team", "rate_limit_tier": 42 }))), "claude-fable-5-1"));
+    }
+
+    #[test]
+    fn only_fable_models_draw_on_the_fable_scope() {
+        let adapter = ClaudeCodeAdapter;
+        for model in ["claude-fable-5-1", "claude-fable-5-2[1m]"] {
+            assert_eq!(adapter.quota_scope(model), Some(FABLE_QUOTA_SCOPE), "{model}");
+        }
+        for model in ["claude-opus-5", "claude-sonnet-5", "claude-haiku-5"] {
+            assert_eq!(adapter.quota_scope(model), None, "{model}");
+        }
     }
 
     // ----------------------------------------------------------------- adapter calls
@@ -1106,9 +1126,22 @@ mod tests {
             json!({}),
         )
         .await;
-        assert_eq!(usage.windows, vec![window("Fable", Some(59.0), Some("2026-08-05T00:00:00Z"))]);
+        // The Fable row carries the Fable scope, so it gates Fable requests only.
+        let fable = |utilization, resets_at| UsageWindow { scope: Some(FABLE_QUOTA_SCOPE.into()), ..window("Fable", utilization, resets_at) };
+        assert_eq!(usage.windows, vec![fable(Some(59.0), Some("2026-08-05T00:00:00Z"))]);
 
-        // Labeled from scope.model.display_name; non-weekly_scoped entries are ignored.
+        // A Fable model id tags the row too, whatever its display name.
+        let usage = usage_for(
+            &pool,
+            json!({ "limits": [{ "kind": "weekly_scoped", "percent": 100, "scope": { "model": { "id": "claude-fable-5-2", "display_name": "Weekly · FABLE 5.2" } } }] }),
+            json!({}),
+        )
+        .await;
+        assert_eq!(usage.windows[0].scope.as_deref(), Some(FABLE_QUOTA_SCOPE));
+        assert_eq!(usage.windows[0].label, "Weekly · FABLE 5.2");
+
+        // Labeled from scope.model.display_name; non-weekly_scoped entries are ignored. A scoped
+        // row for any other model stays untagged, gating the whole account.
         let usage = usage_for(
             &pool,
             json!({
@@ -1133,7 +1166,7 @@ mod tests {
             json!({}),
         )
         .await;
-        assert_eq!(usage.windows, vec![window("Fable", None, None)]);
+        assert_eq!(usage.windows, vec![fable(None, None)]);
     }
 
     #[tokio::test]

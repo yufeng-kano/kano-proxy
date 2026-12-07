@@ -38,7 +38,7 @@ A row shows:
 | **Limit reached** | A usage window is at 100%. It is skipped until that window resets. |
 | **Paused** | The provider rejected a recent request, for example with a rate limit. It is skipped until the pause ends. |
 | **Sign-in expired** | The stored sign-in no longer works. The row keeps this status until a request through the account succeeds again or you sign in again, including between the retries Kano Proxy makes every five minutes. On your own account the row shows **Sign in again** beside the status. An account shared with you never shows this status, even when its sign-in expired: only its owner sees it and can sign in again. |
-| **Active · no Fable** | Claude Code only. The next request goes here, but this seat cannot serve Fable models. |
+| **Active · no Fable** | Claude Code only. The next request goes here, but it cannot take Fable requests right now: the seat has no Fable, or its **Fable** bar is full. |
 | **Active · Fable** | Claude Code only. Fable requests go here, because the account above it cannot serve them. |
 | **Needs attention** | The server sent a status this version of the page does not know. |
 
