@@ -29,7 +29,7 @@ import SectionNav from "@/components/ui/SectionNav.vue"
 import type { SectionItem } from "@/components/ui/SectionNav.vue"
 import { useAccounts } from "@/composables/useAccounts"
 import { useAuth } from "@/composables/useAuth"
-import { useCli } from "@/composables/useCli"
+import { reachableSharedCli, useCli } from "@/composables/useCli"
 import { customEndpointCount, useCustomProviders } from "@/composables/useCustomProviders"
 import { useConfirm } from "@/composables/useConfirm"
 import { PROVIDER_NAME_KEY, useI18n } from "@/i18n"
@@ -132,9 +132,16 @@ const navItems = computed<SectionItem[]>(() => [
   {
     id: CLI,
     label: t("cli.title"),
-    count: cli.state.providers?.length ?? null,
+    count: cliCount.value,
   },
 ])
+
+/** The CLI tab's badge: own providers plus the shared ones the viewer can reach, like Custom's. */
+const cliCount = computed<number | null>(() => {
+  const own = cli.state.providers
+  if (!own) return null
+  return own.length + reachableSharedCli(cli.state.shared).length
+})
 
 /** Sum across sections, but only once every section has actually loaded. */
 const allCount = computed<number | null>(() => {
@@ -146,7 +153,7 @@ const allCount = computed<number | null>(() => {
   }
   const custom = customEndpointCount(customProviders.state.data, customProviders.state.shared)
   if (custom == null) return null
-  const cliProviders = cli.state.providers?.length
+  const cliProviders = cliCount.value
   if (cliProviders == null) return null
   return sum + custom + cliProviders
 })

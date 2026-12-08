@@ -23,7 +23,7 @@ use crate::pricing::litellm::{
     estimate_cost, get_price_table, refresh_price_table, CostUsage, PriceTable,
 };
 use crate::providers::ProviderId;
-use crate::routing::candidates::{own_provider_slugs, viewer_shared_custom};
+use crate::routing::candidates::{own_provider_slugs, viewer_shared_cli, viewer_shared_custom};
 use crate::AppState;
 
 pub fn routes() -> Router<AppState> {
@@ -351,8 +351,9 @@ async fn summary(
     // custom endpoint's (docs/cli.md), and the filter would otherwise silently drop it from
     // every Overview total.
     let mut slugs: Vec<String> = own_provider_slugs(&state, &session.user.id).await.unwrap_or_default().into_iter().collect();
-    // A custom endpoint shared with the caller is live for them too (docs/cloud-edition.md §
-    // "Pool extension"); a shadowed one is already in the list under the caller's own slug.
+    // A custom endpoint or CLI provider shared with the caller is live for them too
+    // (docs/cloud-edition.md § "Pool extension"); a shadowed one is already in the list under
+    // the caller's own slug.
     slugs.extend(
         viewer_shared_custom(&state, &session.user.id, ListSharedOptions::default())
             .await
@@ -360,6 +361,14 @@ async fn summary(
             .into_iter()
             .filter(|s| !s.shadowed)
             .map(|s| s.endpoint.provider.slug),
+    );
+    slugs.extend(
+        viewer_shared_cli(&state, &session.user.id, ListSharedOptions::default())
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| !s.shadowed)
+            .map(|s| s.provider.provider.slug),
     );
     let mut scoped = filter_to_live_providers(rows, &slugs);
 

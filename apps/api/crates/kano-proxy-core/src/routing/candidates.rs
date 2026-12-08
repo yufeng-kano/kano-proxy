@@ -25,7 +25,9 @@ use crate::db::custom_providers::{get_custom_provider_by_slug, list_custom_provi
 use crate::db::model_groups::{
     get_group_model_by_name, parse_group_targets, GroupTarget, ModelGroupModelRow, ModelGroupRow,
 };
-use crate::pool::extension::{shared_custom_providers, ListSharedOptions, ShareInfo, SharedAccount, SharedCustomProvider};
+use crate::pool::extension::{
+    shared_cli_providers, shared_custom_providers, ListSharedOptions, ShareInfo, SharedAccount, SharedCliProvider, SharedCustomProvider,
+};
 use crate::providers::cli::create_cli_adapter;
 use crate::providers::custom_anthropic::custom_anthropic_adapter;
 use crate::providers::custom_openai::custom_openai_adapter;
@@ -46,9 +48,10 @@ pub struct ResolvedTarget {
     pub adapter: DynAdapter,
     /// Pinned `upstream_accounts` id, or `None` for an unpinned (whole-pool) target.
     pub account_id: Option<String>,
-    /// Set when the prefix is a custom endpoint another user shares with the caller: that
-    /// endpoint's one key is the whole pool (docs/providers.md § Custom endpoints "Shared
-    /// endpoints"). `custom_provider` is then the owner's row.
+    /// Set when the prefix is a custom endpoint or CLI provider another user shares with the
+    /// caller: its one row is the whole pool (docs/providers.md § Custom endpoints "Shared
+    /// endpoints", docs/cli.md "Shared CLI providers"). `custom_provider` is then the owner's
+    /// endpoint row, or `None` for a CLI provider, whose adapter already holds the owner's tunnel.
     pub shared: Option<SharedEndpoint>,
 }
 
@@ -75,8 +78,8 @@ impl ResolvedTarget {
     }
 }
 
-/// The owner's account row behind a shared custom endpoint, with the descriptor its candidate
-/// carries downstream.
+/// The owner's account row behind a shared custom endpoint or CLI provider, with the descriptor
+/// its candidate carries downstream.
 #[derive(Clone)]
 pub struct SharedEndpoint {
     pub account: AccountRow,
@@ -97,19 +100,20 @@ pub fn custom_provider_adapter(row: &CustomProviderRow) -> DynAdapter {
 /// caller's own namespace missed, so a request or a group with nothing shared or dangling never
 /// calls the extension.
 ///
-/// - [`SharedLookup::all`]: the custom endpoints. Routing propagates its error: for a shared
-///   slug the borrowed endpoint is the whole request, so a lost store must read as a retryable
-///   failure, not as an unknown model.
+/// - [`SharedLookup::custom`] and [`SharedLookup::cli`]: the custom endpoints and CLI providers.
+///   Routing propagates their errors: for a shared slug the borrowed provider is the whole
+///   request, so a lost store must read as a retryable failure, not as an unknown model.
 /// - [`SharedLookup::shared_account`]: one builtin row a pinned target names, out of that
 ///   provider's `listShared` list (docs/providers.md § Model groups "Account pinning").
 #[derive(Default)]
 pub struct SharedLookup {
     custom: tokio::sync::OnceCell<Vec<SharedCustomProvider>>,
+    cli: tokio::sync::OnceCell<Vec<SharedCliProvider>>,
     builtin: tokio::sync::Mutex<HashMap<ProviderId, Vec<SharedAccount>>>,
 }
 
 impl SharedLookup {
-    pub async fn all(&self, cx: &AppState, user_id: &str) -> anyhow::Result<&[SharedCustomProvider]> {
+    pub async fn custom(&self, cx: &AppState, user_id: &str) -> anyhow::Result<&[SharedCustomProvider]> {
         let Some(ext) = cx.pool_extension() else { return Ok(&[]) };
         let shared = self
             .custom
@@ -117,6 +121,19 @@ impl SharedLookup {
                 ext.list_shared_custom(cx, user_id, ListSharedOptions::default())
                     .await
                     .map_err(|error| error.context("pool extension listSharedCustom failed"))
+            })
+            .await?;
+        Ok(shared)
+    }
+
+    pub async fn cli(&self, cx: &AppState, user_id: &str) -> anyhow::Result<&[SharedCliProvider]> {
+        let Some(ext) = cx.pool_extension() else { return Ok(&[]) };
+        let shared = self
+            .cli
+            .get_or_try_init(|| async {
+                ext.list_shared_cli(cx, user_id, ListSharedOptions::default())
+                    .await
+                    .map_err(|error| error.context("pool extension listSharedCli failed"))
             })
             .await?;
         Ok(shared)
@@ -145,31 +162,46 @@ impl SharedLookup {
     }
 }
 
-/// The fourth prefix branch (docs/cloud-edition.md § "Pool extension"): a custom endpoint
-/// another user shares with the caller, consulted only after the caller's own builtin, custom
-/// and CLI namespace missed, so the caller's own provider of the same slug always wins.
-async fn shared_custom_target(
+/// The fourth prefix branch (docs/cloud-edition.md § "Pool extension"): a custom endpoint, then
+/// a CLI provider, another user shares with the caller, consulted only after the caller's own
+/// builtin, custom and CLI namespace missed, so the caller's own provider of the same slug
+/// always wins. The edition hands out a slug at most once across both lists, so asking the CLI
+/// list only after the endpoints missed decides nothing between two.
+async fn shared_target(
     cx: &AppState,
     user_id: &str,
     lookup: &SharedLookup,
     prefix: &str,
     upstream_model: String,
 ) -> anyhow::Result<Option<ResolvedTarget>> {
-    let Some(shared) = lookup.all(cx, user_id).await?.iter().find(|s| s.provider.slug == prefix).cloned() else {
+    if let Some(shared) = lookup.custom(cx, user_id).await?.iter().find(|s| s.provider.slug == prefix).cloned() {
+        return Ok(Some(ResolvedTarget {
+            provider: shared.provider.slug.clone(),
+            upstream_model,
+            is_builtin: false,
+            adapter: custom_provider_adapter(&shared.provider),
+            custom_provider: Some(shared.provider),
+            account_id: None,
+            shared: Some(SharedEndpoint { account: shared.account, share: shared.share }),
+        }));
+    }
+    let Some(shared) = lookup.cli(cx, user_id).await?.iter().find(|s| s.provider.slug == prefix).cloned() else {
         return Ok(None);
     };
+    // The owner's row builds the adapter, so its transport is the owner's tunnel.
     Ok(Some(ResolvedTarget {
         provider: shared.provider.slug.clone(),
         upstream_model,
         is_builtin: false,
-        adapter: custom_provider_adapter(&shared.provider),
-        custom_provider: Some(shared.provider),
+        adapter: create_cli_adapter(cx, &shared.provider),
+        custom_provider: None,
         account_id: None,
         shared: Some(SharedEndpoint { account: shared.account, share: shared.share }),
     }))
 }
 
-/// The caller's own custom and CLI slugs: the namespace a shared endpoint can be shadowed by.
+/// The caller's own custom and CLI slugs: the namespace a shared endpoint or CLI provider can
+/// be shadowed by.
 pub async fn own_provider_slugs(cx: &AppState, user_id: &str) -> Result<HashSet<String>, sqlx::Error> {
     let mut slugs: HashSet<String> = list_custom_providers(cx.pool(), user_id).await?.into_iter().map(|r| r.slug).collect();
     slugs.extend(list_cli_providers(cx.pool(), user_id).await?.into_iter().map(|r| r.slug));
@@ -196,6 +228,26 @@ pub async fn viewer_shared_custom(cx: &AppState, user_id: &str, options: ListSha
     Ok(shared
         .into_iter()
         .map(|endpoint| ViewerSharedCustom { shadowed: own.contains(&endpoint.provider.slug), endpoint })
+        .collect())
+}
+
+/// One CLI provider shared with the viewer, as the display readers see it.
+pub struct ViewerSharedCli {
+    pub provider: SharedCliProvider,
+    /// The viewer's own custom or CLI provider has this slug, so requests to it go to theirs.
+    pub shadowed: bool,
+}
+
+/// [`viewer_shared_custom`] for CLI providers, with the same error and shadowing rules.
+pub async fn viewer_shared_cli(cx: &AppState, user_id: &str, options: ListSharedOptions) -> Result<Vec<ViewerSharedCli>, sqlx::Error> {
+    let shared = shared_cli_providers(cx, user_id, options).await;
+    if shared.is_empty() {
+        return Ok(Vec::new());
+    }
+    let own = own_provider_slugs(cx, user_id).await?;
+    Ok(shared
+        .into_iter()
+        .map(|provider| ViewerSharedCli { shadowed: own.contains(&provider.provider.slug), provider })
         .collect())
 }
 
@@ -243,11 +295,12 @@ pub async fn resolve_target_prefix(
             shared: None,
         }));
     }
-    // A pinned target never resolves to a shared endpoint: its key is not the caller's row.
+    // A pinned target never resolves to a shared endpoint or CLI provider: its row is not the
+    // caller's.
     if target.account_id.is_some() {
         return Ok(None);
     }
-    shared_custom_target(cx, user_id, lookup, &split.prefix, split.upstream_model).await
+    shared_target(cx, user_id, lookup, &split.prefix, split.upstream_model).await
 }
 
 /// Whether this account's stored profile facts let it serve the target's model. Fails open.
@@ -267,10 +320,10 @@ struct PoolRow {
 /// row orders on the viewer's own `SharedAccount.priority`, never the owner's — and a `share`
 /// descriptor marks the borrowed ones for everything downstream. Pinned targets resolve through
 /// [`pinned_account`] instead, and the caller's own custom/CLI providers never consult the
-/// extension; a shared custom endpoint arrives already resolved, its one borrowed row standing in for the pool.
+/// extension; a shared custom endpoint or CLI provider arrives already resolved, its one borrowed row standing in for the pool.
 async fn pool_rows(cx: &AppState, user_id: &str, target: &ResolvedTarget) -> Result<Vec<PoolRow>, sqlx::Error> {
     if let Some(shared) = &target.shared {
-        // One endpoint, one key: the borrowed row is the whole pool. Its `share` marks it for
+        // One endpoint or CLI provider, one row: the borrowed row is the whole pool. Its `share` marks it for
         // reserve/settle, owner-scoped bench writes and the borrower's header filter.
         return Ok(vec![PoolRow { priority: shared.account.priority, account: shared.account.clone(), share: Some(shared.share.clone()) }]);
     }
@@ -1193,6 +1246,70 @@ mod tests {
         let own = resolve_candidates(&state, "user_1", "grok/grok-4.5").await.unwrap().unwrap();
         assert_eq!(ids(&own.candidates), ["acc_grok"]);
         assert_eq!(ext.list_calls.lock().unwrap().len(), 2);
+    }
+
+    /// A CLI provider another user shares (docs/cloud-edition.md § "Pool extension" "Shared
+    /// CLI providers") resolves like a shared endpoint: one borrowed candidate on the owner's
+    /// internal row, asked of the extension only after the endpoints missed, never pinned, and
+    /// shadowed by the caller's own slug.
+    #[tokio::test]
+    async fn a_shared_cli_slug_resolves_to_one_borrowed_candidate_on_the_owners_row() {
+        use crate::pool::extension::test_support::owner_cli;
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        seed_user(&pool).await;
+        let owner = crate::db::test_support::insert_user(&pool, "owner@example.com").await;
+        let lent = owner_cli(&pool, &owner.id, "team-box", "anthropic", &["qwen3"]).await;
+        let ext = SharedCustomExtension::lending_cli(vec![lent.clone()]);
+        let state = crate::pool::extension::test_support::state_with_extension(pool, MockTransport::new(), ext.clone());
+
+        let resolved = resolve_candidates(&state, "user_1", "team-box/qwen3").await.unwrap().expect("resolves");
+        assert_eq!(resolved.primary.provider, "team-box");
+        assert_eq!(ids(&resolved.candidates), [lent.account.id.as_str()]);
+        let candidate = &resolved.candidates[0];
+        assert_eq!(candidate.account.user_id, owner.id, "owner-scoped bench writes key off this");
+        assert_eq!(candidate.share.as_ref(), Some(&lent.share));
+        assert!(candidate.custom_provider.is_none());
+        assert_eq!(candidate.adapter.id(), "team-box");
+        assert_eq!(*ext.list_calls.lock().unwrap(), [false], "the endpoints are asked first");
+        assert_eq!(*ext.cli_calls.lock().unwrap(), [false], "routing never asks for usage");
+
+        // A pin on the owner's internal row resolves to nothing; the unpinned target borrows.
+        let expansion = group_model_candidates(
+            &state,
+            "user_1",
+            &model_row(json!([{ "model": "team-box/qwen3", "account_id": lent.account.id }, "team-box/qwen3"])),
+        )
+        .await
+        .unwrap();
+        let targets: Vec<Option<&str>> = expansion.resolved_targets.iter().map(|t| t.account_id.as_deref()).collect();
+        assert_eq!(targets, [None]);
+        assert_eq!(ids(&expansion.candidates), [lent.account.id.as_str()]);
+
+        // The caller's own provider of that slug wins, and never asks the extension.
+        ext.cli_calls.lock().unwrap().clear();
+        sqlx::query(
+            "INSERT INTO cli_providers (id, user_id, slug, name, format, sort_order, created_at, updated_at)
+             VALUES ('cli_own', 'user_1', 'team-box', 'laptop', 'anthropic', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        )
+        .execute(state.pool())
+        .await
+        .unwrap();
+        let resolved = resolve_candidates(&state, "user_1", "team-box/qwen3").await.unwrap().unwrap();
+        assert!(resolved.candidates.is_empty());
+        assert!(ext.cli_calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failing_extension_is_an_error_on_a_shared_cli_slug() {
+        use crate::pool::extension::test_support::owner_cli;
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        seed_user(&pool).await;
+        let owner = crate::db::test_support::insert_user(&pool, "owner@example.com").await;
+        let lent = owner_cli(&pool, &owner.id, "team-box", "openai", &["qwen3"]).await;
+        let ext = Arc::new(SharedCustomExtension { fail: true, ..Default::default() });
+        ext.cli.lock().unwrap().push(lent);
+        let state = crate::pool::extension::test_support::state_with_extension(pool, MockTransport::new(), ext);
+        assert!(resolve_candidates(&state, "user_1", "team-box/qwen3").await.is_err());
     }
 
     #[tokio::test]

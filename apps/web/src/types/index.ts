@@ -301,6 +301,39 @@ export type CliProvider = {
   request_body: RequestBodyFields | null
 }
 
+/**
+ * A CLI provider another user shares with the viewer (cloud editions;
+ * docs/cloud-edition.md § Pool extension "Shared CLI providers"). Read-only:
+ * every write is the owner's, and the owner's device name and custom request
+ * fields never reach the viewer.
+ */
+export type SharedCliProvider = {
+  id: string
+  slug: string
+  name: string
+  format: CustomProviderFormat
+  connected: boolean
+  account_id: string
+  models: string[]
+  models_updated_at: string | null
+  share: { teamId: string; teamName: string; ownerLabel: string }
+  /** Whatever bars the edition hands this viewer; null when it hands none. */
+  usage: { windows: UsageWindow[] } | null
+  /** The viewer owns a provider with this slug, so requests to it go to their own. */
+  shadowed: boolean
+  /** The owner's request edits, shown as tags only. */
+  strip_fast_mode: boolean
+  strip_claude_code_line: boolean
+  force_cache_ttl_1h: boolean
+  has_request_body: boolean
+}
+
+/** `GET /api/cli/providers` — the viewer's own CLI providers, then the ones shared with them. */
+export type CliProvidersResponse = {
+  providers: CliProvider[]
+  shared: SharedCliProvider[]
+}
+
 /** A pending `kano-proxy login` login, as the authorize view reads it. */
 export type CliLoginRequest = {
   device_name: string

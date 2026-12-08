@@ -5,7 +5,7 @@ import type {
   ChangelogResponse,
   CliDevice,
   CliLoginRequest,
-  CliProvider,
+  CliProvidersResponse,
   ConnectorUse,
   CreatedKey,
   CustomProvider,
@@ -449,9 +449,9 @@ export async function revokeCliDevice(id: string): Promise<void> {
   })
 }
 
-export async function listCliProviders(): Promise<CliProvider[]> {
-  const data = await request<{ providers: CliProvider[] }>("/api/cli/providers")
-  return data.providers
+export async function listCliProviders(): Promise<CliProvidersResponse> {
+  const data = await request<CliProvidersResponse>("/api/cli/providers")
+  return { providers: data.providers, shared: data.shared ?? [] }
 }
 
 /** Display name only — slug and format are immutable. */

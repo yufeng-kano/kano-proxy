@@ -31,7 +31,7 @@ import ListPicker, { type ListPickerOption } from "@/components/ui/ListPicker.vu
 import PageHeader from "@/components/ui/PageHeader.vue"
 import Segmented from "@/components/ui/Segmented.vue"
 import { useAuth } from "@/composables/useAuth"
-import { useCli } from "@/composables/useCli"
+import { reachableSharedCli, useCli } from "@/composables/useCli"
 import { reachableShared, useCustomProviders } from "@/composables/useCustomProviders"
 import { useLogs } from "@/composables/useLogs"
 import { PROVIDER_NAME_KEY, useI18n } from "@/i18n"
@@ -122,6 +122,7 @@ function providerName(slug: string): string {
     customProviders.state.data?.find((cp) => cp.slug === slug)?.name ??
     cli.state.providers?.find((cp) => cp.slug === slug)?.name ??
     reachableShared(customProviders.state.shared).find((sp) => sp.slug === slug)?.name ??
+    reachableSharedCli(cli.state.shared).find((sp) => sp.slug === slug)?.name ??
     slug
   )
 }
@@ -145,7 +146,7 @@ const totalTally = computed<LogFacetTally | null>(() => {
 
 /**
  * All + the builtins + the user's live custom and CLI slugs and the endpoints
- * shared with them — the same sources the Models and Providers pages filter
+ * and CLI providers shared with them — the same sources the Models and Providers pages filter
  * by — each with its kind and today's count. A slug the user filtered to and
  * has since deleted stays as its own bare option: its rows are still in the log.
  */
@@ -166,6 +167,7 @@ const providerOptions = computed<ListPickerOption[]>(() => {
     ...reachableShared(customProviders.state.shared).map((sp) =>
       option(sp.slug, sp.name, "logs.picker.kind.shared"),
     ),
+    ...reachableSharedCli(cli.state.shared).map((sp) => option(sp.slug, sp.name, "logs.picker.kind.sharedCli")),
   ]
   const selected = providerFilter.value
   if (selected && !options.some((o) => o.key === selected)) {

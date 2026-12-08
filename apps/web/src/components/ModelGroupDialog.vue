@@ -23,7 +23,7 @@
 import { computed, onMounted, ref, watch } from "vue"
 import { useAccounts } from "@/composables/useAccounts"
 import { useAuth } from "@/composables/useAuth"
-import { useCli } from "@/composables/useCli"
+import { reachableSharedCli, useCli } from "@/composables/useCli"
 import { reachableShared, useCustomProviders } from "@/composables/useCustomProviders"
 import { useConfirm } from "@/composables/useConfirm"
 import { PROVIDER_NAME_KEY, useI18n } from "@/i18n"
@@ -198,12 +198,16 @@ const endpointPreview = computed(() => {
  */
 const sharedTargets = computed(() => reachableShared(customProviders.state.shared))
 
-/** The tab strip: builtins in declared order, then custom endpoints, then CLI providers, then shared endpoints — every prefix a target may carry gets a tab (docs/cli.md). */
+/** The same for CLI providers shared with the viewer. */
+const sharedCliTargets = computed(() => reachableSharedCli(cli.state.shared))
+
+/** The tab strip: builtins in declared order, then custom endpoints, then CLI providers, then shared endpoints and shared CLI providers — every prefix a target may carry gets a tab (docs/cli.md). */
 const tabs = computed<SectionItem[]>(() => [
   ...PROVIDERS.map((p) => ({ id: p.id, label: t(PROVIDER_NAME_KEY[p.id]) })),
   ...(customProviders.state.data ?? []).map((cp) => ({ id: cp.slug, label: cp.name })),
   ...(cli.state.providers ?? []).map((cp) => ({ id: cp.slug, label: cp.name })),
   ...sharedTargets.value.map((sp) => ({ id: sp.slug, label: sp.name })),
+  ...sharedCliTargets.value.map((sp) => ({ id: sp.slug, label: sp.name })),
 ])
 
 /**
@@ -270,7 +274,11 @@ function railFor(providerKey: string): RailAccount[] {
   if (cliProvider?.account_id) {
     return [{ id: cliProvider.account_id, label: cliProvider.name, hint: null, pin: true, mono: false }]
   }
-  const shared = sharedTargets.value.find((sp) => sp.slug === providerKey)
+  // A shared endpoint or CLI provider is one row the unpinned target already
+  // means, so its entry pins nothing.
+  const shared =
+    sharedTargets.value.find((sp) => sp.slug === providerKey) ??
+    sharedCliTargets.value.find((sp) => sp.slug === providerKey)
   if (shared) {
     return [
       {
