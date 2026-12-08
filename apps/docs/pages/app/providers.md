@@ -57,6 +57,8 @@ One row per custom endpoint: its name, its format (**OpenAI** or **Anthropic**),
 
 One row per local model server registered from the CLI: its name and prefix, format, **Connected** or **Offline**, how many models it last reported, and the device it was registered from. There is no add button here. You register a server from the terminal; see [Local models](/cli/local-models).
 
+Where your team shares CLI providers with you, they follow your own rows with **Shared by** and the teammate's name. Their requests run on that teammate's machine, so they work only while it is **Connected**. They show no device and have no actions: only their owner can change them.
+
 ### Edit mode
 
 Rows show identity and usage only. The one exception is **Sign in again** on your own accounts whose sign-in expired or is about to. In edit mode every one of your own accounts shows it. To change anything else, choose the pencil in a section's header (**Edit Claude Code**, **Edit Custom endpoints**, **Edit CLI providers**, and so on). The pencil appears once the section has at least one row. It reveals the actions on every row of that section. Choose it again, now a check, to close them. The plus button is hidden while edit mode is open.
