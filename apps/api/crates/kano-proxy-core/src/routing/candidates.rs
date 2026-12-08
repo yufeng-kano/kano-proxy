@@ -20,7 +20,7 @@
 use crate::db::accounts::{account_profile_meta, get_account, list_accounts, AccountRow};
 use std::collections::{HashMap, HashSet};
 
-use crate::db::cli::{get_cli_provider_by_slug, list_cli_providers};
+use crate::db::cli::{exposed_cli_models, get_cli_provider_by_slug, list_cli_providers};
 use crate::db::custom_providers::{get_custom_provider_by_slug, list_custom_providers, CustomProviderRow};
 use crate::db::model_groups::{
     get_group_model_by_name, parse_group_targets, GroupTarget, ModelGroupModelRow, ModelGroupRow,
@@ -188,6 +188,12 @@ async fn shared_target(
     let Some(shared) = lookup.cli(cx, user_id).await?.iter().find(|s| s.provider.slug == prefix).cloned() else {
         return Ok(None);
     };
+    // A borrower reaches only the models the owner exposes: the expose list is display-only for
+    // the owner, but the owner's local server may hold models they never meant to lend.
+    let row = &shared.provider;
+    if !exposed_cli_models(row.models_json.as_deref(), row.model_filter_json.as_deref()).contains(&upstream_model) {
+        return Ok(None);
+    }
     // The owner's row builds the adapter, so its transport is the owner's tunnel.
     Ok(Some(ResolvedTarget {
         provider: shared.provider.slug.clone(),
@@ -1272,6 +1278,9 @@ mod tests {
         assert_eq!(candidate.adapter.id(), "team-box");
         assert_eq!(*ext.list_calls.lock().unwrap(), [false], "the endpoints are asked first");
         assert_eq!(*ext.cli_calls.lock().unwrap(), [false], "routing never asks for usage");
+
+        // A model the owner's local server has but does not expose is not lent.
+        assert!(resolve_candidates(&state, "user_1", "team-box/llama3:70b").await.unwrap().is_none());
 
         // A pin on the owner's internal row resolves to nothing; the unpinned target borrows.
         let expansion = group_model_candidates(

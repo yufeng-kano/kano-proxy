@@ -47,8 +47,10 @@ export function useCli() {
   /** Cache-first load — paint localStorage immediately, fetch when stale or forced. */
   async function load(opts?: { refresh?: boolean }) {
     const force = !!opts?.refresh
+    // A response that lands after a sign-out or account switch belongs to nobody on screen.
+    const user = userId.value
 
-    const cached = readCliCache(userId.value)
+    const cached = readCliCache(user)
     if (cached) {
       state.devices = cached.devices
       state.providers = cached.providers
@@ -58,7 +60,8 @@ export function useCli() {
       state.loading = true
     }
 
-    if (!force && isCliCacheFresh(userId.value)) {
+    // An entry written before shared CLI providers existed has no `shared` list: fetch it.
+    if (!force && cached?.shared && isCliCacheFresh(user)) {
       state.loading = false
       return
     }
@@ -66,11 +69,13 @@ export function useCli() {
     state.error = null
     try {
       const [devices, { providers, shared }] = await Promise.all([listCliDevices(), listCliProviders()])
+      if (userId.value !== user) return
       state.devices = devices
       state.providers = providers
       state.shared = shared
-      writeCliCache(userId.value, { devices, providers, shared })
+      writeCliCache(user, { devices, providers, shared })
     } catch (e) {
+      if (userId.value !== user) return
       state.error = e instanceof Error ? e.message : "Failed to load CLI devices"
       // keep cache on failure
     } finally {
