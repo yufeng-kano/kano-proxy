@@ -16,6 +16,7 @@ pub mod test_support;
 pub mod users;
 
 pub use accounts::AccountRow;
+pub use cli::CliProviderRow;
 pub use custom_providers::CustomProviderRow;
 
 use sqlx::postgres::PgPoolOptions;

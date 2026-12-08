@@ -5,13 +5,23 @@ import {
   readCliCache,
   writeCliCache,
 } from "@/services/cache"
-import type { CliDevice, CliProvider } from "@/types"
+import type { CliDevice, CliProvider, SharedCliProvider } from "@/types"
 
 type CliState = {
   devices: CliDevice[] | null
   providers: CliProvider[] | null
+  /** CLI providers other users share with the viewer (cloud editions); empty elsewhere. */
+  shared: SharedCliProvider[] | null
   loading: boolean
   error: string | null
+}
+
+/**
+ * Shared CLI providers a target can reach: a shadowed one is never routed to,
+ * since the viewer's own provider of that slug wins.
+ */
+export function reachableSharedCli(shared: SharedCliProvider[] | null): SharedCliProvider[] {
+  return (shared ?? []).filter((s) => !s.shadowed)
 }
 
 // Module-level singleton, same pattern as useCustomProviders: state is shared
@@ -19,6 +29,7 @@ type CliState = {
 const state = reactive<CliState>({
   devices: null,
   providers: null,
+  shared: null,
   loading: false,
   error: null,
 })
@@ -36,28 +47,35 @@ export function useCli() {
   /** Cache-first load — paint localStorage immediately, fetch when stale or forced. */
   async function load(opts?: { refresh?: boolean }) {
     const force = !!opts?.refresh
+    // A response that lands after a sign-out or account switch belongs to nobody on screen.
+    const user = userId.value
 
-    const cached = readCliCache(userId.value)
+    const cached = readCliCache(user)
     if (cached) {
       state.devices = cached.devices
       state.providers = cached.providers
+      state.shared = cached.shared ?? null
       state.loading = false
     } else if (!state.devices) {
       state.loading = true
     }
 
-    if (!force && isCliCacheFresh(userId.value)) {
+    // An entry written before shared CLI providers existed has no `shared` list: fetch it.
+    if (!force && cached?.shared && isCliCacheFresh(user)) {
       state.loading = false
       return
     }
 
     state.error = null
     try {
-      const [devices, providers] = await Promise.all([listCliDevices(), listCliProviders()])
+      const [devices, { providers, shared }] = await Promise.all([listCliDevices(), listCliProviders()])
+      if (userId.value !== user) return
       state.devices = devices
       state.providers = providers
-      writeCliCache(userId.value, { devices, providers })
+      state.shared = shared
+      writeCliCache(user, { devices, providers, shared })
     } catch (e) {
+      if (userId.value !== user) return
       state.error = e instanceof Error ? e.message : "Failed to load CLI devices"
       // keep cache on failure
     } finally {

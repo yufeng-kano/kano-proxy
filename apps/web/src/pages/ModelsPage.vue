@@ -35,7 +35,7 @@ import SectionNav from "@/components/ui/SectionNav.vue"
 import type { SectionItem } from "@/components/ui/SectionNav.vue"
 import TextInput from "@/components/ui/TextInput.vue"
 import { useAuth } from "@/composables/useAuth"
-import { useCli } from "@/composables/useCli"
+import { reachableSharedCli, useCli } from "@/composables/useCli"
 import { reachableShared, useCustomProviders } from "@/composables/useCustomProviders"
 import { PROVIDER_NAME_KEY, useI18n } from "@/i18n"
 import { listModels } from "@/services/api"
@@ -181,7 +181,22 @@ const groups = computed<ModelGroup[]>(() => {
     })
   }
 
-  // 5. Defensively, a prefix matching neither a builtin nor a known endpoint
+  // 5. The same for CLI providers shared with the viewer.
+  for (const sp of reachableSharedCli(cli.state.shared)) {
+    if (seen.has(sp.slug)) continue
+    seen.add(sp.slug)
+    out.push({
+      key: sp.slug,
+      name: sp.name,
+      blurb: `${sp.slug}/*`,
+      formatBadge: formatLabel(sp.format),
+      sharedBy: t("providers.account.shared", { owner: sp.share.ownerLabel }),
+      models: byPrefix.get(sp.slug) ?? [],
+      error: metaFor(sp.slug)?.error ?? null,
+    })
+  }
+
+  // 6. Defensively, a prefix matching neither a builtin nor a known endpoint
   // (a stale cache right after a deletion) so its models still render.
   for (const [key, list] of byPrefix) {
     if (seen.has(key)) continue

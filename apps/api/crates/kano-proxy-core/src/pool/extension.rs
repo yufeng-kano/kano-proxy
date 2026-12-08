@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use http::HeaderMap;
 
-use crate::db::{AccountRow, CustomProviderRow};
+use crate::db::{AccountRow, CliProviderRow, CustomProviderRow};
 use crate::providers::{AccountUsage, ProviderId, UsageWindow};
 use crate::routing::types::RoutingCandidate;
 use crate::AppState;
@@ -36,6 +36,19 @@ pub struct SharedCustomProvider {
     /// The owner's `custom_providers` row.
     pub provider: CustomProviderRow,
     /// Its one `upstream_accounts` row; keeps the owner's `user_id`.
+    pub account: AccountRow,
+    pub share: ShareInfo,
+    /// Filled only when asked for with `usage: true`; routing never asks.
+    pub usage: Option<AccountUsage>,
+}
+
+/// One other user's CLI provider, offered to a viewer (docs/cloud-edition.md § "Pool extension"
+/// "Shared CLI providers"). Addressed by the owner's slug; dispatched down the owner's tunnel.
+#[derive(Debug, Clone)]
+pub struct SharedCliProvider {
+    /// The owner's `cli_providers` row.
+    pub provider: CliProviderRow,
+    /// Its one internal `upstream_accounts` row; keeps the owner's `user_id`.
     pub account: AccountRow,
     pub share: ShareInfo,
     /// Filled only when asked for with `usage: true`; routing never asks.
@@ -82,11 +95,18 @@ pub struct SharedLabel {
 pub trait PoolExtension: Send + Sync {
     /// Rows the viewer may borrow for one builtin provider: the unpinned pool, and the row a pinned
     /// target names when it is not one of the viewer's own (docs/providers.md § Model groups);
-    /// custom endpoints go through [`PoolExtension::list_shared_custom`], CLI providers are never shared.
+    /// custom endpoints go through [`PoolExtension::list_shared_custom`], CLI providers through
+    /// [`PoolExtension::list_shared_cli`].
     async fn list_shared(&self, cx: &AppState, viewer_user_id: &str, provider: ProviderId, options: ListSharedOptions) -> anyhow::Result<Vec<SharedAccount>>;
     /// Custom endpoints other users share with the viewer, every slug at most once. Consulted
     /// only after the viewer's own builtin/custom/CLI namespace missed, so an own slug shadows it.
     async fn list_shared_custom(&self, _cx: &AppState, _viewer_user_id: &str, _options: ListSharedOptions) -> anyhow::Result<Vec<SharedCustomProvider>> {
+        Ok(Vec::new())
+    }
+    /// CLI providers other users share with the viewer, every slug at most once across this list
+    /// and [`PoolExtension::list_shared_custom`]. Consulted only after the viewer's own namespace
+    /// and the shared endpoints missed.
+    async fn list_shared_cli(&self, _cx: &AppState, _viewer_user_id: &str, _options: ListSharedOptions) -> anyhow::Result<Vec<SharedCliProvider>> {
         Ok(Vec::new())
     }
     /// Every candidate attempt, own or shared.
@@ -126,6 +146,19 @@ pub async fn shared_custom_providers(cx: &AppState, viewer_user_id: &str, option
     }
 }
 
+/// [`PoolExtension::list_shared_cli`] as every core display reader sees it, with the same
+/// error rule as [`shared_custom_providers`].
+pub async fn shared_cli_providers(cx: &AppState, viewer_user_id: &str, options: ListSharedOptions) -> Vec<SharedCliProvider> {
+    let Some(ext) = cx.pool_extension() else { return Vec::new() };
+    match ext.list_shared_cli(cx, viewer_user_id, options).await {
+        Ok(shared) => shared,
+        Err(error) => {
+            tracing::error!(%error, "pool extension list_shared_cli failed");
+            Vec::new()
+        }
+    }
+}
+
 /// Whose eyes an upstream response's headers reach, decided per served candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderAudience {
@@ -134,8 +167,9 @@ pub enum HeaderAudience {
     /// A borrowed builtin row: the owner's account budget and identity are dropped
     /// ([`borrower_safe_headers`]).
     BorrowedBuiltin,
-    /// A borrowed custom endpoint: an arbitrary gateway (LiteLLM, nginx, a CDN) whose headers
-    /// may locate or identify it, so nothing passes but what reading the body needs.
+    /// A borrowed custom endpoint or CLI provider: an arbitrary gateway (LiteLLM, nginx, a CDN)
+    /// or local server whose headers may locate or identify it, so nothing passes but what
+    /// reading the body needs.
     BorrowedCustom,
 }
 
@@ -196,6 +230,7 @@ pub(crate) mod test_support {
     use sqlx::PgPool;
 
     use super::*;
+    use crate::db::cli::{insert_cli_provider, NewCliProvider};
     use crate::db::custom_providers::{insert_custom_provider, NewCustomProvider};
     use crate::pool::StoredCredential;
 
@@ -236,11 +271,37 @@ pub(crate) mod test_support {
         SharedCustomProvider { provider, account, share: share_info(), usage: None }
     }
 
+    /// `owner_id` registers one CLI provider that reported `models`, with its internal account
+    /// row, returned the way an edition would lend it.
+    pub(crate) async fn owner_cli(pool: &PgPool, owner_id: &str, slug: &str, format: &str, models: &[&str]) -> SharedCliProvider {
+        let models_json = serde_json::json!(models).to_string();
+        let provider = insert_cli_provider(
+            pool,
+            NewCliProvider {
+                user_id: owner_id,
+                device_id: None,
+                slug,
+                name: &format!("{slug} box"),
+                format,
+                models_json: Some(&models_json),
+                model_filter_json: None,
+            },
+        )
+        .await
+        .expect("insert owner cli provider")
+        .expect("under the cap");
+        let account = crate::db::test_support::insert_account(pool, owner_id, slug, &StoredCredential::default()).await;
+        SharedCliProvider { provider, account, share: share_info(), usage: None }
+    }
+
     /// Lends `shared` to every viewer (or fails when `fail`), and admits every attempt with a
     /// lease that records how it settled.
     #[derive(Default)]
     pub(crate) struct SharedCustomExtension {
         pub shared: Mutex<Vec<SharedCustomProvider>>,
+        /// CLI providers lent to every viewer through `list_shared_cli`.
+        pub cli: Mutex<Vec<SharedCliProvider>>,
+        /// `list_shared_custom` and `list_shared_cli` fail instead.
         pub fail: bool,
         /// Builtin rows lent to every viewer through `list_shared`.
         pub accounts: Mutex<Vec<SharedAccount>>,
@@ -250,6 +311,8 @@ pub(crate) mod test_support {
         pub account_calls: Mutex<Vec<ProviderId>>,
         /// `options.usage` of every `list_shared_custom` call.
         pub list_calls: Mutex<Vec<bool>>,
+        /// `options.usage` of every `list_shared_cli` call.
+        pub cli_calls: Mutex<Vec<bool>>,
         /// `(account id, share is set, custom row is set)` of every reserved candidate.
         pub reserved: Mutex<Vec<(String, bool, bool)>>,
         pub settled: Arc<Mutex<Vec<LeaseOutcome>>>,
@@ -258,6 +321,10 @@ pub(crate) mod test_support {
     impl SharedCustomExtension {
         pub(crate) fn lending(shared: Vec<SharedCustomProvider>) -> Arc<Self> {
             Arc::new(Self { shared: Mutex::new(shared), ..Default::default() })
+        }
+
+        pub(crate) fn lending_cli(cli: Vec<SharedCliProvider>) -> Arc<Self> {
+            Arc::new(Self { cli: Mutex::new(cli), ..Default::default() })
         }
     }
 
@@ -301,6 +368,17 @@ pub(crate) mod test_support {
             let mut shared = self.shared.lock().unwrap().clone();
             if !options.usage {
                 // Routing never asks for usage, so it never gets any.
+                shared.iter_mut().for_each(|s| s.usage = None);
+            }
+            Ok(shared)
+        }
+        async fn list_shared_cli(&self, _: &AppState, _: &str, options: ListSharedOptions) -> anyhow::Result<Vec<SharedCliProvider>> {
+            self.cli_calls.lock().unwrap().push(options.usage);
+            if self.fail {
+                anyhow::bail!("extension store unreachable");
+            }
+            let mut shared = self.cli.lock().unwrap().clone();
+            if !options.usage {
                 shared.iter_mut().for_each(|s| s.usage = None);
             }
             Ok(shared)

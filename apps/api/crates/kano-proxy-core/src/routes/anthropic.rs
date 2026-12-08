@@ -1074,6 +1074,79 @@ mod provider_shape_tests {
         assert!(row.bench_until.is_some(), "the owner's account is benched");
     }
 
+    /// A CLI provider another user shares (docs/cloud-edition.md § "Pool extension" "Shared CLI
+    /// providers") sends the borrower's request down the **owner's** tunnel, reserved and settled
+    /// like a shared endpoint, the local server's headers reduced to `content-type`; with the
+    /// owner's agent gone it is benched `offline` on the owner's row.
+    #[tokio::test]
+    async fn a_shared_cli_provider_dispatches_down_the_owners_tunnel() {
+        use crate::pool::extension::test_support::{owner_cli, SharedCustomExtension};
+        use crate::pool::extension::LeaseOutcome;
+        use crate::tunnel::mux::{MuxMessage, OutFrame};
+        use crate::tunnel::protocol::{encode_binary_frame, CliProviderFormat, BODY_KIND_RESPONSE};
+        use crate::tunnel::registry::{ConnectParams, SocketCommand};
+        use bytes::Bytes;
+        use std::sync::Arc;
+
+        let ext = Arc::new(SharedCustomExtension::default());
+        let Some(f) = super::super::resolve_request::test_support::fixture_with_extension(ext.clone()).await else {
+            return skip_without_db();
+        };
+        let owner = crate::db::test_support::insert_user(f.state.pool(), "owner@example.com").await;
+        let lent = owner_cli(f.state.pool(), &owner.id, "team-box", "anthropic", &["qwen3"]).await;
+        ext.cli.lock().unwrap().push(lent.clone());
+        let (conn, mut rx) = f.state.tunnels().connect(ConnectParams {
+            user_id: owner.id.clone(),
+            provider_id: lent.provider.id.clone(),
+            slug: lent.provider.slug.clone(),
+            format: CliProviderFormat::Anthropic,
+            token_exp_ms: crate::app::now_ms() + 60_000,
+        });
+        let body = json!({ "model": "team-box/qwen3", "max_tokens": 16, "messages": [{ "role": "user", "content": "hi" }] });
+
+        let request = tokio::spawn(f.router().oneshot(f.post("/anthropic/v1/messages", body.clone())));
+        let req = loop {
+            match rx.recv().await.expect("the owner's agent gets the request") {
+                SocketCommand::Frame(OutFrame::Text(text)) => {
+                    let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    if frame["t"] == "req" {
+                        break frame;
+                    }
+                }
+                _ => continue,
+            }
+        };
+        assert_eq!(req["path"], "/v1/messages");
+        let id = req["id"].as_u64().unwrap();
+        let answer = json!({ "id": "msg_1", "type": "message", "role": "assistant", "content": [], "usage": { "input_tokens": 3, "output_tokens": 1 } });
+        conn.mux()
+            .handle_message(MuxMessage::Text(
+                json!({ "t": "res", "id": id, "status": 200, "headers": { "content-type": "application/json", "server": "owner-box.local" } }).to_string(),
+            ))
+            .await;
+        conn.mux()
+            .handle_message(MuxMessage::Binary(Bytes::from(encode_binary_frame(id as u32, BODY_KIND_RESPONSE, answer.to_string().as_bytes()))))
+            .await;
+        conn.mux().handle_message(MuxMessage::Text(json!({ "t": "res_end", "id": id }).to_string())).await;
+        let response = request.await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get("server").is_none(), "the owner's local server stays hidden");
+        assert_eq!(*ext.reserved.lock().unwrap(), [(lent.account.id.clone(), true, false)]);
+        assert_eq!(*ext.settled.lock().unwrap(), [LeaseOutcome::Consumed]);
+        let rows = f.logs(1).await;
+        assert_eq!(rows[0]["user_id"], f.user.id.as_str());
+        assert_eq!(rows[0]["provider"], "team-box");
+        assert_eq!(rows[0]["account_id"], lent.account.id.as_str());
+
+        // The owner's agent goes away: the owner's row is benched offline and the lease released.
+        f.state.tunnels().close(&lent.provider.id);
+        let response = f.router().oneshot(f.post("/anthropic/v1/messages", body)).await.unwrap();
+        assert!(!response.status().is_success());
+        assert_eq!(*ext.settled.lock().unwrap(), [LeaseOutcome::Consumed, LeaseOutcome::Released]);
+        let row = crate::db::accounts::get_account(f.state.pool(), &owner.id, &lent.account.id).await.unwrap().unwrap();
+        assert_eq!(row.bench_reason.as_deref(), Some("offline"));
+    }
+
     /// A group target pinned to a teammate's shared builtin account (docs/providers.md § Model
     /// groups "Account pinning") goes ahead of the caller's own row when the group says so, and
     /// carries the share like a borrowed pool row: reserved as shared, the owner's credential.

@@ -23,7 +23,7 @@ use crate::pool::extension::ListSharedOptions;
 use crate::providers::registry::get_adapter;
 use crate::providers::types::UpstreamModel;
 use crate::providers::{ProviderId, PROVIDERS};
-use crate::routing::candidates::{custom_provider_adapter, viewer_shared_custom};
+use crate::routing::candidates::{custom_provider_adapter, viewer_shared_cli, viewer_shared_custom};
 use crate::utils::custom_provider::parse_manual_models;
 use crate::AppState;
 
@@ -282,6 +282,20 @@ pub async fn list_models_for_user(cx: &AppState, user_id: &str, opts: ListModels
             section.error = Some(SHARED_MODELS_ERROR.to_string());
         }
         sections.push(section);
+    }
+
+    // CLI providers shared with the viewer: the owner's stored report under the owner's expose
+    // filter, exactly the section the owner reads. Nothing is fetched, so no error can leak.
+    for shared in viewer_shared_cli(cx, user_id, ListSharedOptions::default()).await.unwrap_or_default() {
+        if shared.shadowed {
+            continue;
+        }
+        let row = shared.provider.provider;
+        let models = exposed_cli_models(row.models_json.as_deref(), row.model_filter_json.as_deref())
+            .into_iter()
+            .map(|id| CatalogModel::new(&row.slug, &UpstreamModel { id, display_name: None }))
+            .collect();
+        sections.push(ProviderModelsSection::fresh(&row.slug, models, None));
     }
 
     // Model groups are deliberately absent here: each group is its own endpoint whose
@@ -560,6 +574,47 @@ mod tests {
         assert_eq!(ids(&out.models, "laptop"), ["laptop/a", "laptop/c"]);
         let section = section(&out.providers, "laptop").unwrap();
         assert_eq!(section.error, None);
+    }
+
+    /// A CLI provider lent by a pool extension lists the owner's stored report under the owner's
+    /// expose filter, unless the viewer's own slug shadows it.
+    #[tokio::test]
+    async fn a_shared_cli_provider_lists_the_owners_exposed_report() {
+        use crate::pool::extension::test_support::owner_cli;
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let owner = crate::db::test_support::insert_user(&pool, "owner@example.com").await;
+        let lent = owner_cli(&pool, &owner.id, "team-box", "openai", &["a", "b", "c"]).await;
+        sqlx::query("UPDATE cli_providers SET model_filter_json = $1 WHERE id = $2")
+            .bind(json!(["a", "c"]).to_string())
+            .bind(&lent.provider.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let lent = crate::pool::extension::SharedCliProvider {
+            provider: crate::db::cli::get_cli_provider_by_id(&pool, &owner.id, &lent.provider.id).await.unwrap().unwrap(),
+            ..lent
+        };
+        let state = crate::pool::extension::test_support::state_with_extension(
+            pool,
+            MockTransport::new(),
+            crate::pool::extension::test_support::SharedCustomExtension::lending_cli(vec![lent]),
+        );
+        let user = seed_user(state.pool()).await;
+
+        let out = list_models_for_user(&state, &user, ListModelsOptions::default()).await;
+        assert_eq!(ids(&out.models, "team-box"), ["team-box/a", "team-box/c"]);
+
+        sqlx::query(
+            "INSERT INTO cli_providers (id, user_id, slug, name, format, sort_order, created_at, updated_at)
+             VALUES ('cli_own', $1, 'team-box', 'mine', 'openai', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        )
+        .bind(&user)
+        .execute(state.pool())
+        .await
+        .unwrap();
+        let out = list_models_for_user(&state, &user, ListModelsOptions::default()).await;
+        assert!(ids(&out.models, "team-box").is_empty(), "a shadowed share lists nothing; the own section is empty");
+        assert_eq!(out.providers.iter().filter(|p| p.provider == "team-box").count(), 1);
     }
 
     #[tokio::test]

@@ -242,7 +242,8 @@ async fn validate_models(
     // store never blocks a group made of the caller's own providers. When it is asked, its
     // error propagates: a 500, never a misleading 400 on a valid shared slug.
     if validated.is_err() && missed_own.load(Ordering::Relaxed) {
-        let shared: HashSet<String> = lookup.all(state, user_id).await?.iter().map(|s| s.provider.slug.clone()).collect();
+        let mut shared: HashSet<String> = lookup.custom(state, user_id).await?.iter().map(|s| s.provider.slug.clone()).collect();
+        shared.extend(lookup.cli(state, user_id).await?.iter().map(|s| s.provider.slug.clone()));
         let any_prefix = |prefix: &str| ProviderId::parse(prefix).is_some() || own.contains(prefix) || shared.contains(prefix);
         validated = validate_group_models(models, &any_prefix, &resolve_account, stored).await;
         if let Some(error) = take_failure() {
@@ -1086,6 +1087,25 @@ mod tests {
         let json = body_json(send(&state, "GET", "/api/model-groups", &cookie, None).await).await;
         assert_eq!(json["groups"].as_array().unwrap().len(), 2);
         assert_eq!(ext.list_calls.lock().unwrap().len(), before + 1);
+    }
+
+    #[tokio::test]
+    async fn a_target_may_name_a_shared_cli_slug_but_never_pin_its_row() {
+        use crate::pool::extension::test_support::owner_cli;
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let owner = insert_user(&pool, "owner@example.com").await;
+        let lent = owner_cli(&pool, &owner.id, "team-box", "openai", &["qwen3"]).await;
+        let ext = SharedCustomExtension::lending_cli(vec![lent.clone()]);
+        let state = state_with_extension(pool, MockTransport::new(), ext);
+        let (_, cookie) = signed_in(&state, "borrower@example.com").await;
+        let models = |targets: Value| json!([{ "name": "qwen", "targets": targets }]);
+
+        let response =
+            create_group(&state, &cookie, json!({ "name": "Shared", "slug": "shared-box", "models": models(json!(["team-box/qwen3"])) })).await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let pinned = json!([{ "model": "team-box/qwen3", "account_id": lent.account.id }]);
+        let response = create_group(&state, &cookie, json!({ "name": "Pinned", "slug": "pinned-box", "models": models(pinned) })).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

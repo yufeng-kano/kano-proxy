@@ -15,10 +15,12 @@ use crate::crypto::cli_tokens::{new_pairing_code, sha256_hex_str};
 use crate::db::accounts::{list_accounts, update_account_identity, AccountIdentity};
 use crate::db::keys::key_counts_by_device;
 use crate::db::cli::{
-    approve_login_request, delete_login_request, get_cli_provider_by_id, get_login_request, list_cli_devices,
-    rename_cli_device, rename_cli_provider, revoke_cli_device, CliLoginRequestRow,
+    approve_login_request, delete_login_request, exposed_cli_models, get_cli_provider_by_id, get_login_request,
+    list_cli_devices, rename_cli_device, rename_cli_provider, revoke_cli_device, CliLoginRequestRow,
 };
 use crate::http::errors::{admin_error as error, internal_error, not_found};
+use crate::pool::extension::ListSharedOptions;
+use crate::routing::candidates::{viewer_shared_cli, ViewerSharedCli};
 use crate::utils::custom_provider::validate_name;
 use crate::AppState;
 
@@ -90,11 +92,43 @@ async fn revoke_device(State(state): State<AppState>, session: SessionUser, Path
     Json(json!({ "ok": true })).into_response()
 }
 
+/// One CLI provider another user shares with the caller (docs/cloud-edition.md § "Pool
+/// extension" "Shared CLI providers"): what a borrower may see, never the owner's device name
+/// or the JSON of their custom request fields.
+fn shared_item(state: &AppState, shared: &ViewerSharedCli) -> Value {
+    let (row, account) = (&shared.provider.provider, &shared.provider.account);
+    json!({
+        "id": row.id,
+        "slug": row.slug,
+        "name": row.name,
+        "format": row.format,
+        "connected": state.tunnels().is_connected(&row.id),
+        "account_id": account.id,
+        "models": exposed_cli_models(row.models_json.as_deref(), row.model_filter_json.as_deref()),
+        "models_updated_at": row.models_updated_at,
+        "share": {
+            "teamId": shared.provider.share.team_id,
+            "teamName": shared.provider.share.team_name,
+            "ownerLabel": shared.provider.share.owner_label,
+        },
+        "usage": shared.provider.usage.as_ref().map(|u| json!({ "windows": u.windows })),
+        "shadowed": shared.shadowed,
+        "strip_fast_mode": account.strip_fast_mode,
+        "strip_claude_code_line": account.strip_claude_code_line,
+        "force_cache_ttl_1h": account.force_cache_ttl_1h,
+        "has_request_body": crate::proxy::request_edits::parse_request_body_json(account.request_body_json.as_deref()).is_some(),
+    })
+}
+
 async fn list_providers(State(state): State<AppState>, session: SessionUser) -> Response {
-    match list_cli_provider_items(&state, &session.user.id).await {
-        Ok(providers) => Json(json!({ "providers": providers })).into_response(),
-        Err(_) => internal_error(),
-    }
+    let (Ok(providers), Ok(shared)) = (
+        list_cli_provider_items(&state, &session.user.id).await,
+        viewer_shared_cli(&state, &session.user.id, ListSharedOptions { usage: true }).await,
+    ) else {
+        return internal_error();
+    };
+    let shared: Vec<Value> = shared.iter().map(|s| shared_item(&state, s)).collect();
+    Json(json!({ "providers": providers, "shared": shared })).into_response()
 }
 
 async fn rename_provider(
@@ -352,6 +386,79 @@ mod tests {
         assert_eq!(provider["device_name"], "my-mac");
         assert_eq!(provider["connected"], false);
         assert_eq!(provider["models"], serde_json::json!(["llama3"]));
+    }
+
+    /// A CLI provider lent by a pool extension (docs/cloud-edition.md § "Pool extension" "Shared
+    /// CLI providers") is listed under `shared` with what a borrower may see: never the owner's
+    /// device name or custom request fields, and nothing a borrower could write through.
+    #[tokio::test]
+    async fn the_list_carries_shared_cli_providers_without_the_owners_device_or_request_fields() {
+        use crate::pool::extension::test_support::{owner_cli, state_with_extension, SharedCustomExtension};
+        use crate::providers::UsageWindow;
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let owner = insert_user(&pool, "owner@example.com").await;
+        let viewer = insert_user(&pool, "viewer@example.com").await;
+        let mut lent = owner_cli(&pool, &owner.id, "team-box", "anthropic", &["qwen3", "llama3"]).await;
+        sqlx::query("UPDATE upstream_accounts SET strip_fast_mode = TRUE, request_body_json = '{\"seed\":7}' WHERE id = $1")
+            .bind(&lent.account.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        lent.account = crate::db::accounts::get_account(&pool, &owner.id, &lent.account.id).await.unwrap().unwrap();
+        lent.usage = Some(crate::providers::AccountUsage {
+            windows: vec![UsageWindow {
+                label: "Cap".into(),
+                utilization: Some(25.0),
+                resets_at: None,
+                value: None,
+                scope: None,
+                window_seconds: None,
+            }],
+            show_credits: false,
+        });
+        let ext = SharedCustomExtension::lending_cli(vec![lent.clone()]);
+        let state = state_with_extension(pool, MockTransport::new(), ext.clone());
+
+        let cookie = cookie_for(&state, &viewer.id).await;
+        let json = body_json(send(&state, request("GET", "/api/cli/providers", &cookie, None)).await).await;
+        assert_eq!(json["providers"], serde_json::json!([]));
+        let shared = &json["shared"][0];
+        let mut keys: Vec<&str> = shared.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "account_id", "connected", "force_cache_ttl_1h", "format", "has_request_body", "id", "models", "models_updated_at", "name",
+                "shadowed", "share", "slug", "strip_claude_code_line", "strip_fast_mode", "usage",
+            ]
+        );
+        assert_eq!(shared["slug"], "team-box");
+        assert_eq!(shared["account_id"], lent.account.id);
+        assert_eq!(shared["models"], serde_json::json!(["qwen3", "llama3"]));
+        assert_eq!(shared["connected"], false);
+        assert_eq!(shared["share"]["ownerLabel"], "owner@example.com");
+        assert_eq!(shared["usage"]["windows"][0]["label"], "Cap");
+        assert_eq!(shared["shadowed"], false);
+        assert_eq!(shared["strip_fast_mode"], true, "the owner's request edits, which are the ones that apply");
+        assert_eq!(shared["has_request_body"], true);
+        assert_eq!(*ext.cli_calls.lock().unwrap(), [true], "the page asks for the edition's bars");
+
+        // Every write is the owner's: the borrower's rename and delete find nothing.
+        let uri = format!("/api/cli/providers/{}", lent.provider.id);
+        let rename = send(&state, request("PATCH", &uri, &cookie, Some(serde_json::json!({ "name": "Mine now" })))).await;
+        assert_eq!(rename.status(), StatusCode::NOT_FOUND);
+        assert_eq!(send(&state, request("DELETE", &uri, &cookie, None)).await.status(), StatusCode::NOT_FOUND);
+
+        // The viewer's own provider of that slug shadows it.
+        insert_cli_provider(
+            state.pool(),
+            NewCliProvider { user_id: &viewer.id, device_id: None, slug: "team-box", name: "Mine", format: "openai", models_json: None, model_filter_json: None },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let json = body_json(send(&state, request("GET", "/api/cli/providers", &cookie, None)).await).await;
+        assert_eq!(json["shared"][0]["shadowed"], true);
     }
 
     #[tokio::test]

@@ -25,6 +25,7 @@ import type {
   ChangelogResponse,
   CliDevice,
   CliProvider,
+  SharedCliProvider,
   CustomProvidersResponse,
   LogsResponse,
   ModelGroup,
@@ -291,7 +292,8 @@ export function writeModelGroupsCache(
  * as one paint. Names, slugs, model ids and timestamps only; tokens never
  * reach the browser at all (docs/cli.md).
  */
-type CliCachePayload = { devices: CliDevice[]; providers: CliProvider[] }
+/** `shared` is missing from an entry written before shared CLI providers existed. */
+type CliCachePayload = { devices: CliDevice[]; providers: CliProvider[]; shared?: SharedCliProvider[] }
 
 export function readCliCache(userId: string | null | undefined): CliCachePayload | null {
   if (!userId) return null

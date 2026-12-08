@@ -236,6 +236,7 @@ export const en = {
   "logs.picker.kind.endpoint": "API endpoint",
   "logs.picker.kind.cli": "CLI tunnel",
   "logs.picker.kind.shared": "Shared API endpoint",
+  "logs.picker.kind.sharedCli": "Shared CLI tunnel",
   // Rows: the alias names what the client sent, the arrow what it ran.
   "logs.noAliasRow": "no alias",
   // Columns control.
