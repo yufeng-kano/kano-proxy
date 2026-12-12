@@ -16,5 +16,6 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState::builder(config, pool.clone()).tunnels(tunnel_registry_for(pool)).build();
     // Daily at 03:17 UTC: retention, then the price table refresh.
     spawn_scheduler(state.clone(), None);
-    serve(addr, build_router(state, Extensions::default())).await
+    let tunnels = state.tunnels().clone();
+    serve(addr, build_router(state, Extensions::default()), tunnels).await
 }

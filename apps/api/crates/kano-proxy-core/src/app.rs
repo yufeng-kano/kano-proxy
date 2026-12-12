@@ -182,14 +182,37 @@ fn spa_service(dir: PathBuf) -> ServeDir<ServeFile> {
     ServeDir::new(dir).append_index_html_on_directories(true).fallback(ServeFile::new(index))
 }
 
+/// How long a shutdown lets tunnelled requests finish before cutting them: inside
+/// docker's default 10 s stop grace, so the `1012` close frames go out before a
+/// `SIGKILL` could (docs/cli.md § The tunnel registry, "Server restarts").
+const TUNNEL_DRAIN_DEADLINE: Duration = Duration::from_secs(8);
+
 /// Binds `addr` and serves `router` until SIGINT/SIGTERM, so editions need no direct
-/// dependency on the HTTP stack.
-pub async fn serve(addr: std::net::SocketAddr, router: Router) -> anyhow::Result<()> {
+/// dependency on the HTTP stack. The signal also drains `tunnels`: the upgraded
+/// sockets are not connections graceful shutdown waits for, so without the drain
+/// they would die with the process and their CLIs would see a network failure.
+pub async fn serve(addr: std::net::SocketAddr, router: Router, tunnels: TunnelRegistry) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "listening");
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = stop_tx.send(true);
+    });
+    let mut drain_stop = stop_rx.clone();
+    let drain = tokio::spawn(async move {
+        if drain_stop.wait_for(|stop| *stop).await.is_ok() {
+            tunnels.drain(TUNNEL_DRAIN_DEADLINE).await;
+        }
+    });
+    let mut serve_stop = stop_rx;
     axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            let _ = serve_stop.wait_for(|stop| *stop).await;
+        })
         .await?;
+    // The runtime ends with this function: the tunnels hear `1012` first.
+    let _ = drain.await;
     Ok(())
 }
 

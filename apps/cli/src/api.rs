@@ -92,15 +92,31 @@ pub fn client() -> reqwest::Client {
         .expect("reqwest client builds")
 }
 
+/// A non-2xx answer from the server, with the `error` its JSON body carried, if any.
+#[derive(Debug)]
+pub struct ServerAnswer {
+    status: reqwest::StatusCode,
+    error: Option<String>,
+}
+
+impl std::fmt::Display for ServerAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.error {
+            Some(error) => write!(f, "server said ({}): {error}", self.status),
+            None => write!(f, "server answered {}", self.status),
+        }
+    }
+}
+
+impl std::error::Error for ServerAnswer {}
+
 fn api_error(status: reqwest::StatusCode, body: &str) -> anyhow::Error {
     #[derive(Deserialize)]
     struct Err1 {
         error: String,
     }
-    match serde_json::from_str::<Err1>(body) {
-        Ok(e) => anyhow!("server said ({status}): {}", e.error),
-        Err(_) => anyhow!("server answered {status}"),
-    }
+    let error = serde_json::from_str::<Err1>(body).ok().map(|e| e.error);
+    anyhow::Error::new(ServerAnswer { status, error })
 }
 
 async fn post_json<T: for<'de> Deserialize<'de>>(
@@ -433,6 +449,20 @@ pub fn is_server_answer(e: &anyhow::Error) -> bool {
     })
 }
 
+/// Whether the same call may succeed if made again: the server could not be reached, or
+/// it answered that it is down, overloaded or slow (`5xx`, `408`, `429`) — what a server
+/// restart looks like from here. A 401, any other answer and every local failure are not.
+pub fn is_transient(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<reqwest::Error>().is_some_and(|err| !err.is_builder())
+            || c.downcast_ref::<ServerAnswer>().is_some_and(|answer| {
+                answer.status.is_server_error()
+                    || answer.status == reqwest::StatusCode::REQUEST_TIMEOUT
+                    || answer.status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            })
+    })
+}
+
 /// Require a signed-in device, with a uniform message.
 pub fn require_signed_in(state: &State) -> Result<()> {
     if !state.signed_in() {
@@ -444,6 +474,32 @@ pub fn require_signed_in(state: &State) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_unreachable_or_struggling_server_is_transient() {
+        let answer = |code: u16, body: &str| api_error(reqwest::StatusCode::from_u16(code).unwrap(), body);
+        for code in [500, 502, 503, 504, 408, 429] {
+            assert!(is_transient(&answer(code, "")), "{code}");
+        }
+        // A context on top, as fresh_access_token adds, keeps the answer readable.
+        assert!(is_transient(&answer(502, "<html>").context("refresh failed")));
+        for code in [400, 401, 403, 404] {
+            assert!(!is_transient(&answer(code, r#"{"error":"nope"}"#)), "{code}");
+        }
+        assert!(!is_transient(&anyhow!("could not persist the rotated refresh token")));
+        // The wording other commands match on is unchanged.
+        assert!(is_auth_rejection(&answer(401, r#"{"error":"invalid refresh token"}"#)));
+        assert!(is_server_answer(&answer(503, "")));
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_server_is_transient() {
+        // A port that was just freed: nothing listens, so the connect is refused at once.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let url = format!("http://127.0.0.1:{port}/cli/v1/token");
+        let err = send_text(client().post(&url), &url).await.unwrap_err();
+        assert!(is_transient(&err), "{err:#}");
+    }
 
     #[test]
     fn normalizes_base_urls() {

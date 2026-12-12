@@ -23,7 +23,7 @@ use crate::db::cli::{
     CliProviderRow,
 };
 use crate::pool::bench::clear_bench;
-use crate::tunnel::registry::{ConnectObserver, ModelsSink, TunnelRegistry};
+use crate::tunnel::registry::{ConnectObserver, ModelsSink, TunnelRegistry, STARTUP_GRACE};
 use crate::AppState;
 
 /// Persists `cli_providers.models_json` / `models_updated_at` (docs/cli.md § Model
@@ -66,9 +66,10 @@ async fn clear_provider_bench(pool: &PgPool, user_id: &str, slug: &str) -> Resul
 }
 
 /// The tunnel registry an edition passes to `AppState::builder().tunnels(...)`,
-/// with its two database callbacks attached.
+/// with its two database callbacks attached and the startup grace counting from now.
 pub fn tunnel_registry_for(pool: PgPool) -> TunnelRegistry {
     TunnelRegistry::new()
+        .with_startup_grace(STARTUP_GRACE)
         .with_models_sink(Arc::new(DbModelsSink { pool: pool.clone() }))
         .with_connect_observer(Arc::new(BenchClearObserver { pool }))
 }

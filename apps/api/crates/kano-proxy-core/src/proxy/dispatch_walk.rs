@@ -349,13 +349,13 @@ async fn should_fail_over_for_response(
     headers: &http::HeaderMap,
 ) -> bool {
     // Agent-tunnel fault (docs/cli.md § Failover semantics): infrastructure failure between the
-    // tunnel and the CLI — always the next candidate; only `offline` benches (60s), and
-    // reconnect clears that bench.
+    // tunnel and the CLI — the next candidate, except for `restarting`; only `offline` benches
+    // (60s), and reconnect clears that bench.
     if let Some(fault) = agent_fault_verdict(headers) {
         if let Some(bench_ms) = fault.bench_ms {
             persist_bench(cx, candidate, bench_ms, &fault.reason).await;
         }
-        return true;
+        return fault.failover;
     }
     if is_edge_timeout_status(status) {
         if persist_edge_timeout_strike(cx, candidate).await {

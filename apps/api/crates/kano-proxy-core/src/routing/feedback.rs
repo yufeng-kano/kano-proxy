@@ -114,16 +114,19 @@ pub fn penalty_for_outcome(
 
 /// Agent-tunnel fault classification (docs/cli.md § Failover semantics): a response carrying
 /// `x-tunnel-fault` never reached the local server, so it must degrade the route, never account
-/// state — every fault fails over; only `offline` benches the provider's internal account row,
-/// for 60s, so a group under traffic is not paying a tunnel round-trip per request while a
-/// laptop is closed. A response marked `x-tunnel-upstream` is a real local answer and takes the
-/// normal penalty table above.
+/// state — every fault but `restarting` fails over; only `offline` benches the provider's
+/// internal account row, for 60s, so a group under traffic is not paying a tunnel round-trip per
+/// request while a laptop is closed. `restarting` goes back to the client: the process is about
+/// to exit, so a failover could start a paid upstream call it cannot finish, while the client's
+/// retry lands on the next process. A response marked `x-tunnel-upstream` is a real local answer
+/// and takes the normal penalty table above.
 pub const TUNNEL_OFFLINE_COOLDOWN_MS: i64 = 60_000;
 
-/// Present only for a fault; `failover` is implicit (every verdict fails over).
+/// Present only for a fault.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TunnelFaultVerdict {
     pub bench_ms: Option<i64>,
+    pub failover: bool,
     pub reason: String,
 }
 
@@ -133,7 +136,8 @@ pub fn agent_fault_verdict(headers: &HeaderMap) -> Option<TunnelFaultVerdict> {
     }
     let reason = headers.get(TUNNEL_FAULT_HEADER)?.to_str().ok().filter(|s| !s.is_empty())?.to_string();
     let bench_ms = (reason == "offline").then_some(TUNNEL_OFFLINE_COOLDOWN_MS);
-    Some(TunnelFaultVerdict { bench_ms, reason })
+    let failover = reason != "restarting";
+    Some(TunnelFaultVerdict { bench_ms, failover, reason })
 }
 
 #[cfg(test)]
@@ -284,15 +288,21 @@ mod tests {
     }
 
     #[test]
-    fn agent_faults_fail_over_and_only_offline_benches() {
+    fn agent_faults_fail_over_but_restarting_and_only_offline_benches() {
         assert_eq!(agent_fault_verdict(&HeaderMap::new()), None);
         assert_eq!(
             agent_fault_verdict(&headers(&[(TUNNEL_FAULT_HEADER, "offline")])),
-            Some(TunnelFaultVerdict { bench_ms: Some(TUNNEL_OFFLINE_COOLDOWN_MS), reason: "offline".into() })
+            Some(TunnelFaultVerdict { bench_ms: Some(TUNNEL_OFFLINE_COOLDOWN_MS), failover: true, reason: "offline".into() })
         );
         assert_eq!(
             agent_fault_verdict(&headers(&[(TUNNEL_FAULT_HEADER, "timeout")])),
-            Some(TunnelFaultVerdict { bench_ms: None, reason: "timeout".into() })
+            Some(TunnelFaultVerdict { bench_ms: None, failover: true, reason: "timeout".into() })
+        );
+        // A server restart cut the request: no bench, since the CLI is on its way back, and no
+        // failover from a process about to exit; the client's retry reaches the next one.
+        assert_eq!(
+            agent_fault_verdict(&headers(&[(TUNNEL_FAULT_HEADER, "restarting")])),
+            Some(TunnelFaultVerdict { bench_ms: None, failover: false, reason: "restarting".into() })
         );
         // A real local answer is never a fault, whatever else the headers say.
         assert_eq!(
