@@ -51,7 +51,7 @@ const CODEX_RESPONSES_URL: &str = "https://chatgpt.com/backend-api/codex/respons
 /// The Codex TUI identity every `/codex/responses` call advertises; the version tracks
 /// [`CODEX_CLIENT_VERSION`] (asserted in this module's tests).
 const CODEX_USER_AGENT: &str =
-    "codex-tui/0.165.0 (Mac OS 26.5.0; arm64) iTerm.app/3.6.10 (codex-tui; 0.165.0)";
+    "codex-tui/0.177.3 (Mac OS 26.5.0; arm64) iTerm.app/3.6.10 (codex-tui; 0.177.3)";
 const CODEX_ORIGINATOR: &str = "codex-tui";
 
 // ---------------------------------------------------------------------------
