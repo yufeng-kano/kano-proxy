@@ -9,7 +9,7 @@
 //! CLIs to come back before calling a provider offline. Persistence and the
 //! reconnect bench clear are callbacks — this module never writes SQL.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -123,6 +123,8 @@ struct RegistryInner {
     grace_until: tokio::time::Instant,
     /// Set once the server is shutting down: no socket is kept from then on.
     draining: AtomicBool,
+    /// The providers the drain closed: their CLIs are on their way to the next process.
+    drained: Mutex<HashSet<String>>,
     models: Option<Arc<dyn ModelsSink>>,
     observer: Option<Arc<dyn ConnectObserver>>,
     first_res_timeout: Duration,
@@ -148,6 +150,7 @@ impl TunnelRegistry {
                 connected: tokio::sync::Notify::new(),
                 grace_until: tokio::time::Instant::now(),
                 draining: AtomicBool::new(false),
+                drained: Mutex::new(HashSet::new()),
                 models: None,
                 observer: None,
                 first_res_timeout: Duration::from_millis(FIRST_RES_TIMEOUT_MS),
@@ -233,6 +236,7 @@ impl TunnelRegistry {
 
         // An upgrade that finished after the drain began is told the same as the rest.
         if self.inner.draining.load(Ordering::SeqCst) {
+            self.inner.drained.lock().expect("tunnel lock").insert(params.provider_id.clone());
             self.close_connection(&connection, CLOSE_SERVICE_RESTART, "service_restart");
         }
 
@@ -283,11 +287,18 @@ impl TunnelRegistry {
     /// Server shutdown (docs/cli.md § The tunnel registry, "Server restarts"): closes
     /// every socket `1012 service_restart` so its CLI reconnects at once. An idle socket
     /// closes now, a busy one when its last request finishes, and one still busy at
-    /// `deadline` faults what is open `restarting`. From the start, a request for a
-    /// provider without a socket faults `restarting` too, and a socket that connects is
-    /// closed at once. Returns once the close frames are written, or `DRAIN_FLUSH` later.
+    /// `deadline` faults what is open `restarting`. From the start no new request is
+    /// opened (see [`Self::proxy`]), and a socket that connects is closed at once.
+    /// Returns once the close frames are written, or `DRAIN_FLUSH` later.
     pub async fn drain(&self, deadline: Duration) {
-        self.inner.draining.store(true, Ordering::SeqCst);
+        {
+            // Under the connections lock, so no connect slips between the flag and the list.
+            let connections = self.inner.connections.lock().expect("tunnel lock");
+            self.inner.draining.store(true, Ordering::SeqCst);
+            self.inner.drained.lock().expect("tunnel lock").extend(connections.keys().cloned());
+        }
+        // A request waiting out the startup grace stops waiting: no socket will be kept.
+        self.inner.connected.notify_waiters();
         let deadline = tokio::time::Instant::now() + deadline;
         let mut closed = Vec::new();
         loop {
@@ -335,13 +346,17 @@ impl TunnelRegistry {
         headers: &HeaderMap,
         body: Option<ByteStream>,
     ) -> Result<UpstreamResponse, TunnelFault> {
-        let connection = match self.live_connection(provider_id).await {
-            Some(connection) => connection,
-            // The drain closed it: the CLI is on its way to the next process, so no bench.
-            None if self.inner.draining.load(Ordering::SeqCst) => {
-                return Err(TunnelFault::new(TunnelFaultReason::Restarting))
-            }
-            None => return Err(TunnelFault::new(TunnelFaultReason::Offline)),
+        let connection = self.live_connection(provider_id).await;
+        // Shutting down: a busy socket finishes only the work it already had, so nothing
+        // new is cut at the deadline. A provider the drain closed is on its way to the next
+        // process (`restarting`: no bench, no failover); one with no CLI before the
+        // shutdown stays `offline`, as it was.
+        if self.inner.draining.load(Ordering::SeqCst) {
+            let drained = self.inner.drained.lock().expect("tunnel lock").contains(provider_id);
+            return Err(TunnelFault::new(if drained { TunnelFaultReason::Restarting } else { TunnelFaultReason::Offline }));
+        }
+        let Some(connection) = connection else {
+            return Err(TunnelFault::new(TunnelFaultReason::Offline));
         };
         if !is_allowed_path(connection.params.format, path) {
             return Err(TunnelFault::new(TunnelFaultReason::Protocol));
@@ -359,16 +374,19 @@ impl TunnelRegistry {
     }
 
     /// The provider's socket. Within the startup grace an absent one is waited for,
-    /// since its CLI is most likely reconnecting after this process started.
+    /// since its CLI is most likely reconnecting after this process started. `None`
+    /// at once while draining.
     async fn live_connection(&self, provider_id: &str) -> Option<Arc<Connection>> {
         loop {
-            // Registered before the lookup, so a connect in between still wakes it.
+            // Registered before the checks, so a connect or a drain in between still wakes it.
             let connected = self.inner.connected.notified();
+            if self.inner.draining.load(Ordering::SeqCst) {
+                return None;
+            }
             if let Some(connection) = self.inner.connections.lock().expect("tunnel lock").get(provider_id).cloned() {
                 return Some(connection);
             }
-            // A draining process will not keep a socket that connects now.
-            if self.inner.draining.load(Ordering::SeqCst) || tokio::time::Instant::now() >= self.inner.grace_until {
+            if tokio::time::Instant::now() >= self.inner.grace_until {
                 return None;
             }
             let _ = tokio::time::timeout_at(self.inner.grace_until, connected).await;
@@ -755,7 +773,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn once_draining_a_missing_socket_is_restarting_and_a_late_connect_is_closed() {
+    async fn once_draining_a_busy_socket_takes_no_new_request() {
+        let registry = TunnelRegistry::new();
+        let (_conn, mut rx) = registry.connect(params("p1", 60_000));
+        let first = open(&registry);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let draining = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.drain(Duration::from_millis(300)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(registry.is_connected("p1"), "still busy with the first request");
+        // A second request is refused up front rather than started and cut at the deadline.
+        assert_eq!(open(&registry).await.unwrap().err().map(|f| f.reason), Some(TunnelFaultReason::Restarting));
+        assert_eq!(controls(&drain(&mut rx), "req").len(), 1);
+        assert_eq!(first.await.unwrap().err().map(|f| f.reason), Some(TunnelFaultReason::Restarting));
+        draining.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn once_draining_a_drained_provider_is_restarting_and_a_late_connect_is_closed() {
         let registry = TunnelRegistry::new();
         let (_conn, rx) = registry.connect(params("p1", 60_000));
         let draining = tokio::spawn({
@@ -765,6 +802,12 @@ mod tests {
         write_until_close(rx).await;
         // Not `offline`: that would bench the provider in the database for the next process.
         assert_eq!(open(&registry).await.unwrap().err().map(|f| f.reason), Some(TunnelFaultReason::Restarting));
+        // A provider whose CLI was gone before the shutdown stays offline, failover and all.
+        let never = {
+            let registry = registry.clone();
+            tokio::spawn(async move { registry.proxy("p3", &Method::POST, "/chat/completions", &HeaderMap::new(), None).await })
+        };
+        assert_eq!(never.await.unwrap().err().map(|f| f.reason), Some(TunnelFaultReason::Offline));
 
         let (_late, mut late_rx) = registry.connect(params("p2", 60_000));
         let sent = drain(&mut late_rx);
@@ -801,6 +844,18 @@ mod tests {
         let started = tokio::time::Instant::now();
         assert_eq!(open(&registry).await.unwrap().err().map(|f| f.reason), Some(TunnelFaultReason::Offline));
         assert!(started.elapsed() < Duration::from_millis(100));
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_in_the_startup_grace_ends_the_wait_without_a_restarting_fault() {
+        let registry = TunnelRegistry::new().with_startup_grace(Duration::from_secs(5));
+        let waiting = open(&registry);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        registry.drain(Duration::from_millis(10)).await;
+        // The provider had no socket when the shutdown came: `offline`, at once, as after
+        // the grace, rather than a wait that ends on a socket being closed.
+        let fault = tokio::time::timeout(Duration::from_secs(1), waiting).await.expect("not held to the grace");
+        assert_eq!(fault.unwrap().err().map(|f| f.reason), Some(TunnelFaultReason::Offline));
     }
 
     #[test]

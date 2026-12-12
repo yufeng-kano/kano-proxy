@@ -1148,14 +1148,16 @@ mod provider_shape_tests {
     }
 
     /// While the server shuts down (docs/cli.md § The tunnel registry, "Server restarts") a
-    /// request for a CLI provider goes back to the client as `restarting`: no failover to the
-    /// group's next target, a paid call the exiting process might not finish, and no bench that
-    /// the next process would read.
+    /// request for a CLI provider whose socket the drain closed goes back to the client as
+    /// `restarting`: no failover to the group's next target, a paid call the exiting process
+    /// might not finish, and no bench that the next process would read.
     #[tokio::test]
     async fn a_draining_tunnel_answers_without_failover_or_bench() {
         use crate::db::model_groups::{insert_model_group, replace_group_models, GroupModelInput, GroupTarget};
         use crate::pool::extension::test_support::owner_cli;
         use crate::pool::StoredCredential;
+        use crate::tunnel::protocol::CliProviderFormat;
+        use crate::tunnel::registry::ConnectParams;
 
         let Some(f) = fixture().await else { return skip_without_db() };
         let mine = owner_cli(f.state.pool(), &f.user.id, "my-box", "anthropic", &["qwen3"]).await;
@@ -1177,6 +1179,16 @@ mod provider_shape_tests {
         .await
         .unwrap();
 
+        // The agent was up when the shutdown began; its receiver goes with it, as a socket
+        // writer's does once the close frame is out.
+        let (_conn, rx) = f.state.tunnels().connect(ConnectParams {
+            user_id: f.user.id.clone(),
+            provider_id: mine.provider.id.clone(),
+            slug: mine.provider.slug.clone(),
+            format: CliProviderFormat::Anthropic,
+            token_exp_ms: crate::app::now_ms() + 60_000,
+        });
+        drop(rx);
         f.state.tunnels().drain(std::time::Duration::from_millis(10)).await;
         let body = json!({ "model": "m", "max_tokens": 16, "messages": [{ "role": "user", "content": "hi" }] });
         let response = f.router().oneshot(f.post("/g/box/anthropic/v1/messages", body)).await.unwrap();

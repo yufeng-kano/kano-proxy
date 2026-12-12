@@ -97,8 +97,9 @@ fn sanitize_models_report(slug: &str, models: Vec<String>) -> Vec<String> {
 
 /// When to dial again (docs/cli.md § Runtime behavior): full-jitter exponential
 /// backoff 1 s → 60 s, started over by every socket that stayed up `STABLE_AFTER`,
-/// and a 0.5–1.5 s cadence for two minutes after such a socket heard that the
-/// server is restarting.
+/// and a 0.5–1.5 s cadence for two minutes after a socket heard that the server is
+/// restarting. A server that keeps saying so gets that window once, until a socket
+/// stays up again.
 struct ReconnectSchedule {
     backoff: Duration,
     restart_until: Option<Instant>,
@@ -113,11 +114,16 @@ impl ReconnectSchedule {
     /// apart must not add up to a 60 s wait, so a socket that stayed up starts the backoff
     /// over; after `1012` the new process is starting, so it is looked for often.
     fn socket_ended(&mut self, connected_at: Option<Instant>, server_restarting: bool) {
-        if !connected_at.is_some_and(|at| at.elapsed() >= STABLE_AFTER) {
-            return;
+        if stayed_up(connected_at) {
+            self.backoff = BACKOFF_FIRST;
+            self.restart_until = None;
         }
-        self.backoff = BACKOFF_FIRST;
-        self.restart_until = server_restarting.then(|| Instant::now() + RESTART_WINDOW);
+        // Any socket that got its `hello`, so a CLI started just before a deploy gets the
+        // window too. Armed once: `restart_until` stays set after it runs out, until a
+        // socket stays up again.
+        if server_restarting && connected_at.is_some() && self.restart_until.is_none() {
+            self.restart_until = Some(Instant::now() + RESTART_WINDOW);
+        }
     }
 
     fn next_wait(&mut self) -> Duration {
@@ -133,6 +139,12 @@ impl ReconnectSchedule {
     }
 }
 
+/// Whether a socket that got its `hello` at `connected_at` was up long enough to
+/// prove the server works.
+fn stayed_up(connected_at: Option<Instant>) -> bool {
+    connected_at.is_some_and(|at| at.elapsed() >= STABLE_AFTER)
+}
+
 /// How a socket ended. `connected_at`: when it got its `hello`, if it did.
 #[derive(Debug, PartialEq, Eq)]
 enum SocketOutcome {
@@ -140,7 +152,8 @@ enum SocketOutcome {
     Retry { connected_at: Option<Instant> },
     /// The server is restarting (1012).
     ServerRestart { connected_at: Option<Instant> },
-    /// Refresh the token and reconnect immediately (4003).
+    /// Refresh the token and reconnect: at once after a socket that stayed up, after the
+    /// backoff otherwise (4003).
     RefreshAndRetry { connected_at: Option<Instant> },
     /// Another `start` took this provider over (4001) — stop, don't fight it.
     Replaced,
@@ -189,7 +202,11 @@ pub async fn run_provider(
             Ok(SocketOutcome::RefreshAndRetry { connected_at }) => {
                 force_refresh = true;
                 schedule.socket_ended(connected_at, false);
-                continue;
+                // A token expiring on schedule closes a socket that was up for most of an
+                // hour. A 4003 right after `hello` again and again must not dial in a loop.
+                if stayed_up(connected_at) {
+                    continue;
+                }
             }
             // run_socket returns Err only for terminal conditions (401 on
             // connect, protocol-version mismatch) — retrying those forever
@@ -621,11 +638,31 @@ mod tests {
         let mut schedule = backed_off();
         schedule.socket_ended(Some(Instant::now()), false);
         assert_eq!(schedule.backoff, BACKOFF_CAP);
-        // A server that keeps saying it is restarting gets no short cadence either.
-        schedule.socket_ended(Some(Instant::now()), true);
-        assert_eq!(schedule.restart_until, None);
         schedule.socket_ended(None, false);
         assert_eq!(schedule.backoff, BACKOFF_CAP);
+        // A 1012 before `hello` is not a server known to be restarting.
+        schedule.socket_ended(None, true);
+        assert_eq!(schedule.restart_until, None);
+    }
+
+    #[test]
+    fn a_restarting_server_gets_one_short_window_until_a_socket_stays_up() {
+        let mut schedule = backed_off();
+        // A CLI started just before a deploy hears 1012 seconds after `hello`.
+        schedule.socket_ended(Some(Instant::now()), true);
+        let wait = schedule.next_wait();
+        assert!(wait >= Duration::from_millis(500) && wait < Duration::from_millis(1500), "{wait:?}");
+        // The window runs out and the server still closes every socket right after
+        // `hello`: the backoff, never a second window.
+        let ran_out = Instant::now();
+        schedule.restart_until = Some(ran_out);
+        schedule.socket_ended(Some(Instant::now()), true);
+        assert_eq!(schedule.restart_until, Some(ran_out));
+        assert_eq!(schedule.backoff, BACKOFF_CAP);
+        // A socket that stayed up earns the next restart its own window.
+        schedule.socket_ended(up_for(STABLE_AFTER), true);
+        assert!(schedule.restart_until.is_some_and(|until| until > Instant::now()));
+        assert_eq!(schedule.backoff, BACKOFF_FIRST);
     }
 
     #[test]
