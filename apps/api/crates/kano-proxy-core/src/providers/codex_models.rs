@@ -18,8 +18,8 @@ const CODEX_MODELS_ENDPOINT: &str = "https://chatgpt.com/backend-api/codex/model
 /// The one Codex CLI version every chatgpt.com call advertises. `/codex/models` filters its
 /// catalog by `client_version` — an old pin silently hides models the account can already
 /// use, so bump this when a new model fails to appear. Track npm `@openai/codex` latest.
-pub const CODEX_CLIENT_VERSION: &str = "0.165.0";
-const CODEX_USER_AGENT: &str = "codex_cli_rs/0.165.0 (Mac OS 26.3.1; arm64) iTerm.app/3.6.9";
+pub const CODEX_CLIENT_VERSION: &str = "0.177.3";
+const CODEX_USER_AGENT: &str = "codex_cli_rs/0.177.3 (Mac OS 26.3.1; arm64) iTerm.app/3.6.9";
 
 /// Public catalog mirrors, tried in order when the live endpoint is bot-walled.
 const CODEX_MODEL_MIRROR_URLS: [&str; 2] = [

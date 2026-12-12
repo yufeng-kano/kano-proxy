@@ -14,7 +14,7 @@ use crate::AppState;
 use super::types::UsageWindow;
 
 /// The CLI identity, version tracking [`super::codex_models::CODEX_CLIENT_VERSION`].
-const CODEX_CLI_UA: &str = "codex_cli_rs/0.165.0";
+const CODEX_CLI_UA: &str = "codex_cli_rs/0.177.3";
 const CODEX_BASE: &str = "https://chatgpt.com/backend-api";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
