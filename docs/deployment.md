@@ -13,7 +13,7 @@ docker compose up -d --build
 
 Point `DOMAIN`'s DNS at the machine and open port 80 and 443 to it. Caddy obtains the certificate itself once the name resolves to the machine. The server applies its migrations at start, so an empty database is ready by the time it listens.
 
-If you already run a reverse proxy, delete the `caddy` service and send `/api/*`, `/openai/*`, `/anthropic/*`, `/g/*`, `/cli/v1/*` and `/health` to the server on `:8787` and everything else to the web app on `:80` (`/cli/authorize` is a page of the web app and must stay with it, which the `/cli/v1/` prefix leaves alone). Do not buffer responses and allow long idle gaps: model streams and the CLI tunnel are long-lived connections.
+If you already run a reverse proxy, delete the `caddy` service and send `/api/*`, `/openai/*`, `/anthropic/*`, `/g/*`, `/cli/v1/*` and `/health` to the server on `:8787` and everything else to the web app on `:80` (`/cli/authorize` is a page of the web app and must stay with it, which the `/cli/v1/` prefix leaves alone). Do not buffer responses and allow long idle gaps: model streams and the CLI tunnel are long-lived connections. Have it hold a request for a while when the server does not answer, instead of failing it at once: while an update restarts the server, the CLI tunnels reconnect and clients keep calling, and a held request lands on the new process the moment it listens (the shipped Caddyfile waits up to 15 s with `lb_try_duration`; [cli.md](./cli.md) § The tunnel registry, "Server restarts"). Keep that wait under 20 s, the CLI's token-refresh timeout: a refresh the proxy delivers after the CLI gave up on it rotates a token the CLI never receives, and the CLI's retry then revokes the device ([cli.md](./cli.md) § Device auth).
 
 ## Domains
 

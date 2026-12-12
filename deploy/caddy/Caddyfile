@@ -9,8 +9,15 @@
 	handle @api {
 		# Model streams and the CLI tunnel are long-lived: never buffer the response,
 		# and a ten-minute idle gap is normal on a quiet stream.
+		# While an update restarts the server, hold each request (CLI tunnel reconnects
+		# included) until the new process listens, instead of answering 502. Caddy retries
+		# only a request the server never received (or a GET), so no POST runs twice.
+		# Keep it under the CLI's 20 s token-refresh timeout: a refresh held longer could be
+		# delivered after the CLI gave up on it, and the CLI's retry would then present a
+		# superseded token, which revokes the device (docs/cli.md § Device auth).
 		reverse_proxy api:8787 {
 			flush_interval -1
+			lb_try_duration 15s
 			transport http {
 				read_timeout 30m
 				write_timeout 30m

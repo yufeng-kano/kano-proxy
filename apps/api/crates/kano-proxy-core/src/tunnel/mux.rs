@@ -140,8 +140,8 @@ impl TunnelMux {
         }
     }
 
-    #[cfg(test)]
-    fn inflight_count(&self) -> usize {
+    /// Requests open on this socket.
+    pub(crate) fn inflight_count(&self) -> usize {
         self.inner.pending.lock().expect("mux lock").len()
     }
 

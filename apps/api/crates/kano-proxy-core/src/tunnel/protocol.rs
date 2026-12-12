@@ -28,6 +28,9 @@ pub const CLOSE_REPLACED: u16 = 4001;
 pub const CLOSE_TOKEN_EXPIRED: u16 = 4003;
 /// Retryable server-side failure (e.g. a models-report write); released CLIs treat 4008 as retryable.
 pub const CLOSE_RETRY: u16 = 4008;
+/// The standard "Service Restart" code: the server is shutting down and a new process
+/// follows. Released CLIs treat any close they do not know as retryable.
+pub const CLOSE_SERVICE_RESTART: u16 = 1012;
 
 /// Agent-reported catalog bounds mirror the custom manual-list rules (docs/cli.md § Model catalog).
 const MAX_REPORTED_MODELS: usize = 100;
@@ -69,6 +72,8 @@ pub enum TunnelFaultReason {
     Busy,
     Timeout,
     Replaced,
+    /// The server's own shutdown cut the request; the CLI comes back to the next process.
+    Restarting,
     TooLarge,
     Protocol,
 }
@@ -80,6 +85,7 @@ impl TunnelFaultReason {
             TunnelFaultReason::Busy => "busy",
             TunnelFaultReason::Timeout => "timeout",
             TunnelFaultReason::Replaced => "replaced",
+            TunnelFaultReason::Restarting => "restarting",
             TunnelFaultReason::TooLarge => "too_large",
             TunnelFaultReason::Protocol => "protocol",
         }

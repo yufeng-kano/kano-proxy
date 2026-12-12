@@ -1,9 +1,12 @@
 //! The long-running tunnel (docs/cli.md § Runtime behavior): one WebSocket
 //! per registered provider, protocol v1, streaming both directions
 //! chunk-for-chunk with no whole-body buffering. Reconnects forever on
-//! network failures (1s → 60s full-jitter backoff); `4003` refreshes the
-//! token silently; `4001` drops the provider (another `start` owns it); a
-//! failed refresh / 401 exits with a message to run `kano-proxy login` again.
+//! network failures (1s → 60s full-jitter backoff, started over by every
+//! socket that stayed up 30 s); `1012` (the server is restarting) on such a
+//! socket reconnects on a short cadence; `4003` refreshes the token silently; `4001` drops the
+//! provider (another `start` owns it). A refresh that could not reach the
+//! server is retried like the socket; a 401 exits with a message to run
+//! `kano-proxy login` again.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,13 +24,20 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::api;
 use crate::protocol::{
     decode_binary, encode_binary, encode_control, is_allowed_path, parse_control, ControlFrame,
-    TUNNEL_PROTO, BODY_KIND_REQUEST, BODY_KIND_RESPONSE, CLOSE_REPLACED, CLOSE_TOKEN_EXPIRED,
-    MAX_CHUNK_BYTES,
+    TUNNEL_PROTO, BODY_KIND_REQUEST, BODY_KIND_RESPONSE, CLOSE_REPLACED, CLOSE_SERVICE_RESTART,
+    CLOSE_TOKEN_EXPIRED, MAX_CHUNK_BYTES,
 };
 use crate::state::{ProviderState, StateFile};
 
 const HEARTBEAT: Duration = Duration::from_secs(30);
 const ACCESS_TOKEN_REUSE: Duration = Duration::from_secs(50 * 60);
+const BACKOFF_FIRST: Duration = Duration::from_secs(1);
+const BACKOFF_CAP: Duration = Duration::from_secs(60);
+/// How long after `1012` the short cadence lasts: a deploy restarts the server in seconds.
+const RESTART_WINDOW: Duration = Duration::from_secs(120);
+/// A socket up this long proves the server works: its end starts the backoff over. One the
+/// server drops right after `hello` keeps the backoff growing instead.
+const STABLE_AFTER: Duration = Duration::from_secs(30);
 
 /// Shared access-token cache: one rotation serves every provider socket until
 /// it nears expiry. `force_refresh` is the 4003 path.
@@ -85,11 +95,53 @@ fn sanitize_models_report(slug: &str, models: Vec<String>) -> Vec<String> {
     out
 }
 
+/// When to dial again (docs/cli.md § Runtime behavior): full-jitter exponential
+/// backoff 1 s → 60 s, started over by every socket that stayed up `STABLE_AFTER`,
+/// and a 0.5–1.5 s cadence for two minutes after such a socket heard that the
+/// server is restarting.
+struct ReconnectSchedule {
+    backoff: Duration,
+    restart_until: Option<Instant>,
+}
+
+impl ReconnectSchedule {
+    fn new() -> Self {
+        Self { backoff: BACKOFF_FIRST, restart_until: None }
+    }
+
+    /// A socket ended, `connected_at` being when it got its `hello`. Disconnects hours
+    /// apart must not add up to a 60 s wait, so a socket that stayed up starts the backoff
+    /// over; after `1012` the new process is starting, so it is looked for often.
+    fn socket_ended(&mut self, connected_at: Option<Instant>, server_restarting: bool) {
+        if !connected_at.is_some_and(|at| at.elapsed() >= STABLE_AFTER) {
+            return;
+        }
+        self.backoff = BACKOFF_FIRST;
+        self.restart_until = server_restarting.then(|| Instant::now() + RESTART_WINDOW);
+    }
+
+    fn next_wait(&mut self) -> Duration {
+        if self.restart_until.is_some_and(|until| Instant::now() < until) {
+            return Duration::from_millis(500 + jitter_ms(1000));
+        }
+        // Full jitter inside the documented 1s → 60s cap: uniform in
+        // (0, backoff], never backoff + jitter (which could double the
+        // cap during a long outage).
+        let cap_ms = self.backoff.as_millis() as u64;
+        self.backoff = (self.backoff * 2).min(BACKOFF_CAP);
+        Duration::from_millis(250 + jitter_ms(cap_ms.saturating_sub(250)))
+    }
+}
+
+/// How a socket ended. `connected_at`: when it got its `hello`, if it did.
+#[derive(Debug, PartialEq, Eq)]
 enum SocketOutcome {
     /// Reconnect after backoff (network failure, unexpected close).
-    Retry,
+    Retry { connected_at: Option<Instant> },
+    /// The server is restarting (1012).
+    ServerRestart { connected_at: Option<Instant> },
     /// Refresh the token and reconnect immediately (4003).
-    RefreshAndRetry,
+    RefreshAndRetry { connected_at: Option<Instant> },
     /// Another `start` took this provider over (4001) — stop, don't fight it.
     Replaced,
     /// Clean shutdown requested.
@@ -103,46 +155,57 @@ pub async fn run_provider(
     concurrency: usize,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
-    let mut backoff = Duration::from_secs(1);
+    let mut schedule = ReconnectSchedule::new();
     let mut force_refresh = false;
     loop {
         if shutdown.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let token = match tokens.get(force_refresh).await {
-            Ok(t) => t,
+        let outcome = match tokens.get(force_refresh).await {
+            Ok(token) => {
+                force_refresh = false;
+                run_socket(&file, &provider, &token, concurrency, &shutdown).await
+            }
+            // The server was unreachable or restarting when the refresh came due —
+            // during a deploy it is down exactly as long as the socket is, so the
+            // refresh waits for the same reconnect (docs/cli.md § Runtime behavior).
+            Err(e) if api::is_transient(&e) => {
+                eprintln!("[{}] token refresh failed ({e:#})", provider.slug);
+                Ok(SocketOutcome::Retry { connected_at: None })
+            }
             Err(e) => {
                 // A rejected refresh is terminal: the device was revoked or
                 // unregistered. Retrying cannot help (docs/cli.md).
                 return Err(anyhow!("{}: sign-in rejected ({e:#}) — run `kano-proxy login` again", provider.slug));
             }
         };
-        force_refresh = false;
 
-        match run_socket(&file, &provider, &token, concurrency, &shutdown).await {
+        match outcome {
             Ok(SocketOutcome::Shutdown) => return Ok(()),
             Ok(SocketOutcome::Replaced) => {
                 eprintln!("[{}] replaced by another `kano-proxy start` — dropping this provider", provider.slug);
                 return Ok(());
             }
-            Ok(SocketOutcome::RefreshAndRetry) => {
+            Ok(SocketOutcome::RefreshAndRetry { connected_at }) => {
                 force_refresh = true;
-                backoff = Duration::from_secs(1);
+                schedule.socket_ended(connected_at, false);
+                continue;
             }
             // run_socket returns Err only for terminal conditions (401 on
             // connect, protocol-version mismatch) — retrying those forever
             // would just hide the message the user needs to act on.
             Err(e) => return Err(anyhow!("{}: {e}", provider.slug)),
-            Ok(SocketOutcome::Retry) => {
-                // Full jitter inside the documented 1s → 60s cap: uniform in
-                // (0, backoff], never backoff + jitter (which could double the
-                // cap during a long outage).
-                let cap_ms = backoff.as_millis() as u64;
-                let wait = Duration::from_millis(250 + jitter_ms(cap_ms.saturating_sub(250)));
-                eprintln!("[{}] disconnected — reconnecting in {:.0?}", provider.slug, wait);
-                tokio::time::sleep(wait).await;
-                backoff = (backoff * 2).min(Duration::from_secs(60));
+            Ok(SocketOutcome::ServerRestart { connected_at }) => {
+                eprintln!("[{}] server restarting", provider.slug);
+                schedule.socket_ended(connected_at, true);
             }
+            Ok(SocketOutcome::Retry { connected_at }) => schedule.socket_ended(connected_at, false),
+        }
+        let wait = schedule.next_wait();
+        eprintln!("[{}] reconnecting in {:.0?}", provider.slug, wait);
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = wait_for_shutdown(&shutdown) => return Ok(()),
         }
     }
 }
@@ -179,7 +242,7 @@ async fn run_socket(
         }
         Err(e) => {
             eprintln!("[{}] connect failed: {e}", provider.slug);
-            return Ok(SocketOutcome::Retry);
+            return Ok(SocketOutcome::Retry { connected_at: None });
         }
     };
     let (mut sink, mut source) = stream.split();
@@ -274,17 +337,18 @@ async fn read_loop(
     http: &reqwest::Client,
     shutdown: &Arc<AtomicBool>,
 ) -> Result<SocketOutcome> {
+    let mut connected_at = None;
     loop {
         let msg = tokio::select! {
             msg = source.next() => msg,
             _ = wait_for_shutdown(shutdown) => return Ok(SocketOutcome::Shutdown),
         };
         let Some(msg) = msg else {
-            return Ok(SocketOutcome::Retry);
+            return Ok(SocketOutcome::Retry { connected_at });
         };
         let msg = match msg {
             Ok(m) => m,
-            Err(_) => return Ok(SocketOutcome::Retry),
+            Err(_) => return Ok(SocketOutcome::Retry { connected_at }),
         };
         match msg {
             Message::Text(text) => {
@@ -300,6 +364,7 @@ async fn read_loop(
                             ));
                         }
                         eprintln!("[{}] connected (proto {proto})", slug);
+                        connected_at = Some(Instant::now());
                     }
                     ControlFrame::Req { id, method, path, headers } => {
                         spawn_request(provider, id, method, path, headers, out_tx, registry, semaphore, http).await;
@@ -343,8 +408,9 @@ async fn read_loop(
                 let code = frame.as_ref().map(|f| u16::from(f.code)).unwrap_or(1000);
                 return Ok(match code {
                     CLOSE_REPLACED => SocketOutcome::Replaced,
-                    CLOSE_TOKEN_EXPIRED => SocketOutcome::RefreshAndRetry,
-                    _ => SocketOutcome::Retry,
+                    CLOSE_TOKEN_EXPIRED => SocketOutcome::RefreshAndRetry { connected_at },
+                    CLOSE_SERVICE_RESTART => SocketOutcome::ServerRestart { connected_at },
+                    _ => SocketOutcome::Retry { connected_at },
                 });
             }
             _ => {}
@@ -477,4 +543,171 @@ async fn spawn_request(
     });
 
     inflight.insert(id, InflightRequest { body_tx: Some(body_tx), abort: handle.abort_handle() });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    use crate::state::State;
+
+    fn provider() -> ProviderState {
+        ProviderState {
+            id: "cliprov_1".into(),
+            slug: "my-mac".into(),
+            format: "openai".into(),
+            target: "http://127.0.0.1:9/v1".into(),
+            target_key: None,
+            expose: vec![],
+        }
+    }
+
+    fn hello() -> Message {
+        Message::Text(encode_control(&ControlFrame::Hello { proto: TUNNEL_PROTO, slug: "my-mac".into() }))
+    }
+
+    fn close(code: u16) -> Message {
+        Message::Close(Some(CloseFrame { code: CloseCode::from(code), reason: "".into() }))
+    }
+
+    /// What the read loop makes of a socket that delivers `frames` and then ends.
+    async fn outcome_of(frames: Vec<Message>) -> SocketOutcome {
+        let mut source = futures_util::stream::iter(frames.into_iter().map(Ok));
+        let (out_tx, _out_rx) = mpsc::channel(8);
+        let registry: Registry = Arc::new(Mutex::new(HashMap::new()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        read_loop(&provider(), &mut source, &out_tx, &registry, &Arc::new(Semaphore::new(1)), &api::client(), &shutdown)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_service_restart_close_reads_as_a_server_restart() {
+        let outcome = outcome_of(vec![hello(), close(CLOSE_SERVICE_RESTART)]).await;
+        assert!(matches!(outcome, SocketOutcome::ServerRestart { connected_at: Some(_) }), "{outcome:?}");
+    }
+
+    #[tokio::test]
+    async fn a_socket_that_ends_says_whether_it_had_connected() {
+        assert!(matches!(outcome_of(vec![hello()]).await, SocketOutcome::Retry { connected_at: Some(_) }));
+        assert!(matches!(outcome_of(vec![hello(), close(1011)]).await, SocketOutcome::Retry { connected_at: Some(_) }));
+        assert_eq!(outcome_of(vec![]).await, SocketOutcome::Retry { connected_at: None });
+    }
+
+    fn up_for(duration: Duration) -> Option<Instant> {
+        Instant::now().checked_sub(duration)
+    }
+
+    /// A schedule whose backoff has grown to the cap.
+    fn backed_off() -> ReconnectSchedule {
+        let mut schedule = ReconnectSchedule::new();
+        for _ in 0..10 {
+            assert!(schedule.next_wait() <= BACKOFF_CAP);
+        }
+        assert_eq!(schedule.backoff, BACKOFF_CAP);
+        schedule
+    }
+
+    #[test]
+    fn a_socket_that_stayed_up_starts_the_backoff_over() {
+        let mut schedule = backed_off();
+        schedule.socket_ended(up_for(STABLE_AFTER), false);
+        assert!(schedule.next_wait() < BACKOFF_FIRST);
+    }
+
+    #[test]
+    fn a_socket_the_server_drops_right_after_hello_keeps_the_backoff_growing() {
+        let mut schedule = backed_off();
+        schedule.socket_ended(Some(Instant::now()), false);
+        assert_eq!(schedule.backoff, BACKOFF_CAP);
+        // A server that keeps saying it is restarting gets no short cadence either.
+        schedule.socket_ended(Some(Instant::now()), true);
+        assert_eq!(schedule.restart_until, None);
+        schedule.socket_ended(None, false);
+        assert_eq!(schedule.backoff, BACKOFF_CAP);
+    }
+
+    #[test]
+    fn a_server_restart_retries_on_the_short_cadence_then_backs_off_from_the_start() {
+        let mut schedule = backed_off();
+        schedule.socket_ended(up_for(Duration::from_secs(3600)), true);
+        for _ in 0..50 {
+            let wait = schedule.next_wait();
+            assert!(wait >= Duration::from_millis(500) && wait < Duration::from_millis(1500), "{wait:?}");
+        }
+        // The window passed with no server: the ordinary backoff, from 1 s.
+        schedule.restart_until = Some(Instant::now());
+        assert!(schedule.next_wait() < BACKOFF_FIRST);
+        assert_eq!(schedule.backoff, BACKOFF_FIRST * 2);
+    }
+
+    /// A server on loopback that answers every request with `status` and counts them.
+    fn stub_server(status: &'static str) -> (String, Arc<AtomicUsize>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        std::thread::spawn(move || {
+            for mut socket in listener.incoming().flatten() {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0u8; 4096];
+                let _ = std::io::Read::read(&mut socket, &mut request);
+                let answer = format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                let _ = std::io::Write::write_all(&mut socket, answer.as_bytes());
+            }
+        });
+        (base_url, hits)
+    }
+
+    fn signed_in_state(name: &str, base_url: String) -> (Arc<StateFile>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("kano-proxy-tunnel-{name}-{}", std::process::id()));
+        let file = StateFile::new(dir.join("state.json"));
+        file.save(&State {
+            base_url,
+            device_id: Some("dev_1".into()),
+            refresh_token: Some("kpr_x".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        (Arc::new(file), dir)
+    }
+
+    #[tokio::test]
+    async fn a_refresh_during_a_server_restart_keeps_the_tunnel_running() {
+        let (base_url, hits) = stub_server("502 Bad Gateway");
+        let (file, dir) = signed_in_state("restart", base_url);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let tunnel = tokio::spawn(run_provider(file.clone(), Arc::new(TokenCache::new(file)), provider(), 1, shutdown.clone()));
+
+        // The 502 is retried, not taken for a revoked device.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while hits.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("a second refresh attempt");
+        assert!(!tunnel.is_finished());
+
+        shutdown.store(true, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(2), tunnel).await.expect("stops at once").unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_rejected_refresh_ends_the_tunnel() {
+        let (base_url, hits) = stub_server("401 Unauthorized");
+        let (file, dir) = signed_in_state("revoked", base_url);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_provider(file.clone(), Arc::new(TokenCache::new(file)), provider(), 1, shutdown),
+        )
+        .await
+        .expect("ends without retrying");
+        assert!(result.is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

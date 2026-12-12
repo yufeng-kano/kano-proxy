@@ -4,10 +4,13 @@
 //! One live socket per `cli_providers.id`: a second connect replaces the first
 //! with close `4001 replaced`, the access token's `exp` schedules a
 //! `4003 token_expired` close, and a failed models-report write closes `4008`
-//! retryably so the reconnect re-reports. Persistence and the reconnect bench
-//! clear are callbacks — this module never writes SQL.
+//! retryably so the reconnect re-reports. A server shutdown drains every socket
+//! with `1012 service_restart`, and a new process waits a startup grace for the
+//! CLIs to come back before calling a provider offline. Persistence and the
+//! reconnect bench clear are callbacks — this module never writes SQL.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,13 +22,23 @@ use super::mux::{
 };
 use super::protocol::{
     encode_control_frame, is_allowed_path, TunnelFaultReason, CliProviderFormat, ControlFrame, TUNNEL_PROTO,
-    CLOSE_REPLACED, CLOSE_RETRY, CLOSE_TOKEN_EXPIRED, FIRST_RES_TIMEOUT_MS,
+    CLOSE_REPLACED, CLOSE_RETRY, CLOSE_SERVICE_RESTART, CLOSE_TOKEN_EXPIRED, FIRST_RES_TIMEOUT_MS,
 };
 use crate::upstream::transport::{ByteStream, TransportError, UpstreamRequest, UpstreamTransport};
 use crate::upstream::UpstreamResponse;
 
 /// Request headers forwarded down the tunnel — same reduction discipline as the codex relay.
 const FORWARDED_REQUEST_HEADERS: [&str; 4] = ["content-type", "accept", "anthropic-version", "anthropic-beta"];
+
+/// How long a new process waits for a CLI before calling its provider offline
+/// (docs/cli.md § The tunnel registry, "Startup grace").
+pub const STARTUP_GRACE: Duration = Duration::from_secs(10);
+
+/// How often a drain looks again for sockets whose last request finished.
+const DRAIN_POLL: Duration = Duration::from_millis(100);
+
+/// How long a drain waits for its close frames to be written.
+const DRAIN_FLUSH: Duration = Duration::from_secs(1);
 
 /// What the route verified before the upgrade; the registry trusts these fields.
 #[derive(Debug, Clone)]
@@ -104,6 +117,12 @@ impl Connection {
 
 struct RegistryInner {
     connections: Mutex<HashMap<String, Arc<Connection>>>,
+    /// Woken on every connect, for requests waiting out the startup grace.
+    connected: tokio::sync::Notify,
+    /// Requests may wait for a socket until this instant.
+    grace_until: tokio::time::Instant,
+    /// Set once the server is shutting down: no socket is kept from then on.
+    draining: AtomicBool,
     models: Option<Arc<dyn ModelsSink>>,
     observer: Option<Arc<dyn ConnectObserver>>,
     first_res_timeout: Duration,
@@ -126,6 +145,9 @@ impl TunnelRegistry {
         Self {
             inner: Arc::new(RegistryInner {
                 connections: Mutex::new(HashMap::new()),
+                connected: tokio::sync::Notify::new(),
+                grace_until: tokio::time::Instant::now(),
+                draining: AtomicBool::new(false),
                 models: None,
                 observer: None,
                 first_res_timeout: Duration::from_millis(FIRST_RES_TIMEOUT_MS),
@@ -136,6 +158,13 @@ impl TunnelRegistry {
     /// The db layer plugs its catalog write in here (docs/cli.md § Model catalog).
     pub fn with_models_sink(mut self, sink: Arc<dyn ModelsSink>) -> Self {
         Arc::get_mut(&mut self.inner).expect("registry not shared yet").models = Some(sink);
+        self
+    }
+
+    /// A process that starts with this registry waits up to `grace` for a CLI before
+    /// calling its provider offline. Without it an absent socket faults at once.
+    pub fn with_startup_grace(mut self, grace: Duration) -> Self {
+        Arc::get_mut(&mut self.inner).expect("registry not shared yet").grace_until = tokio::time::Instant::now() + grace;
         self
     }
 
@@ -178,6 +207,7 @@ impl TunnelRegistry {
             let mut guard = self.inner.connections.lock().expect("tunnel lock");
             guard.insert(params.provider_id.clone(), connection.clone())
         };
+        self.inner.connected.notify_waiters();
         if let Some(old) = replaced {
             old.cancel_expiry();
             old.mux.abort_all(TunnelFaultReason::Replaced);
@@ -200,6 +230,11 @@ impl TunnelRegistry {
             proto: TUNNEL_PROTO,
             slug: params.slug.clone(),
         }));
+
+        // An upgrade that finished after the drain began is told the same as the rest.
+        if self.inner.draining.load(Ordering::SeqCst) {
+            self.close_connection(&connection, CLOSE_SERVICE_RESTART, "service_restart");
+        }
 
         // Reconnect clears the bench: opening the laptop restores service on the
         // next request, no operator action (docs/cli.md § Failover semantics).
@@ -236,13 +271,43 @@ impl TunnelRegistry {
     fn close_connection(&self, connection: &Arc<Connection>, code: u16, reason: &'static str) {
         self.take_if_current(connection);
         connection.cancel_expiry();
-        // Token expiry is a revocation, not a takeover: open requests see `offline`.
-        connection.mux.abort_all(if code == CLOSE_TOKEN_EXPIRED {
-            TunnelFaultReason::Offline
-        } else {
-            TunnelFaultReason::Replaced
+        connection.mux.abort_all(match code {
+            // Token expiry is a revocation, not a takeover: open requests see `offline`.
+            CLOSE_TOKEN_EXPIRED => TunnelFaultReason::Offline,
+            CLOSE_SERVICE_RESTART => TunnelFaultReason::Restarting,
+            _ => TunnelFaultReason::Replaced,
         });
         connection.send_close(code, reason);
+    }
+
+    /// Server shutdown (docs/cli.md § The tunnel registry, "Server restarts"): closes
+    /// every socket `1012 service_restart` so its CLI reconnects at once. An idle socket
+    /// closes now, a busy one when its last request finishes, and one still busy at
+    /// `deadline` faults what is open `restarting`. From the start, a request for a
+    /// provider without a socket faults `restarting` too, and a socket that connects is
+    /// closed at once. Returns once the close frames are written, or `DRAIN_FLUSH` later.
+    pub async fn drain(&self, deadline: Duration) {
+        self.inner.draining.store(true, Ordering::SeqCst);
+        let deadline = tokio::time::Instant::now() + deadline;
+        let mut closed = Vec::new();
+        loop {
+            let live: Vec<Arc<Connection>> =
+                self.inner.connections.lock().expect("tunnel lock").values().cloned().collect();
+            if live.is_empty() {
+                break;
+            }
+            let past_deadline = tokio::time::Instant::now() >= deadline;
+            for connection in live {
+                if past_deadline || connection.mux.inflight_count() == 0 {
+                    self.close_connection(&connection, CLOSE_SERVICE_RESTART, "service_restart");
+                    closed.push(connection);
+                }
+            }
+            tokio::time::sleep(DRAIN_POLL).await;
+        }
+        // The writer drops its receiver once the close frame is out (`ws.rs`).
+        let written = futures::future::join_all(closed.iter().map(|connection| connection.tx.closed()));
+        let _ = tokio::time::timeout(DRAIN_FLUSH, written).await;
     }
 
     /// Removes the connection only when it is still the live one, so a replaced
@@ -270,9 +335,13 @@ impl TunnelRegistry {
         headers: &HeaderMap,
         body: Option<ByteStream>,
     ) -> Result<UpstreamResponse, TunnelFault> {
-        let connection = { self.inner.connections.lock().expect("tunnel lock").get(provider_id).cloned() };
-        let Some(connection) = connection else {
-            return Err(TunnelFault::new(TunnelFaultReason::Offline));
+        let connection = match self.live_connection(provider_id).await {
+            Some(connection) => connection,
+            // The drain closed it: the CLI is on its way to the next process, so no bench.
+            None if self.inner.draining.load(Ordering::SeqCst) => {
+                return Err(TunnelFault::new(TunnelFaultReason::Restarting))
+            }
+            None => return Err(TunnelFault::new(TunnelFaultReason::Offline)),
         };
         if !is_allowed_path(connection.params.format, path) {
             return Err(TunnelFault::new(TunnelFaultReason::Protocol));
@@ -287,6 +356,23 @@ impl TunnelRegistry {
             .mux
             .open_request(OpenRequest { method: method.as_str().to_string(), path: path.to_string(), headers: forwarded, body })
             .await
+    }
+
+    /// The provider's socket. Within the startup grace an absent one is waited for,
+    /// since its CLI is most likely reconnecting after this process started.
+    async fn live_connection(&self, provider_id: &str) -> Option<Arc<Connection>> {
+        loop {
+            // Registered before the lookup, so a connect in between still wakes it.
+            let connected = self.inner.connected.notified();
+            if let Some(connection) = self.inner.connections.lock().expect("tunnel lock").get(provider_id).cloned() {
+                return Some(connection);
+            }
+            // A draining process will not keep a socket that connects now.
+            if self.inner.draining.load(Ordering::SeqCst) || tokio::time::Instant::now() >= self.inner.grace_until {
+                return None;
+            }
+            let _ = tokio::time::timeout_at(self.inner.grace_until, connected).await;
+        }
     }
 
     /// The transport the CLI provider adapter injects in place of the network:
@@ -592,6 +678,129 @@ mod tests {
         registry.close("p1");
         assert_eq!(closes(&drain(&mut rx)), vec![(1000, "closed")]);
         assert!(!registry.is_connected("p1"));
+    }
+
+    /// Plays the socket writer: takes commands until the close, then drops the receiver
+    /// as `ws.rs` does once the close frame is out.
+    async fn write_until_close(mut rx: CommandReceiver) -> Vec<SocketCommand> {
+        let mut written = Vec::new();
+        while let Some(command) = rx.recv().await {
+            let close = matches!(command, SocketCommand::Close { .. });
+            written.push(command);
+            if close {
+                break;
+            }
+        }
+        written
+    }
+
+    fn open(registry: &TunnelRegistry) -> tokio::task::JoinHandle<Result<UpstreamResponse, TunnelFault>> {
+        let registry = registry.clone();
+        tokio::spawn(async move { registry.proxy("p1", &Method::POST, "/chat/completions", &HeaderMap::new(), None).await })
+    }
+
+    #[tokio::test]
+    async fn drain_closes_an_idle_socket_with_1012_and_returns_once_the_close_is_written() {
+        let registry = TunnelRegistry::new();
+        let (_conn, rx) = registry.connect(params("p1", 60_000));
+        let draining = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.drain(Duration::from_secs(8)).await }
+        });
+        let written = write_until_close(rx).await;
+        assert_eq!(closes(&written), vec![(CLOSE_SERVICE_RESTART, "service_restart")]);
+        assert!(!registry.is_connected("p1"));
+        // Well inside the 1 s flush bound: the drain saw the writer finish.
+        tokio::time::timeout(Duration::from_millis(500), draining).await.expect("drain returns").unwrap();
+    }
+
+    #[tokio::test]
+    async fn drain_lets_an_open_request_finish_before_closing() {
+        let registry = TunnelRegistry::new();
+        let (conn, mut rx) = registry.connect(params("p1", 60_000));
+        let proxying = open(&registry);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let draining = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.drain(Duration::from_secs(8)).await }
+        });
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(closes(&drain(&mut rx)).is_empty(), "a busy socket stays open");
+        conn.mux()
+            .handle_message(MuxMessage::Text(json!({"t":"res","id":1,"status":200,"headers":{}}).to_string()))
+            .await;
+        conn.mux().handle_message(MuxMessage::Text(json!({"t":"res_end","id":1}).to_string())).await;
+        assert_eq!(proxying.await.unwrap().expect("the request finished").status, http::StatusCode::OK);
+
+        let written = write_until_close(rx).await;
+        assert_eq!(closes(&written), vec![(CLOSE_SERVICE_RESTART, "service_restart")]);
+        tokio::time::timeout(Duration::from_millis(500), draining).await.expect("drain returns").unwrap();
+    }
+
+    #[tokio::test]
+    async fn drain_cuts_what_is_still_open_at_the_deadline_as_restarting() {
+        let registry = TunnelRegistry::new();
+        let (_conn, rx) = registry.connect(params("p1", 60_000));
+        let proxying = open(&registry);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let draining = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.drain(Duration::from_millis(200)).await }
+        });
+        // Restarting, not offline: the CLI is coming straight back, so nothing is benched.
+        assert_eq!(proxying.await.unwrap().err().map(|f| f.reason), Some(TunnelFaultReason::Restarting));
+        assert_eq!(closes(&write_until_close(rx).await), vec![(CLOSE_SERVICE_RESTART, "service_restart")]);
+        draining.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn once_draining_a_missing_socket_is_restarting_and_a_late_connect_is_closed() {
+        let registry = TunnelRegistry::new();
+        let (_conn, rx) = registry.connect(params("p1", 60_000));
+        let draining = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.drain(Duration::from_secs(8)).await }
+        });
+        write_until_close(rx).await;
+        // Not `offline`: that would bench the provider in the database for the next process.
+        assert_eq!(open(&registry).await.unwrap().err().map(|f| f.reason), Some(TunnelFaultReason::Restarting));
+
+        let (_late, mut late_rx) = registry.connect(params("p2", 60_000));
+        let sent = drain(&mut late_rx);
+        assert_eq!(controls(&sent, "hello").len(), 1);
+        assert_eq!(closes(&sent), vec![(CLOSE_SERVICE_RESTART, "service_restart")]);
+        assert!(!registry.is_connected("p2"));
+        draining.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_request_in_the_startup_grace_waits_for_its_cli_to_connect() {
+        let registry = TunnelRegistry::new().with_startup_grace(Duration::from_secs(5));
+        let proxying = open(&registry);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!proxying.is_finished(), "no offline fault while the CLI may be reconnecting");
+
+        let (conn, mut rx) = registry.connect(params("p1", 60_000));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(controls(&drain(&mut rx), "req").len(), 1);
+        conn.mux()
+            .handle_message(MuxMessage::Text(json!({"t":"res","id":1,"status":200,"headers":{}}).to_string()))
+            .await;
+        assert_eq!(proxying.await.unwrap().expect("served once connected").status, http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_startup_grace_ends_in_an_offline_fault_and_then_faults_at_once() {
+        let registry = TunnelRegistry::new().with_startup_grace(Duration::from_millis(200));
+        let waited = open(&registry);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), waited).await.unwrap().unwrap().err().map(|f| f.reason),
+            Some(TunnelFaultReason::Offline)
+        );
+        let started = tokio::time::Instant::now();
+        assert_eq!(open(&registry).await.unwrap().err().map(|f| f.reason), Some(TunnelFaultReason::Offline));
+        assert!(started.elapsed() < Duration::from_millis(100));
     }
 
     #[test]

@@ -108,7 +108,7 @@ mod tests {
     use super::*;
     use crate::tunnel::protocol::{
         encode_binary_frame, TunnelFaultReason, CliProviderFormat, BODY_KIND_REQUEST, BODY_KIND_RESPONSE,
-        CLOSE_REPLACED, CLOSE_RETRY, CLOSE_TOKEN_EXPIRED, MAX_CHUNK_BYTES,
+        CLOSE_REPLACED, CLOSE_RETRY, CLOSE_SERVICE_RESTART, CLOSE_TOKEN_EXPIRED, MAX_CHUNK_BYTES,
     };
     use crate::tunnel::registry::{ModelsSink, TunnelRegistry};
 
@@ -314,6 +314,23 @@ mod tests {
                 assert_eq!(frame.reason.as_str(), "token_expired");
             }
             other => panic!("expected the 4003 close, got {other:?}"),
+        }
+        assert!(!registry.is_connected("p1"));
+    }
+
+    #[tokio::test]
+    async fn a_server_shutdown_reaches_the_cli_as_1012_service_restart() {
+        let registry = TunnelRegistry::new();
+        let url = serve(state(registry.clone(), "p1", 60_000)).await;
+        let mut client = dial(&url).await;
+        hello(&mut client).await;
+        registry.drain(Duration::from_secs(8)).await;
+        match next_message(&mut client).await {
+            ClientMessage::Close(Some(frame)) => {
+                assert_eq!(u16::from(frame.code), CLOSE_SERVICE_RESTART);
+                assert_eq!(frame.reason.as_str(), "service_restart");
+            }
+            other => panic!("expected the 1012 close, got {other:?}"),
         }
         assert!(!registry.is_connected("p1"));
     }

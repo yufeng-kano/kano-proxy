@@ -10,6 +10,8 @@ pub const BODY_KIND_RESPONSE: u8 = 1;
 pub const MAX_CHUNK_BYTES: usize = 1024 * 1024;
 pub const CLOSE_REPLACED: u16 = 4001;
 pub const CLOSE_TOKEN_EXPIRED: u16 = 4003;
+/// The standard "Service Restart" code: the server is being updated and comes right back.
+pub const CLOSE_SERVICE_RESTART: u16 = 1012;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t")]
