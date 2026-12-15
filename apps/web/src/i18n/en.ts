@@ -45,6 +45,8 @@ export const en = {
   "settings.pace.days.all": "Every day",
   "settings.pace.days.weekdays": "Weekdays",
   "settings.pace.dayStart": "Day starts at",
+  // Each window's own reset time of day (docs/admin-ui.md § Settings dialog).
+  "settings.pace.dayStart.reset": "Reset time",
   "settings.thisBrowser": "This browser",
   "settings.resetViews": "Reset remembered views",
   "settings.reset": "Reset",

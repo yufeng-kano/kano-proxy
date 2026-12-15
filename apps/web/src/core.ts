@@ -9,6 +9,8 @@ export type {
   ProviderRowAccessoryProps,
 } from "./extensions"
 export { request as apiRequest } from "./services/api"
+export { accountReset, turnoverAtOrBefore, DAY_MS } from "./services/resets"
+export type { UsageWindow } from "./types"
 export { useAuth } from "./composables/useAuth"
 export { useConfirm, type ConfirmOptions } from "./composables/useConfirm"
 export { default as PageHeader } from "./components/ui/PageHeader.vue"

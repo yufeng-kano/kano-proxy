@@ -7,19 +7,24 @@
  */
 import { ref } from "vue"
 import type { UsageWindow } from "@/types"
+import { DAY_MS, turnoverAtOrBefore } from "./resets"
 
 export type PaceDays = "all" | "weekdays"
 
 export type PaceSettings = {
   show: boolean
   days: PaceDays
-  /** Local hour (0–23) at which a day begins. */
-  dayStartHour: number
+  /**
+   * When a day begins: `"reset"` at the local time of day of each window's own
+   * reset, or a local hour (0–23) for every window. Named apart from the old
+   * fixed-hour `dayStartHour`, so a browser that stored one starts on `"reset"`.
+   */
+  dayStart: "reset" | number
 }
 
 const PACE_KEY = "kano-proxy:pace"
 
-export const PACE_DEFAULTS: PaceSettings = { show: true, days: "all", dayStartHour: 0 }
+export const PACE_DEFAULTS: PaceSettings = { show: true, days: "all", dayStart: "reset" }
 
 /** Every field is validated on its own, so one bad value never discards the others. */
 export function parsePace(raw: string | null): PaceSettings {
@@ -30,14 +35,14 @@ export function parsePace(raw: string | null): PaceSettings {
     stored = null
   }
   if (typeof stored !== "object" || stored === null) return { ...PACE_DEFAULTS }
-  const { show, days, dayStartHour } = stored as Record<string, unknown>
+  const { show, days, dayStart } = stored as Record<string, unknown>
   return {
     show: typeof show === "boolean" ? show : PACE_DEFAULTS.show,
     days: days === "all" || days === "weekdays" ? days : PACE_DEFAULTS.days,
-    dayStartHour:
-      Number.isInteger(dayStartHour) && (dayStartHour as number) >= 0 && (dayStartHour as number) <= 23
-        ? (dayStartHour as number)
-        : PACE_DEFAULTS.dayStartHour,
+    dayStart:
+      dayStart === "reset" || (Number.isInteger(dayStart) && (dayStart as number) >= 0 && (dayStart as number) <= 23)
+        ? (dayStart as "reset" | number)
+        : PACE_DEFAULTS.dayStart,
   }
 }
 
@@ -67,23 +72,23 @@ export function setPace(patch: Partial<PaceSettings>) {
   }
 }
 
-const DAY_SECONDS = 86_400
-
 /** The local `hour`:00 at or before `ms`. */
-function dayStartAtOrBefore(ms: number, hour: number): Date {
+function hourAtOrBefore(ms: number, hour: number): number {
   const d = new Date(ms)
   d.setHours(hour, 0, 0, 0)
   if (d.getTime() > ms) {
     d.setDate(d.getDate() - 1)
     d.setHours(hour, 0, 0, 0)
   }
-  return d
+  return d.getTime()
 }
 
-/** The next day's start; the hour is pinned again because a daylight-saving change can move it. */
-function nextDayStart(d: Date, hour: number) {
+/** The local `hour`:00 a day after `ms`; pinned again because a daylight-saving change can move it. */
+function nextHour(ms: number, hour: number): number {
+  const d = new Date(ms)
   d.setDate(d.getDate() + 1)
   d.setHours(hour, 0, 0, 0)
+  return d.getTime()
 }
 
 /**
@@ -92,35 +97,39 @@ function nextDayStart(d: Date, hour: number) {
  * is shorter than a day, its length or reset is unknown, its reset has passed,
  * or (on Weekdays) it holds no weekday at all.
  *
- * The window runs from `resets_at − window_seconds` to `resets_at`. Each local
- * day, from `dayStartHour` to the next, counts in full or not at all, and is
- * named by the date it starts on, so with a 04:00 start the small hours of
- * Saturday still belong to Friday. The share is the counted time up to the end
- * of today over the counted time in the whole window.
+ * The window runs from `resets_at − window_seconds` to `resets_at`. Each day
+ * counts in full or not at all. With `dayStart: "reset"` the days are the 24
+ * hours before each daily turnover of the window's own reset (services/resets.ts),
+ * so the last day ends exactly at the reset; with an hour they run from that
+ * local hour to the next. A day is named by the date at its midpoint, the date
+ * that holds most of it, so with a 04:00 start the small hours of Saturday still
+ * belong to Friday, and a day from Friday 23:00 is Saturday. The share is the
+ * counted time up to the end of today over the counted time in the whole window.
  */
 export function pacePercent(bar: UsageWindow, settings: PaceSettings, now: Date): number | null {
   const seconds = bar.window_seconds
-  if (!settings.show || seconds == null || seconds < DAY_SECONDS || !bar.resets_at) return null
+  if (!settings.show || seconds == null || seconds < DAY_MS / 1000 || !bar.resets_at) return null
   const end = new Date(bar.resets_at).getTime()
   const nowMs = now.getTime()
   if (Number.isNaN(end) || nowMs >= end) return null
   const start = end - seconds * 1000
 
-  const tomorrow = dayStartAtOrBefore(nowMs, settings.dayStartHour)
-  nextDayStart(tomorrow, settings.dayStartHour)
-  const todayEnd = Math.min(tomorrow.getTime(), end)
+  const dayStart = settings.dayStart
+  const startOfDay = (ms: number) => (dayStart === "reset" ? turnoverAtOrBefore(end, ms, DAY_MS) : hourAtOrBefore(ms, dayStart))
+  const nextDay = (from: number) => (dayStart === "reset" ? from + DAY_MS : nextHour(from, dayStart))
+  const todayEnd = Math.min(nextDay(startOfDay(nowMs)), end)
 
   let counted = 0
   let total = 0
-  const day = dayStartAtOrBefore(start, settings.dayStartHour)
-  while (day.getTime() < end) {
-    const from = day.getTime()
-    const weekday = day.getDay()
-    nextDayStart(day, settings.dayStartHour)
-    if (settings.days === "weekdays" && (weekday === 0 || weekday === 6)) continue
-    const lo = Math.max(from, start)
-    total += Math.max(0, Math.min(day.getTime(), end) - lo)
-    counted += Math.max(0, Math.min(day.getTime(), todayEnd) - lo)
+  for (let from = startOfDay(start); from < end; ) {
+    const to = nextDay(from)
+    const weekday = new Date((from + to) / 2).getDay()
+    if (settings.days === "all" || (weekday !== 0 && weekday !== 6)) {
+      const lo = Math.max(from, start)
+      total += Math.max(0, Math.min(to, end) - lo)
+      counted += Math.max(0, Math.min(to, todayEnd) - lo)
+    }
+    from = to
   }
   if (total <= 0) return null
   return Math.min(100, Math.max(0, (counted / total) * 100))
