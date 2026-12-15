@@ -23,8 +23,16 @@ const paceDayOptions = computed(() => [
   { value: "weekdays", label: t("settings.pace.days.weekdays") },
 ])
 
-// Whole hours on a 24-hour clock, the same in every locale.
-const dayStartHours = Array.from({ length: 24 }, (_, hour) => ({ value: hour, label: `${String(hour).padStart(2, "0")}:00` }))
+// Each window's own reset time, then whole hours on a 24-hour clock, the same in every locale.
+const dayStartOptions = computed(() => [
+  { value: "reset", label: t("settings.pace.dayStart.reset") },
+  ...Array.from({ length: 24 }, (_, hour) => ({ value: String(hour), label: `${String(hour).padStart(2, "0")}:00` })),
+])
+
+// A `<select>` speaks strings; the setting keeps an hour as a number.
+function onDayStart(value: string) {
+  setPace({ dayStart: value === "reset" ? "reset" : Number(value) })
+}
 
 /**
  * Every page read its preferences when it mounted, so forgetting them only
@@ -72,11 +80,11 @@ function onReset() {
     <SettingsRow :label="t('settings.pace.dayStart')">
       <select
         class="select"
-        :value="paceSettings.dayStartHour"
+        :value="String(paceSettings.dayStart)"
         :aria-label="t('settings.pace.dayStart')"
-        @change="setPace({ dayStartHour: Number(($event.target as HTMLSelectElement).value) })"
+        @change="onDayStart(($event.target as HTMLSelectElement).value)"
       >
-        <option v-for="hour in dayStartHours" :key="hour.value" :value="hour.value">{{ hour.label }}</option>
+        <option v-for="option in dayStartOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
       </select>
     </SettingsRow>
   </SettingsGroup>

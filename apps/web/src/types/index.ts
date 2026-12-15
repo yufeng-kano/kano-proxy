@@ -45,6 +45,8 @@ export type UsageWindow = {
   value?: string | null
   /** The window's length, only where it is known (docs/providers.md § Usage cache "Window fields"). */
   window_seconds?: number | null
+  /** The quota scope this window meters; absent when it gates the whole account (docs/providers.md § Routing module "Quota scopes"). */
+  scope?: string | null
 }
 
 export type ProviderAccount = {

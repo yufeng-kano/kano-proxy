@@ -9,7 +9,7 @@ This repository verifies, releases and distributes the CLI; it has no production
 ## Module boundaries
 
 - The core crate exports a router factory, configuration types and explicit extension traits. Its standalone binary is the reference self-hosted deployment.
-- The web app exports a bootstrap/router factory and explicit route, navigation, account-menu, settings-section and Providers-row extension contracts. Its own entry point is the standalone web app.
+- The web app exports a bootstrap/router factory and explicit route, navigation, account-menu, settings-section and Providers-row extension contracts. Its own entry point is the standalone web app. It also exports the account reset (`accountReset`, `turnoverAtOrBefore`, `DAY_MS` and the `UsageWindow` type, from `apps/web/src/services/resets.ts`): the reset of an account's account-wide window as upstream reports it, the same reset that window's pace mark follows ([admin-ui.md](./admin-ui.md) § Settings dialog), so an edition's own schedules turn over with it instead of with a copy of it.
 - Extensions are passed at composition time; no global mutable plugin registry. Constructing two apps must not leak routes, middleware, or policies between them.
 - Authentication establishes the caller. Subscription policy runs after authentication without replacing the caller identity. Credentials are never returned to clients.
 - Personal pools are isolated by default. Cross-user account access exists only through the explicit pool extension below; unrestricted cross-tenant lookup is forbidden. Teams, sharing, member roles and budgets are edition features built on it; the core carries no team concept.
