@@ -67,6 +67,10 @@ describe("pacePercent", () => {
     // Counted: Thursday from 10:00 (13h), Friday, Monday, Tuesday, Wednesday (24h each),
     // Thursday's day up to 10:00 (11h) = 120h; Saturday noon is still 37h in.
     expect(pacePercent(week(), settings({ days: "weekdays", dayStart: 23 }), local(5, 12))).toBeCloseTo((37 / 120) * 100)
+    // Noon starts split evenly and keep their start date: Friday noon to Saturday noon is Friday.
+    // Counted: Wednesday's day from 10:00 (2h), Thursday, Friday, Monday, Tuesday (24h each), and
+    // Wednesday's day up to Thursday 10:00 (22h) = 120h; 50h of it by Saturday 12:00.
+    expect(pacePercent(week(), settings({ days: "weekdays", dayStart: 12 }), local(5, 11))).toBeCloseTo((50 / 120) * 100)
   })
 
   it("draws no mark where the window cannot carry one", () => {

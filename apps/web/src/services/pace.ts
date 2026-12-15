@@ -7,7 +7,7 @@
  */
 import { ref } from "vue"
 import type { UsageWindow } from "@/types"
-import { DAY_MS, turnoverAtOrBefore } from "./resets"
+import { DAY_MS, turnoverAtOrBefore, windowReset } from "./resets"
 
 export type PaceDays = "all" | "weekdays"
 
@@ -15,8 +15,8 @@ export type PaceSettings = {
   show: boolean
   days: PaceDays
   /**
-   * When a day begins: `"reset"` at the local time of day of each window's own
-   * reset, or a local hour (0–23) for every window. Named apart from the old
+   * When a day begins: `"reset"` at each window's own reset and every 24 hours
+   * before it, or a local hour (0–23) for every window. Named apart from the old
    * fixed-hour `dayStartHour`, so a browser that stored one starts on `"reset"`.
    */
   dayStart: "reset" | number
@@ -99,19 +99,19 @@ function nextHour(ms: number, hour: number): number {
  *
  * The window runs from `resets_at − window_seconds` to `resets_at`. Each day
  * counts in full or not at all. With `dayStart: "reset"` the days are the 24
- * hours before each daily turnover of the window's own reset (services/resets.ts),
- * so the last day ends exactly at the reset; with an hour they run from that
- * local hour to the next. A day is named by the date at its midpoint, the date
- * that holds most of it, so with a 04:00 start the small hours of Saturday still
- * belong to Friday, and a day from Friday 23:00 is Saturday. The share is the
- * counted time up to the end of today over the counted time in the whole window.
+ * hours before each daily turnover of the window's own reset (`windowReset`,
+ * services/resets.ts), so the last day ends exactly at the reset; with an hour
+ * they run from that local hour to the next. A day is named by the date that
+ * holds most of it, so with a 04:00 start the small hours of Saturday still
+ * belong to Friday, and a day from Friday 23:00 is Saturday; a noon start splits
+ * evenly and keeps the date it starts on. The share is the counted time up to
+ * the end of today over the counted time in the whole window.
  */
 export function pacePercent(bar: UsageWindow, settings: PaceSettings, now: Date): number | null {
   const seconds = bar.window_seconds
-  if (!settings.show || seconds == null || seconds < DAY_MS / 1000 || !bar.resets_at) return null
-  const end = new Date(bar.resets_at).getTime()
+  const end = windowReset(bar)
   const nowMs = now.getTime()
-  if (Number.isNaN(end) || nowMs >= end) return null
+  if (!settings.show || seconds == null || seconds < DAY_MS / 1000 || end === null || nowMs >= end) return null
   const start = end - seconds * 1000
 
   const dayStart = settings.dayStart
@@ -123,7 +123,8 @@ export function pacePercent(bar: UsageWindow, settings: PaceSettings, now: Date)
   let total = 0
   for (let from = startOfDay(start); from < end; ) {
     const to = nextDay(from)
-    const weekday = new Date((from + to) / 2).getDay()
+    // The millisecond before the midpoint, so an even split keeps the start date.
+    const weekday = new Date((from + to) / 2 - 1).getDay()
     if (settings.days === "all" || (weekday !== 0 && weekday !== 6)) {
       const lo = Math.max(from, start)
       total += Math.max(0, Math.min(to, end) - lo)
