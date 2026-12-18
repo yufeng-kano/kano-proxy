@@ -19,6 +19,7 @@ import ModelGroupDialog from "@/components/ModelGroupDialog.vue"
 import ActionIcon from "@/components/ui/ActionIcon.vue"
 import AppButton from "@/components/ui/AppButton.vue"
 import Banner from "@/components/ui/Banner.vue"
+import CopyPopover, { type CopyItem } from "@/components/ui/CopyPopover.vue"
 import EmptyState from "@/components/ui/EmptyState.vue"
 import PageHeader from "@/components/ui/PageHeader.vue"
 import { useAuth } from "@/composables/useAuth"
@@ -47,8 +48,8 @@ const error = ref<string | null>(null)
 const showDialog = ref(false)
 const editing = ref<ModelGroup | null>(null)
 /**
- * Which copyable last landed on the clipboard, keyed so a model name in one
- * group and the same name in another never share a check mark.
+ * Which model name last landed on the clipboard, keyed so a name in one group
+ * and the same name in another never share a check mark.
  */
 const copiedKey = ref<string | null>(null)
 
@@ -278,9 +279,8 @@ async function onSaved() {
 }
 
 /**
- * Two kinds of copyable: the endpoint base URLs (what goes in a client's
- * `base_url`) and each model name (what goes in `model`). Both are confirmed
- * in place by the icon swapping to a check, like the Models page rows. The
+ * A model name is exactly what a client sends as `model`; it is confirmed in
+ * place by the icon swapping to a check, like the Models page rows. The
  * display name is a label and copies nothing.
  */
 async function copyValue(key: string, value: string) {
@@ -296,24 +296,44 @@ async function copyValue(key: string, value: string) {
   }
 }
 
-/** The two base URLs a group's slug produces, labeled by wire shape. */
-function endpointUrls(group: ModelGroup): Array<{ key: string; label: string; url: string }> {
+/**
+ * The two base URLs the selected group's slug produces, labeled by wire shape —
+ * wire names, not copy, so they read the same in every locale.
+ */
+const endpointItems = computed<CopyItem[]>(() => {
+  const group = selectedGroup.value
+  if (!group) return []
   const urls = groupBaseUrls(group.slug)
   return [
-    { key: `url:${group.id}:openai`, label: "OpenAI", url: urls.openai },
-    { key: `url:${group.id}:anthropic`, label: "Anthropic", url: urls.anthropic },
+    { key: `${group.id}:openai`, label: "OpenAI", value: urls.openai },
+    { key: `${group.id}:anthropic`, label: "Anthropic", value: urls.anthropic },
   ]
-}
+})
+
+/** Create is the title menu's one item after Refresh (docs/admin-ui.md § Groups page). */
+const titleMenu = computed(() => [{ key: "create", label: t("groups.create") }])
 </script>
 
 <template>
   <div class="page">
-    <PageHeader :title="t('groups.title')" :refreshing="refreshing" @refresh="onRefresh">
-      <template #actions>
-        <AppButton variant="primary" @click="openCreate">
-          <template #icon><ActionIcon name="plus" /></template>
-          {{ t("groups.create") }}
-        </AppButton>
+    <PageHeader
+      :title="t('groups.title')"
+      :menu="titleMenu"
+      :refreshing="refreshing"
+      @refresh="onRefresh"
+      @select="openCreate"
+    >
+      <!-- The selected group's base URLs, behind one icon: copied once per
+           client, so they do not hold a row of the detail pane. On a phone
+           they show only while that group's detail is open. -->
+      <template v-if="selectedGroup" #actions>
+        <CopyPopover
+          class="endpoints"
+          :class="{ 'list-only': !detailOpen }"
+          :label="t('groups.endpoints', { name: selectedGroup.name })"
+          :items="endpointItems"
+          @error="error = $event"
+        />
       </template>
     </PageHeader>
 
@@ -346,11 +366,17 @@ function endpointUrls(group: ModelGroup): Array<{ key: string; label: string; ur
       </div>
     </section>
 
-    <!-- No action slot: Create group is in the sticky header, present at every
-         scroll depth and in every state of the page (docs/admin-ui.md
-         § Component primitives). -->
+    <!-- Create group is otherwise only in the title menu, so the empty page
+         offers it where the operator is looking (docs/admin-ui.md § Groups page). -->
     <section v-else-if="!rows.length" class="body body-empty">
-      <EmptyState :title="t('groups.empty.title')" />
+      <EmptyState :title="t('groups.empty.title')">
+        <template #action>
+          <AppButton variant="primary" @click="openCreate">
+            <template #icon><ActionIcon name="plus" /></template>
+            {{ t("groups.create") }}
+          </AppButton>
+        </template>
+      </EmptyState>
     </section>
 
     <section v-else class="body" :class="{ 'detail-open': detailOpen }">
@@ -418,24 +444,6 @@ function endpointUrls(group: ModelGroup): Array<{ key: string; label: string; ur
               {{ t("action.edit") }}
             </AppButton>
           </div>
-
-          <!-- A base URL is exactly what goes in a client's base_url setting,
-               so each one is a full, copyable field rather than a label. -->
-          <ul class="endpoints">
-            <li v-for="entry in endpointUrls(selectedGroup)" :key="entry.key" class="endpoint">
-              <span class="endpoint-label">{{ entry.label }}</span>
-              <code class="mono endpoint-url" :title="entry.url">{{ entry.url }}</code>
-              <button
-                type="button"
-                class="icon-button"
-                :aria-label="t('groups.copyUrl', { url: entry.url })"
-                :title="t('groups.copyUrl', { url: entry.url })"
-                @click="copyValue(entry.key, entry.url)"
-              >
-                <ActionIcon :name="copiedKey === entry.key ? 'check' : 'copy'" />
-              </button>
-            </li>
-          </ul>
         </header>
 
         <!-- One row per group model: the copyable name (exactly what a client
@@ -697,9 +705,6 @@ function endpointUrls(group: ModelGroup): Array<{ key: string; label: string; ur
 }
 
 .detail-head {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
   padding: var(--space-4) var(--space-5);
   border-bottom: 1px solid var(--border);
 }
@@ -736,71 +741,6 @@ function endpointUrls(group: ModelGroup): Array<{ key: string; label: string; ur
 .detail-edit {
   flex-shrink: 0;
   margin-left: auto;
-}
-
-.endpoints {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.endpoint {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  height: 32px;
-  padding: 0 6px 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-}
-
-.endpoint-label {
-  flex-shrink: 0;
-  font-size: var(--text-2xs);
-  font-weight: var(--weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-wide);
-  color: var(--muted);
-}
-
-.endpoint-url {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
-}
-
-.icon-button {
-  display: grid;
-  flex-shrink: 0;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--faint);
-  cursor: pointer;
-  transition: color var(--duration-fast) var(--ease);
-}
-
-.icon-button:hover {
-  color: var(--text);
-}
-
-.icon-button svg,
-.model-copy svg {
-  width: 14px;
-  height: 14px;
 }
 
 /* --- Models table ------------------------------------------------------- */
@@ -872,6 +812,8 @@ function endpointUrls(group: ModelGroup): Array<{ key: string; label: string; ur
 
 .model-copy svg {
   flex-shrink: 0;
+  width: 14px;
+  height: 14px;
 }
 
 .model-name {
@@ -1072,8 +1014,9 @@ function endpointUrls(group: ModelGroup): Array<{ key: string; label: string; ur
     padding: var(--space-3) var(--space-4);
   }
 
-  .endpoints {
-    grid-template-columns: minmax(0, 1fr);
+  /* The list names no single group, so the header offers no group's URLs. */
+  .endpoints.list-only {
+    display: none;
   }
 
   .models-head {

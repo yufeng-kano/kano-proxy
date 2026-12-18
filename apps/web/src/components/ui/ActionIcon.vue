@@ -27,6 +27,7 @@ defineProps<{
     | "grip"
     | "close"
     | "trash"
+    | "link"
 }>()
 </script>
 
@@ -111,6 +112,14 @@ defineProps<{
       <path d="M6.25 4.25V2.75h3.5v1.5" />
       <path d="M4.25 4.25l.6 8.5a1 1 0 0 0 1 .95h4.3a1 1 0 0 0 1-.95l.6-8.5" />
       <path d="M6.75 7v4M9.25 7v4" />
+    </template>
+
+    <!-- Link: two open chain links and the bar between them — the URLs a
+         client points at, behind one control. -->
+    <template v-else-if="name === 'link'">
+      <path d="M6.9 4.9L9 2.8a2.97 2.97 0 014.2 4.2l-2.1 2.1" />
+      <path d="M9.1 11.1L7 13.2a2.97 2.97 0 01-4.2-4.2l2.1-2.1" />
+      <path d="M6 10l4-4" />
     </template>
 
     <!-- Check: the confirmation the copy swaps to. -->

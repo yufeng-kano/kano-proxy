@@ -5,7 +5,7 @@ description: Access 頁管理你的憑證：建立 API key 並設定花費上限
 
 # Access
 
-Access 頁放的是你的憑證：工具送出請求時帶的 API key、用 `kano-proxy` CLI 登入的機器，以及客戶端要連的 base URL。頁面分成三個分頁：**Keys**、**Devices**、**Connect**。
+Access 頁放的是你的憑證：工具送出請求時帶的 API key、用 `kano-proxy` CLI 登入的機器，以及客戶端要連的 base URL。頁面分成三個分頁：**Keys**、**Devices**、**Connectors**，base URL 則收在頁首最右邊的連結圖示裡。
 
 ## Keys
 
@@ -80,9 +80,9 @@ Access 頁放的是你的憑證：工具送出請求時帶的 API key、用 `kan
 
 按 **Deny** 會結束這次請求，什麼都不會登入。連結過期或已經用過時，頁面會直接說明；重新執行 `kano-proxy login` 就會拿到新的連結。
 
-## Connect
+## Connect a client
 
-**Connect a client** 卡片列出客戶端需要的資訊，內容對應目前這個站台：
+頁首最右邊的連結圖示名稱是 **Connect a client**，每個分頁都有。點開後會列出客戶端需要的資訊，內容對應目前這個站台：
 
 - **OpenAI-compatible**：base URL `https://<your-domain>/openai/v1`，附複製按鈕。
 - **Anthropic-compatible**：base URL `https://<your-domain>/anthropic`，附複製按鈕。

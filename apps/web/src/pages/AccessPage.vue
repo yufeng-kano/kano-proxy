@@ -12,8 +12,9 @@
  *   (docs/mcp-connectors.md § What is recorded); read-only.
  * - **Devices** — the CLI devices (docs/cli.md): a device is a rotating token
  *   family that can mint keys, so it is revoked here, beside them.
- * - **Connect** — the base URLs this deployment actually serves, derived from
- *   the current host, never hardcoded.
+ *
+ * The base URLs this deployment serves, derived from the current host and
+ * never hardcoded, sit behind the link icon in the header on every tab.
  */
 import { computed, onMounted, ref, watch } from "vue"
 import CliDevicesSection from "@/components/access/CliDevicesSection.vue"
@@ -22,7 +23,7 @@ import ActionIcon from "@/components/ui/ActionIcon.vue"
 import AppButton from "@/components/ui/AppButton.vue"
 import AppCard from "@/components/ui/AppCard.vue"
 import Banner from "@/components/ui/Banner.vue"
-import CopyField from "@/components/ui/CopyField.vue"
+import CopyPopover, { type CopyItem } from "@/components/ui/CopyPopover.vue"
 import DataTable from "@/components/ui/DataTable.vue"
 import type { Column } from "@/components/ui/DataTable.vue"
 import EmptyState from "@/components/ui/EmptyState.vue"
@@ -35,7 +36,7 @@ import { useI18n } from "@/i18n"
 import { clientBaseUrls, listConnectorUse, listKeys } from "@/services/api"
 import type { ApiKey, ConnectorUse } from "@/types"
 
-type Tab = "keys" | "devices" | "connectors" | "connect"
+type Tab = "keys" | "devices" | "connectors"
 
 /**
  * A wire identifier, not copy: the header name a client sends (docs/api.md).
@@ -57,13 +58,25 @@ const connectorsLoading = ref(true)
 const showDialog = ref(false)
 const editingKey = ref<ApiKey | null>(null)
 
-const baseUrls = clientBaseUrls()
+/** What any client needs to reach this deployment; the last line is read, not copied. */
+const connectItems = computed<CopyItem[]>(() => {
+  const urls = clientBaseUrls()
+  return [
+    { key: "openai", label: t("keys.connect.openai"), value: urls.openai },
+    { key: "anthropic", label: t("keys.connect.anthropic"), value: urls.anthropic },
+    {
+      key: "auth",
+      label: t("keys.connect.auth"),
+      value: t("keys.connect.authValue", { header: API_KEY_HEADER }),
+      copy: false,
+    },
+  ]
+})
 
 const tabs = computed<SectionItem[]>(() => [
   { id: "keys", label: t("access.tab.keys"), count: keys.value.length },
   { id: "devices", label: t("access.tab.devices"), count: cli.state.devices?.length ?? null },
   { id: "connectors", label: t("access.tab.connectors"), count: connectorUse.value.length },
-  { id: "connect", label: t("access.tab.connect") },
 ])
 
 /**
@@ -105,7 +118,7 @@ watch(
 )
 
 function onSelectTab(id: string) {
-  tab.value = id === "connect" || id === "devices" || id === "connectors" ? id : "keys"
+  tab.value = id === "devices" || id === "connectors" ? id : "keys"
 }
 
 async function loadConnectorUse() {
@@ -170,11 +183,18 @@ function spendCell(key: ApiKey): string {
 <template>
   <div class="page">
     <PageHeader :title="t('access.title')" :refreshing="refreshing" @refresh="onRefresh">
+      <!-- The link icon ends the row, where Groups puts its own, so its panel
+           hangs from the header's right edge on every tab. -->
       <template #actions>
         <AppButton v-if="tab === 'keys'" variant="primary" @click="openCreate">
           <template #icon><ActionIcon name="plus" /></template>
           {{ t("keys.create") }}
         </AppButton>
+        <CopyPopover
+          :label="t('keys.connect.title')"
+          :items="connectItems"
+          @error="error = $event"
+        />
       </template>
       <template #nav>
         <SectionNav
@@ -344,40 +364,6 @@ function spendCell(key: ApiKey): string {
       </AppCard>
     </section>
 
-    <!-- --- Connect ------------------------------------------------------- -->
-    <section
-      v-else
-      id="panel-connect"
-      class="panel"
-      role="tabpanel"
-      :aria-label="t('access.tab.connect')"
-    >
-      <!-- `fill` like the key list: Connect is short and would otherwise hug
-           its content, resizing the card on every tab switch. A tab changes
-           what is on the surface, not how big the surface is. -->
-      <AppCard fill class="list" :title="t('keys.connect.title')">
-        <div class="connect">
-          <CopyField
-            :label="t('keys.connect.openai')"
-            :value="baseUrls.openai"
-            @error="error = $event"
-          />
-          <CopyField
-            :label="t('keys.connect.anthropic')"
-            :value="baseUrls.anthropic"
-            @error="error = $event"
-          />
-
-          <dl class="details">
-            <div class="detail">
-              <dt>{{ t("keys.connect.auth") }}</dt>
-              <dd>{{ t("keys.connect.authValue", { header: API_KEY_HEADER }) }}</dd>
-            </div>
-          </dl>
-        </div>
-      </AppCard>
-    </section>
-
     <CreateKeyDialog
       v-if="showDialog"
       :editing="editingKey"
@@ -465,40 +451,6 @@ function spendCell(key: ApiKey): string {
   font-size: var(--text-xs);
 }
 
-/* --- Connect ------------------------------------------------------------ */
-
-.connect {
-  display: grid;
-  gap: var(--space-3);
-}
-
-.details {
-  display: grid;
-  gap: var(--space-2);
-  margin: 0;
-  padding-top: var(--space-1);
-}
-
-.detail {
-  display: grid;
-  grid-template-columns: 128px minmax(0, 1fr);
-  align-items: baseline;
-  gap: var(--space-3);
-}
-
-.detail dt {
-  color: var(--muted);
-  font-size: var(--text-xs);
-}
-
-.detail dd {
-  margin: 0;
-  min-width: 0;
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-}
-
 /* --- First paint -------------------------------------------------------- */
 
 .skeletons {
@@ -526,12 +478,5 @@ function spendCell(key: ApiKey): string {
 
 .skeleton-meta {
   width: 85%;
-}
-
-@media (max-width: 640px) {
-  .detail {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-1);
-  }
 }
 </style>

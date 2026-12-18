@@ -16,7 +16,7 @@ Every request goes to one of two base URLs with a Kano Proxy key, and names its 
 
 Some Anthropic SDKs and tools append `/messages` instead of `/v1/messages`. For those, set the base to `https://<your-domain>/anthropic/v1`. Each agent page says which form its tool expects.
 
-The **Connect** tab on **Access** shows these URLs for your instance, ready to copy.
+On **Access**, the link icon at the right end of the header (**Connect a client**) shows these URLs for your instance, ready to copy.
 
 ## Authentication
 

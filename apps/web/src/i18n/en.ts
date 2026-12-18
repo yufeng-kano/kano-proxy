@@ -73,6 +73,7 @@ export const en = {
   "action.back": "Back",
   "action.copy": "Copy",
   "action.copied": "Copied",
+  "action.copyValue": "Copy {value}",
   "action.dismiss": "Dismiss",
   // The row actions that keep a visible word: the one that destroys something
   // (Remove) and the one no glyph names on sight (Test). Every other row action
@@ -543,7 +544,7 @@ export const en = {
   // words, so the subject goes in the name. Each contains the visible label
   // verbatim (WCAG 2.5.3) — the copied value itself, and "Edit".
   "groups.copyModel": "Copy {model}",
-  "groups.copyUrl": "Copy {url}",
+  "groups.endpoints": "Base URLs for {name}",
   "groups.editGroup": "Edit {name}",
   "groups.empty.title": "No groups yet",
   "groups.delete": "Delete group",
@@ -698,7 +699,6 @@ export const en = {
   "access.tab.keys": "Keys",
   "access.tab.devices": "Devices",
   "access.tab.connectors": "Connectors",
-  "access.tab.connect": "Connect",
   "connectors.column.connector": "Connector",
   "connectors.column.key": "Key",
   "connectors.column.calls": "Calls",

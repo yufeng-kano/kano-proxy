@@ -33,12 +33,15 @@ The left column lists your groups. Each row shows the group's name, its slug and
 
 On a narrow screen only the list shows. Tap a group to open it, and **All groups** to go back.
 
+### Base URLs
+
+The link icon at the right end of the page header, named **Base URLs for** the selected group, opens that group's two base URLs: **OpenAI** and **Anthropic**, each in full with a copy button. This URL is what goes in a client's base URL setting. On a narrow screen the icon appears once a group is open.
+
 ### Group detail
 
 The right side shows the selected group:
 
 - **The name**, when it was last updated, and **Edit**.
-- **Two endpoint fields**, **OpenAI** and **Anthropic**, each with the full base URL for this site and a copy button. This URL is what goes in a client's base URL setting.
 - **The models table.** One row per model name.
   - **Model** is the name a client sends as `model`. Click it to copy.
   - **Route · failover order** shows the targets left to right, tried in that order. Each target shows its `provider/model` id and, under it, the account it uses.
@@ -57,7 +60,7 @@ This view reads the same stored state the proxy uses to route, so it matches wha
 
 ### Create a group
 
-1. Choose **Create group**.
+1. Open the **Groups** menu on the page title and choose **Create group**. While you have no groups, **Create group** is also in the middle of the page.
 2. In the first column, enter a **Name**. It is a label for you; clients never send it.
 3. Enter the **Endpoint slug**: lowercase letters, digits and hyphens, 2 to 32 characters. The two base URLs it produces appear below it.
 4. In the third column, under **Group models**, type a **New model name** and choose **Add model**. Use the exact name your client sends. Names can contain `/` but no spaces.
@@ -76,7 +79,7 @@ Targets are tried in list order.
 ### Point a client at a group
 
 1. Select the group.
-2. Copy the **OpenAI** or **Anthropic** base URL, whichever your client speaks.
+2. Choose the link icon at the right end of the header, then copy the **OpenAI** or **Anthropic** base URL, whichever your client speaks.
 3. Set it as the client's base URL, with an API key from [Access](/app/access).
 4. Set the client's model to one of the group's model names.
 
