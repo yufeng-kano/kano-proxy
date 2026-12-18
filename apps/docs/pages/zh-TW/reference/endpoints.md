@@ -16,7 +16,7 @@ description: Kano Proxy 的 base URL、客戶端接上的路徑、驗證標頭�
 
 有些 Anthropic SDK 和工具接的是 `/messages`，不是 `/v1/messages`。這類工具要把 base 設成 `https://<your-domain>/anthropic/v1`。各 agent 頁面都會寫明該工具要哪一種。
 
-**Access** 的 **Connect** 分頁會列出你這個站的網址，可以直接複製。
+**Access** 頁首最右邊的連結圖示（**Connect a client**）會列出你這個站的網址，可以直接複製。
 
 ## 驗證
 

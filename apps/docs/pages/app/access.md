@@ -5,7 +5,7 @@ description: The Access page holds your credentials. Create and limit API keys, 
 
 # Access
 
-Access is where your credentials live: the API keys your tools send, the machines signed in with the `kano-proxy` CLI, and the base URLs a client connects to. It has three tabs: **Keys**, **Devices** and **Connect**.
+Access is where your credentials live: the API keys your tools send, the machines signed in with the `kano-proxy` CLI, and the base URLs a client connects to. It has three tabs, **Keys**, **Devices** and **Connectors**, and the base URLs sit behind the link icon at the right end of the page header.
 
 ## Keys
 
@@ -80,9 +80,9 @@ Revoking deletes the device and every API key it created. It stops connecting wi
 
 **Deny** ends the request and nothing is signed in. A link that expired or was already used says so; run `kano-proxy login` again for a fresh one.
 
-## Connect
+## Connect a client
 
-The **Connect a client** card shows what any client needs, for this instance:
+The link icon at the right end of the page header, named **Connect a client**, is there on every tab. It opens what any client needs, for this instance:
 
 - **OpenAI-compatible**: the base URL `https://<your-domain>/openai/v1`, with a copy button.
 - **Anthropic-compatible**: the base URL `https://<your-domain>/anthropic`, with a copy button.
