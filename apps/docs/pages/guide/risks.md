@@ -20,7 +20,7 @@ This applies to Claude Code, Codex, Grok and Antigravity accounts. Custom endpoi
 - **Not affiliated.** Kano Proxy is not affiliated with or endorsed by Anthropic, OpenAI, Google or xAI. Their names and marks belong to them. They appear here only to say which accounts Kano Proxy works with.
 - **It signs in like the official tools.** Doing this outside the provider's own app may break that provider's terms.
 - **Accounts can be restricted.** Providers have limited, suspended and permanently banned accounts used this way, without warning. What a provider does to your account is between you and that provider. Kano Proxy cannot undo it.
-- **Use your own accounts.** Connect only accounts you hold and judge you may use this way. Most providers forbid sharing an account or reselling access. If you share an account through Kano Proxy, that is your responsibility.
+- **Use your own accounts.** Connect only accounts you hold and judge you may use this way. Most providers forbid sharing an account or reselling access. If you [share an account](/app/team) through Kano Proxy, that is your responsibility.
 - **Endpoints can stop working.** The provider endpoints Kano Proxy uses are not publicly documented. A provider can change them at any time, and an account can stop working until Kano Proxy is updated.
 - **Provided as is.** The software is released under the MIT License and comes without warranty. You are responsible for the accounts and keys you connect and how you use them.
 

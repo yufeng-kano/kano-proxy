@@ -1,5 +1,6 @@
-//! Pool extension (docs/cloud-edition.md § "Pool extension") — the only sanctioned cross-user
-//! path. Standalone installs pass none.
+//! Pool extension (docs/extensions.md § "Pool extension") — the only sanctioned cross-user
+//! path. The server binary composes the team pool extension (docs/teams.md); the library
+//! default is no pool extension.
 
 use std::collections::HashMap;
 
@@ -42,7 +43,7 @@ pub struct SharedCustomProvider {
     pub usage: Option<AccountUsage>,
 }
 
-/// One other user's CLI provider, offered to a viewer (docs/cloud-edition.md § "Pool extension"
+/// One other user's CLI provider, offered to a viewer (docs/extensions.md § "Pool extension"
 /// "Shared CLI providers"). Addressed by the owner's slug; dispatched down the owner's tunnel.
 #[derive(Debug, Clone)]
 pub struct SharedCliProvider {
@@ -221,7 +222,7 @@ fn borrower_safe_headers(headers: &HeaderMap) -> HeaderMap {
     out
 }
 
-/// A fake edition lending custom endpoints, shared by the routing, catalog, route and dispatch
+/// A fake pool extension lending custom endpoints, shared by the routing, catalog, route and dispatch
 /// tests of shared custom endpoints.
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -239,7 +240,7 @@ pub(crate) mod test_support {
     }
 
     /// `owner_id` stores one custom endpoint with its key (`sk-owner-<slug>`), returned the way
-    /// an edition would lend it.
+    /// a pool extension would lend it.
     pub(crate) async fn owner_endpoint(
         pool: &PgPool,
         owner_id: &str,
@@ -272,7 +273,7 @@ pub(crate) mod test_support {
     }
 
     /// `owner_id` registers one CLI provider that reported `models`, with its internal account
-    /// row, returned the way an edition would lend it.
+    /// row, returned the way a pool extension would lend it.
     pub(crate) async fn owner_cli(pool: &PgPool, owner_id: &str, slug: &str, format: &str, models: &[&str]) -> SharedCliProvider {
         let models_json = serde_json::json!(models).to_string();
         let provider = insert_cli_provider(
@@ -328,7 +329,7 @@ pub(crate) mod test_support {
         }
     }
 
-    /// `test_state` with `ext` composed in as the edition's pool extension.
+    /// `test_state` with `ext` composed in as the pool extension.
     pub(crate) fn state_with_extension(
         pool: PgPool,
         transport: Arc<crate::upstream::MockTransport>,

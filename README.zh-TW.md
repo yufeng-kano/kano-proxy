@@ -31,7 +31,7 @@
 
 ## 開始使用
 
-1. 用 Google 登入託管版 [kano-proxy.yuufeng.com](https://kano-proxy.yuufeng.com)，或你自架的伺服器（見[自架](#自架)）。第一次登入會請你同意上面的使用說明。
+1. 用 Google 登入官方站 [kano-proxy.yuufeng.com](https://kano-proxy.yuufeng.com)，或你自架的伺服器（見[自架](#自架)）。第一次登入會請你同意上面的使用說明。
 2. 打開 **Providers**，至少連接一個帳號。
 
 接著選一種用法：
@@ -54,7 +54,7 @@ Windows：先 `scoop bucket add kano https://github.com/yufeng-kano/scoop-bucket
 讓這台機器登入，只要做一次：
 
 ```bash
-kano-proxy login                                    # 託管版
+kano-proxy login                                    # 官方站
 kano-proxy login --base-url https://<your-domain>   # 你自己的伺服器
 ```
 
@@ -146,6 +146,7 @@ id 範例（你實際能用的清單在 **Models**）：
 - **任何工具用任何模型。** 在 Claude Code 裡用 GPT 與 Gemini，在 Cursor 或 Codex CLI 裡用 Claude 與 Grok。Chat Completions、Responses API 與 Anthropic Messages 雙向轉換。
 - **容錯移轉。** 訂閱型供應商可以放多個帳號，模型群組可以放多個供應商與端點。其中一個被限流、額度用完、登入失效或沒有回應時，請求會移到下一個。
 - **模型群組。** 讓工具看到它認得的模型名稱（例如 `claude-opus-5`），再決定每個名稱依序由哪些供應商回答。每個群組有自己的 base URL：`/g/<slug>/openai/v1` 與 `/g/<slug>/anthropic`。
+- **團隊。** 把你的帳號、自訂端點與本機模型分享給團隊，決定每一個誰能用、能用多少，也看得到誰用了多少。
 - **用量與花費上限。** 查看每個帳號的 5 小時與每週額度，以及每次請求的估算費用。每把 API key 都能設定每日、每週或每月的美元上限。
 - **預設保護隱私。** 提示詞與生成內容從不寫入日誌或資料庫。
 - **為 coding agent 打造。** 不緩衝的串流、中途取消、工具呼叫、圖片輸入、音訊輸入、reasoning effort，以及 Anthropic prompt caching。
@@ -178,7 +179,7 @@ cp .env.example .env     # 填好網域、ACME email、Google OAuth client 與�
 docker compose up -d --build
 ```
 
-把網域的 DNS 指到這台機器，並開放 80 與 443 連接埠。Caddy 會自動取得憑證，伺服器啟動時會套用資料庫遷移。如果你已經有自己的反向代理，拿掉 `caddy` 服務，依[部署文件](./docs/deployment.md)自行把 API 路徑轉到伺服器。
+把網域的 DNS 指到這台機器，並開放 80 與 443 連接埠。Caddy 會自動取得憑證，伺服器啟動時會套用資料庫遷移。如果你已經有自己的反向代理，拿掉 `caddy` 服務，依[部署文件](./docs/deployment.md)自行把 API 路徑轉到伺服器。主機上已經有 PostgreSQL 和 TLS 直通路由器的話，可以改用 `docker-compose.shared-host.yaml`。
 
 要改程式的話，請看 [Testing](./docs/testing.md)。`apps/` 下的每個 app 各自建置與測試。
 

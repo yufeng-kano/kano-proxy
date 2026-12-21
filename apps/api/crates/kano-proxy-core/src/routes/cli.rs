@@ -92,7 +92,7 @@ async fn revoke_device(State(state): State<AppState>, session: SessionUser, Path
     Json(json!({ "ok": true })).into_response()
 }
 
-/// One CLI provider another user shares with the caller (docs/cloud-edition.md § "Pool
+/// One CLI provider another user shares with the caller (docs/extensions.md § "Pool
 /// extension" "Shared CLI providers"): what a borrower may see, never the owner's device name
 /// or the JSON of their custom request fields.
 fn shared_item(state: &AppState, shared: &ViewerSharedCli) -> Value {
@@ -388,7 +388,7 @@ mod tests {
         assert_eq!(provider["models"], serde_json::json!(["llama3"]));
     }
 
-    /// A CLI provider lent by a pool extension (docs/cloud-edition.md § "Pool extension" "Shared
+    /// A CLI provider lent by a pool extension (docs/extensions.md § "Pool extension" "Shared
     /// CLI providers") is listed under `shared` with what a borrower may see: never the owner's
     /// device name or custom request fields, and nothing a borrower could write through.
     #[tokio::test]
@@ -441,7 +441,7 @@ mod tests {
         assert_eq!(shared["shadowed"], false);
         assert_eq!(shared["strip_fast_mode"], true, "the owner's request edits, which are the ones that apply");
         assert_eq!(shared["has_request_body"], true);
-        assert_eq!(*ext.cli_calls.lock().unwrap(), [true], "the page asks for the edition's bars");
+        assert_eq!(*ext.cli_calls.lock().unwrap(), [true], "the page asks for the pool extension's bars");
 
         // Every write is the owner's: the borrower's rename and delete find nothing.
         let uri = format!("/api/cli/providers/{}", lent.provider.id);

@@ -1,6 +1,6 @@
 # Changelog
 
-Signed-in operators see **what changed** and **which version they are running**, sourced from this repo's published GitHub Releases. An edition may leave the whole surface out of its web shell (`ShellOptions.changelog`, [cloud-edition.md](./cloud-edition.md) § Web shell); this document describes the standalone build.
+Signed-in operators see **what changed** and **which version they are running**, sourced from the published GitHub Releases of the repository `GITHUB_REPO` names. The surface is on for every instance: the web app's `main.ts` passes no `shell` option, so the Changelog link and the version badge are always in the sidebar ([admin-ui.md](./admin-ui.md) § Layout: the shell). The `ShellOptions.changelog` seam that would remove them has no caller in this repository ([extensions.md](./extensions.md) § Web shell).
 
 There is no hand-maintained `CHANGELOG.md` and no changelog table in the database. The release notes written at release time ([deployment.md](./deployment.md) § Releases) are the single source of truth; the admin UI reads them through the server.
 
@@ -28,7 +28,7 @@ The server reports the core crate's own version, compiled in:
 env!("CARGO_PKG_VERSION")
 ```
 
-This needs no configuration: the release process already requires that version to equal the release tag (see [deployment.md](./deployment.md)), so the compiled value is correct by construction — and a local build reports a real version instead of a blank. An edition that ships on its own cycle overrides it with its own.
+This needs no configuration: the release process already requires that version to equal the release tag (see [deployment.md](./deployment.md)), so the compiled value is correct by construction — and a local build reports a real version instead of a blank. There is one release line: the server binary serves the core's `/api/changelog` handler unchanged, so the version it reports is the core crate's.
 
 Only published, non-prerelease releases whose tag is a product version (`vMAJOR.MINOR.PATCH`, the `v` optional) are listed or considered for `latest`, which is the first of them in GitHub's order. The CLI's `cli-v…` releases live in the same GitHub repo ([deployment.md](./deployment.md) § CLI release) and are skipped here: they say nothing about the server an operator is running, and letting one become `latest` would flag a phantom update on every page.
 

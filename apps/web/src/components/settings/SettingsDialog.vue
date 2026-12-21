@@ -60,7 +60,7 @@ function select(name: string) {
 /**
  * Back where the menu's push came from when that is the entry behind this
  * one, so the browser's Back button is not left pointing at the same page;
- * otherwise (a deep link, a payment return) the URL is rewritten in place.
+ * otherwise (a deep link, a return from another site) the URL is rewritten in place.
  */
 function close() {
   const query = { ...route.query }

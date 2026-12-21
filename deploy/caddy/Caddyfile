@@ -1,14 +1,44 @@
-# DOMAIN and ACME_EMAIL come from the environment of the caddy service.
+# TLS, security headers and routing. DOMAIN and ACME_EMAIL come from the environment of the
+# caddy service. This layer gets the certificate, sets the headers every response carries,
+# then decides whether a request belongs to the web app or the API.
+#
+# Optional environment (the defaults fit docker-compose.yaml):
+#   API_UPSTREAM    where the API listens          (default api:8787)
+#   WEB_UPSTREAM    where the web app listens      (default web:80)
+#   ACME_CHALLENGE  auto | tls-alpn                (default auto; see acme/*.caddy)
 {
 	email {$ACME_EMAIL}
 }
 
 {$DOMAIN} {
-	# The API owns these paths; everything else is the web app's.
+	# How the certificate is obtained. "auto" keeps Caddy's defaults (HTTP-01 and
+	# TLS-ALPN-01); "tls-alpn" turns HTTP-01 off for a host whose port 80 does not reach
+	# Caddy. Unset means auto; any other value, an empty one included, fails at start-up
+	# because the snippet file does not exist (both compose files turn empty into a default).
+	import acme/{$ACME_CHALLENGE:auto}.caddy
+
+	# Security headers on every response: the SPA's, the docs', the assets' and the API's
+	# (docs/deployment.md § Security headers explains each CSP source). Deferred, so each
+	# value replaces whatever nginx or the API sent and goes out once.
+	header {
+		defer
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.googleusercontent.com; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		X-Frame-Options DENY
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		-Server
+	}
+
+	# The API owns these paths; everything else is the web app's. /cli/v1/* is the CLI's
+	# token interface; /cli/authorize is a web page, and the /cli/v1/ prefix never matches it.
 	@api path /api/* /openai/* /anthropic/* /g/* /cli/v1/* /health
 	handle @api {
 		# Model streams and the CLI tunnel are long-lived: never buffer the response,
-		# and a ten-minute idle gap is normal on a quiet stream.
+		# and a ten-minute idle gap is normal on a quiet stream. If another proxy sits in
+		# front of Caddy (docker-compose.shared-host.yaml), give it idle timeouts at least
+		# as long as the 30m below.
 		# While an update restarts the server, hold each request (CLI tunnel reconnects
 		# included) until the new process listens, instead of answering 502. Caddy retries
 		# only a request the server never received (or a GET), so no POST runs twice.
@@ -16,7 +46,7 @@
 		# CLI's 20 s token-refresh timeout: a refresh held longer could be delivered after
 		# the CLI gave up on it, and the CLI's retry would then present a superseded token,
 		# which revokes the device (docs/cli.md § Device auth).
-		reverse_proxy api:8787 {
+		reverse_proxy {$API_UPSTREAM:api:8787} {
 			flush_interval -1
 			lb_try_duration 14s
 			transport http {
@@ -28,10 +58,23 @@
 	}
 
 	handle {
-		reverse_proxy web:80
+		reverse_proxy {$WEB_UPSTREAM:web:80}
 	}
 
+	# The access log keeps the client IP, time, method, path and status. Headers are not
+	# logged at all: Caddy masks only Authorization and Cookie by default, so an API key sent
+	# in x-api-key would be written as is. The code and state query parameters of OAuth
+	# callbacks and CLI authorization URLs are removed too.
 	log {
 		output stdout
+		format filter {
+			wrap json
+			request>headers delete
+			resp_headers delete
+			request>uri query {
+				delete code
+				delete state
+			}
+		}
 	}
 }

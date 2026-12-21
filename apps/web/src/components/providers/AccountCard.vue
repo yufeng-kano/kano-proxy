@@ -58,7 +58,7 @@ const emit = defineEmits<{
 
 const { t, format } = useI18n()
 
-/** The edition's line on the viewer's own rows (docs/cloud-edition.md § Web shell). */
+/** The line main.ts adds to the viewer's own rows, the team sharing switch (docs/extensions.md § Web shell). */
 const { providerRowAccessory } = useWebExtensions()
 
 /**
@@ -102,9 +102,9 @@ const renamed = computed(() => !!props.account.custom_label)
 /**
  * A row the viewer borrows from another user rather than owns
  * (docs/admin-ui.md § Providers page). It arrives with no probe error and no
- * upstream identity blob; its usage is whatever the edition hands the
- * borrower (their allowance, and where the edition shows them, the account's
- * windows and Codex balance). The only
+ * upstream identity blob; its usage is whatever the pool extension hands the
+ * borrower (their own limits, and where the owner chose to show them, the
+ * account's windows and Codex balance). The only
  * mutation a borrower may make on it is Move up / down, which reorders it
  * inside their own pool; Edit, Resume and Remove are the owner's alone and
  * answer 403, so they are not rendered here.
@@ -236,8 +236,8 @@ const usageError = computed(() =>
 
 /**
  * Codex's credit balance, when upstream reported one: in the identity blob on
- * an own row, and on a shared row, which has none, only where the edition
- * handed it with the account's windows (docs/admin-ui.md § Providers page).
+ * an own row, and on a shared row, which has none, only where the pool
+ * extension handed it with the account's windows (docs/admin-ui.md § Providers page).
  */
 const codexCredits = computed<CodexCredits | null>(() => {
   if (props.provider !== "codex") return null
@@ -426,8 +426,8 @@ function creditAmount(n: number): number {
 
     <!-- A shared row never reads the owner's usage surface itself — no probe
          error, and nothing here ever asks upstream about someone else's
-         account. What it shows is what the edition hands it: the borrower's
-         own allowance on this row, plus the account's stored windows and
+         account. What it shows is what the pool extension hands it: the
+         borrower's own limits on this row, plus the account's stored windows and
          Codex balance where its owner chose to show them. Without any, the
          usage area is simply absent. An expired sign-in, which only an own
          row reports, freezes the bars and the balance at their last known
@@ -567,7 +567,7 @@ function creditAmount(n: number): number {
 
 /* Label, track and amount are columns of the whole list, not of each bar:
    UsageBar and the credits row take them as a subgrid, so every track ends at
-   the same x and the amounts line up however wide one is — an edition's
+   the same x and the amounts line up however wide one is — a team limit's
    "$2.5 / $10" beside a plain "100%". The label column is sized for the
    longest label any adapter emits — Antigravity's group-prefixed
    "Gemini Week" (docs/providers.md § Antigravity) — not for a bare "5h". */

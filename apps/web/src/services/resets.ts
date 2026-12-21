@@ -1,8 +1,8 @@
 /**
  * Upstream resets: the one place every schedule that follows them reads them.
  * The pace mark's days follow a window's own reset (`windowReset`,
- * services/pace.ts); an edition's limits on a whole account follow
- * `accountReset` (exported through core.ts), which is the `windowReset` of the
+ * services/pace.ts); a team limit on a whole account follows `accountReset`
+ * (teams/client.ts reads it from here), which is the `windowReset` of the
  * account's account-wide window. So a Week bar's pace and a limit on that
  * account turn over together.
  *

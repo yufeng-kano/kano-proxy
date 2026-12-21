@@ -199,7 +199,7 @@ impl NonStreamDelivery for AudioDelivery {
         }
 
         // Audio passes every upstream header through; a borrowed row's are filtered for its
-        // audience first (docs/cloud-edition.md § "Pool extension").
+        // audience first (docs/extensions.md § "Pool extension").
         let headers = audience.filter(&parts.headers);
         let tap_saw_output = saw_output.clone();
         let tapped = stream_with_usage_tap(

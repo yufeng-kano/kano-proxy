@@ -122,7 +122,7 @@ pub fn test_state(pool: PgPool, transport: Arc<dyn UpstreamTransport>) -> AppSta
     AppState::builder(test_config(), pool).transport(transport).background_work(false).build()
 }
 
-/// The core router for `state`, with no edition extensions.
+/// The core router for `state`, with no extensions.
 pub fn test_router(state: AppState) -> axum::Router {
     crate::build_router(state, Extensions::default())
 }

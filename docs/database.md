@@ -1,6 +1,6 @@
 # Database (PostgreSQL)
 
-Migrations live in `apps/api/crates/kano-proxy-core/migrations/` and are applied by the server at start (§ Migrations). `0001_core_baseline.sql` creates every table below unless its section names a later migration; a column whose notes name a migration was added by it.
+One database holds two migration histories, applied by the server binary at start (§ Migrations): the core's, in `apps/api/crates/kano-proxy-core/migrations/`, which creates the tables under § Tables, and the one for Teams and App connect, in `apps/api/crates/kano-proxy-api/migrations/`, which creates the `cloud_` tables under § Teams and App connect tables. In § Tables, `0001_core_baseline.sql` creates every table unless its section names a later migration; a column whose notes name a migration was added by it.
 
 ## Tables
 
@@ -54,7 +54,6 @@ Primary key `(user_id, version)`. Added by `0006_usage_notice.sql`.
 | spend_limit_interval | TEXT | `daily` \| `weekly` \| `monthly` \| `total`; `NOT NULL DEFAULT 'monthly'` |
 | spend_limit_include_oauth | INTEGER | 0/1, `NOT NULL DEFAULT 1`; whether builtin-provider (subscription OAuth) traffic counts toward the limit |
 | device_id | TEXT FK | nullable; the `cli_devices` row that minted the key through `POST /cli/v1/keys` ([cli.md](./cli.md) § Keys and groups), `ON DELETE CASCADE` — revoking the device deletes its keys. `NULL` for keys created in the web UI. Indexed |
-
 | launch | INTEGER | 0/1, `NOT NULL DEFAULT 0` (migration `0014`): 1 = minted by a CLI device for one `agent launch` session (`POST /cli/v1/keys` with `"launch": true`). Only these keys may call the claude.ai connector routes ([mcp-connectors.md](./mcp-connectors.md) § Routes). `0014` sets it on existing device keys named `%-launch@%`, the name every CLI 2.6–2.7 launch gave its key |
 
 `device_id` is added by `0003_api_keys_device.sql`.
@@ -310,6 +309,39 @@ One row per launch key and claude.ai connector it called through a group's MCP a
 
 Pending provider or Google login state (PKCE verifier, expiry; `reconnect_account_id` inside `payload_json` when the login reconnects an existing account — [auth.md](./auth.md) § Management routes). Short-lived: a completed login deletes its row, expired rows are pruned on the provider-login path that adds rows and by the daily retention sweep.
 
+## Teams and App connect tables
+
+Created by the second history (§ Migrations). `cloud_0001_baseline.sql` creates every table below unless its entry names a later file. Unlike the core baseline, timestamps are epoch milliseconds (`BIGINT`), and the baseline's flags are 0/1 integers. The contracts, including what each route writes and what the retention sweep removes, are [teams.md](./teams.md) § Data and [app-connect.md](./app-connect.md) § Storage; this section records the shape and what a delete takes with it.
+
+### Teams
+
+| Table | Purpose | Key columns | On delete |
+|---|---|---|---|
+| `cloud_teams` | One team | `id` PK; `owner_user_id` UNIQUE (a user owns at most one team); `name`; `created_at` | `owner_user_id` → `users.id` `ON DELETE CASCADE`: deleting the owner deletes the team, and with it every row below that names it |
+| `cloud_team_members` | Membership, the owner's included | `team_id`, `user_id` UNIQUE (one team per user), `role` (`owner` \| `member`, CHECK), `joined_at`. Indexed on `team_id` | `team_id` → `cloud_teams.id` and `user_id` → `users.id`, both `CASCADE` |
+| `cloud_team_invites` | An invitation addressed to an email | `id` PK, `team_id`, `email`, `created_at`, `expires_at`, `accepted_by`. `UNIQUE (team_id, email)`. Indexed on `team_id` | `team_id` `CASCADE`; `accepted_by` → `users.id` `ON DELETE SET NULL` |
+| `cloud_team_shares` | An upstream account (builtin, custom endpoint or CLI provider row) lent to the team | `team_id`, `account_id` UNIQUE, `created_at`; `show_usage` BOOLEAN `DEFAULT FALSE` (`cloud_0002`, unread); `access` (`restricted` \| `public`, CHECK, `DEFAULT 'restricted'`, `cloud_0006`). Indexed on `(team_id, created_at)` | `team_id` `CASCADE`; `account_id` → `upstream_accounts.id` `CASCADE`: deleting the account withdraws the share |
+| `cloud_team_share_off_periods` | The periods a share was switched off (`cloud_0005`) | `account_id`, `off_at`, `on_at` (NULL while the share is off; CHECK `on_at >= off_at`). A partial UNIQUE index allows one open period per share; indexed on `(account_id, off_at)` | `account_id` → `cloud_team_shares.account_id` `CASCADE`: the periods go with the share |
+| `cloud_team_limits` | Per-member limits and share caps | `id` PK, `team_id`, `member_user_id`, `scope` (`pool:…`, `account:…`, `model:…`, `share:…`), `kind` (`requests` \| `usd` \| `unlimited`; `unlimited` since `cloud_0003`), `interval` (`daily` \| `weekly` \| `monthly` \| `total`), `ceiling` (≥ 0), the schedule columns `reset_anchor`, `utc_offset_minutes`, `period_start`, `reset_at`, `reset_generation`, and `revision`. `UNIQUE (team_id, member_user_id, scope, kind)` | `team_id` → `cloud_teams.id` and `member_user_id` → `users.id`, both `CASCADE`. The account a scope names has no foreign key: deleting that account leaves the row, and the retention sweep removes it |
+| `cloud_team_requests` | The `requests` reservation ledger, one row per attempt and limit | `id` PK, `limit_id`, `member_user_id` (no foreign key), `window_start`, `state` (`reserved` \| `consumed` \| `released`), `created_at`, `settled_at`, `reset_generation`. Three indexes serve the window counts and the sweep | `limit_id` → `cloud_team_limits.id` `CASCADE`: the ledger goes with its limit |
+| `cloud_team_pool_order` | A viewer's own position for a borrowed account in their pool | `user_id`, `account_id`, `priority`; PK `(user_id, account_id)` | `user_id` → `users.id` and `account_id` → `upstream_accounts.id`, both `CASCADE` |
+| `cloud_team_limit_write_guards` | Unused: nothing reads or writes it. Limit edits are guarded by `revision` | `id` PK, `valid` (CHECK `= 1`) | — |
+
+`cloud_0006_team_pools.sql` also rewrote existing limit rows when it moved the team to per-sharer pools ([teams.md](./teams.md) § Data).
+
+### App connect
+
+`cloud_0004_connect.sql`.
+
+| Table | Purpose | Key columns | On delete |
+|---|---|---|---|
+| `cloud_connect_codes` | Single-use authorization codes, stored as their SHA-256 only | `code_hash` PK, `user_id`, `client_id`, `redirect_uri`, `code_challenge`, `created_at`, `expires_at`, `used_at`. Indexed on `expires_at` and on `user_id` | `user_id` → `users.id` `CASCADE`. Expired codes are removed by the retention sweep |
+| `cloud_connect_keys` | The one API key each user holds per registered app | `user_id`, `client_id`, `api_key_id` UNIQUE, `created_at`; PK `(user_id, client_id)` | `user_id` → `users.id` and `api_key_id` → `api_keys.id`, both `CASCADE`: deleting the key on the Access page drops the mapping |
+
+### Retired billing tables
+
+`cloud_subscriptions`, `cloud_requests`, `cloud_checkouts` and `cloud_payment_events` belong to a retired billing feature. Nothing reads or writes them. `cloud_0007_retire_billing_data.sql` empties them and keeps them: earlier builds of the official instance still use them, so that instance can be rolled back ([deployment.md](./deployment.md) § Rollback); a later release drops them. A database that only public releases migrated gets them created and emptied in the same start. The `user_id` foreign keys of the first three reference `users.id` with no `ON DELETE` action, so a row there blocks deleting its user; empty, they block nothing. Only an earlier build of the official instance, run after a rollback, puts rows back.
+
 ## Caches
 
 Nothing cached is persisted. The model catalog, the Codex and Grok reasoning replay caches, the price table ([pricing.md](./pricing.md)) and the changelog live in bounded in-process caches with their own TTLs; a restart simply refetches.
@@ -318,6 +350,33 @@ Bench state is not a cache: it is `upstream_accounts.bench_until` / `bench_reaso
 
 ## Migrations
 
-Migrations are plain SQL files in `apps/api/crates/kano-proxy-core/migrations/`, embedded in the binary through the `db::CORE_MIGRATIONS` list (in filename order) and applied in that order when the server starts, each inside one transaction, and recorded in `core_migrations`. Restarting the same build applies nothing.
+Migrations are plain SQL files embedded in the server binary, in two histories that one database holds:
 
-Applied migrations are immutable. A schema change is a new file plus its entry at the end of `db::CORE_MIGRATIONS`; never an edit to one already released. An edition composing this core keeps its own history table and applies after the core.
+| History | Files | List | History table | Owns |
+|---|---|---|---|---|
+| Core | `apps/api/crates/kano-proxy-core/migrations/0001_core_baseline.sql` … `0014_launch_keys_and_connector_use.sql` | `kano_proxy_core::db::CORE_MIGRATIONS` | `core_migrations` | § Tables |
+| Teams and App connect | `apps/api/crates/kano-proxy-api/migrations/cloud_0001_baseline.sql` … `cloud_0007_retire_billing_data.sql` | `kano_proxy_api::migrations::SERVER_MIGRATIONS` | `cloud_migrations` | § Teams and App connect tables |
+
+The server binary (`apps/api/crates/kano-proxy-api/src/main.rs`) applies the core history first and the second history after it, because the `cloud_` tables reference core rows. The runner is `kano_proxy_core::db::migrate` (`apps/api/crates/kano-proxy-core/src/db/mod.rs`):
+
+- It creates the history table when missing, reads the names already recorded, and applies every listed migration not among them, in list order.
+- Each file runs in its own transaction, together with the insert of its name into the history table, so a file is either applied and recorded or neither. The first failure stops the start.
+- The two histories are two calls, not one transaction: when the second history fails, the core migrations applied before it stay.
+- It matches by name only. It keeps no checksum, so it cannot notice an edited file, and it ignores recorded names it does not list, which is how an older binary starts on a database a newer one migrated.
+- Restarting the same build applies nothing.
+
+Applied migrations are immutable. A schema change is a new file plus its entry at the end of its history's list; never an edit to, or a rename of, one already released. A core change goes into the core history and a Teams or App connect change into the second history; the core never creates or reads a `cloud_` table.
+
+The cross-history foreign keys, all from `cloud_` tables to core tables:
+
+| Core column | Referenced by | Behaviour |
+|---|---|---|
+| `users.id` | `cloud_teams.owner_user_id`, `cloud_team_members.user_id`, `cloud_team_limits.member_user_id`, `cloud_team_pool_order.user_id`, `cloud_connect_codes.user_id`, `cloud_connect_keys.user_id` | `ON DELETE CASCADE` |
+| `users.id` | `cloud_team_invites.accepted_by` | `ON DELETE SET NULL` |
+| `users.id` | `cloud_subscriptions.user_id`, `cloud_requests.user_id`, `cloud_checkouts.user_id` (retired, empty) | no action: a row would block the delete |
+| `upstream_accounts.id` | `cloud_team_shares.account_id`, `cloud_team_pool_order.account_id` | `ON DELETE CASCADE` |
+| `api_keys.id` | `cloud_connect_keys.api_key_id` | `ON DELETE CASCADE` |
+
+Separate histories prevent bookkeeping collisions, not schema conflicts. Each history records only its own names, so the two never overwrite each other's progress, but nothing keeps a core migration from breaking the second history: a rebuilt or renamed core table, a changed key, or a changed delete or cascade on `users`, `upstream_accounts` or `api_keys` reaches the `cloud_` rows above. A core migration is therefore reviewed against the foreign keys above and proven by the upgrade test in [testing.md](./testing.md) § Schema upgrades. When a core change cannot run safely before the existing second-history schema, the fix is a compatibility migration, never an edit to an applied file.
+
+The `cloud_` prefix on the history table, on every second-history migration name and on its tables is historical, and it stays: deployed databases record exactly these names, and the runner matches by name, so a renamed history table or migration would run the whole history again against tables that already exist.

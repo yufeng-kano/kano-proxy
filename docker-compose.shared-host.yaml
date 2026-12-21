@@ -1,0 +1,102 @@
+# kano-proxy on a shared host (docs/deployment.md): three containers for a machine that
+# already runs, in other compose projects,
+#   - a PostgreSQL server, reachable on an external Docker network, and
+#   - a TLS-passthrough or SNI router that owns ports 80/443 and forwards this site's TLS
+#     connections, still encrypted, to kano-proxy-caddy:443 on another external network.
+# Caddy here still terminates TLS and obtains the certificate itself; the router never
+# decrypts anything. Nothing publishes 80 or 443 on the host.
+#
+# Use it instead of docker-compose.yaml by setting, in .env (see .env.example):
+#   COMPOSE_FILE=docker-compose.shared-host.yaml
+#   DATABASE_URL, DATABASE_NETWORK and PROXY_NETWORK (all required)
+# then, from the checkout:
+#   git pull && docker compose up -d
+# Every service has pull_policy: build, so up rebuilds each image from the current source
+# first (an unchanged source is all cache and keeps the running container) and replaces the
+# container only after its build succeeds.
+#
+# Both compose files use the project name kano-proxy: pick one per host, never run both.
+name: kano-proxy
+
+services:
+  # The web app and the documentation site: static files, no backend logic.
+  web:
+    build:
+      context: .
+      dockerfile: deploy/web/Dockerfile
+      # Same build arguments as docker-compose.yaml (docs/public-pages.md).
+      args:
+        PUBLIC_SITE: ${PUBLIC_SITE:-}
+        OPERATOR_BRAND: ${OPERATOR_BRAND:-}
+        OPERATOR_LEGAL_NAME: ${OPERATOR_LEGAL_NAME:-}
+        CONTACT_EMAIL: ${CONTACT_EMAIL:-}
+    image: kano-proxy-web:latest
+    pull_policy: build
+    container_name: kano-proxy-web
+    restart: unless-stopped
+    # Fills the docs' absolute URLs and the robots.txt Sitemap line at start.
+    environment:
+      DOMAIN: ${DOMAIN:?DOMAIN is required}
+    networks:
+      - internal
+
+  # The API: the server binary (kano-proxy-api). It applies its migrations at start and
+  # answers only the API paths Caddy forwards.
+  api:
+    build:
+      context: .
+      dockerfile: deploy/api/Dockerfile
+    image: kano-proxy-api:latest
+    pull_policy: build
+    container_name: kano-proxy-api
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required (the PostgreSQL server on DATABASE_NETWORK)}
+    networks:
+      - internal
+      - database
+    ports:
+      # For checks from the host itself; public traffic always goes through Caddy.
+      - "127.0.0.1:${LOCAL_PORT:-8787}:8787"
+
+  # TLS and routing. It joins the router's network, so its upstreams are the container
+  # names, not the bare service names: on a shared network another project's "api" or
+  # "web" could answer to the same short name, while a container name is unique on the host.
+  caddy:
+    build:
+      context: .
+      dockerfile: deploy/caddy/Dockerfile
+    image: kano-proxy-caddy:latest
+    pull_policy: build
+    container_name: kano-proxy-caddy
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?DOMAIN is required}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL is required}
+      API_UPSTREAM: kano-proxy-api:8787
+      WEB_UPSTREAM: kano-proxy-web:80
+      # The router forwards only 443 here, so HTTP-01 cannot succeed: TLS-ALPN-01 only.
+      ACME_CHALLENGE: ${ACME_CHALLENGE:-tls-alpn}
+    volumes:
+      - ./data/caddy/data:/data
+      - ./data/caddy/config:/config
+    networks:
+      internal:
+      proxy:
+        # The name the router dials. Prefixed on purpose: a bare alias such as "caddy"
+        # would clash with other projects on the shared network.
+        aliases:
+          - kano-proxy-caddy
+    depends_on:
+      - web
+      - api
+
+networks:
+  internal:
+  database:
+    name: ${DATABASE_NETWORK:?DATABASE_NETWORK is required (the external network of the PostgreSQL server)}
+    external: true
+  proxy:
+    name: ${PROXY_NETWORK:?PROXY_NETWORK is required (the external network of the TLS router)}
+    external: true

@@ -1,4 +1,4 @@
-//! HTTP composition: core routes plus edition extensions, then the built web app with an
+//! HTTP composition: core routes plus the composing binary's extensions, then the built web app with an
 //! SPA fallback (docs/rust-server.md).
 
 use std::path::PathBuf;
@@ -22,7 +22,7 @@ use crate::tunnel::registry::TunnelRegistry;
 use crate::upstream::{ReqwestTransport, UpstreamTransport};
 
 /// Everything a handler or adapter needs: configuration, storage, the upstream transport and
-/// the edition's extensions. Cheap to clone; shared through `Arc`.
+/// the composing binary's extensions. Cheap to clone; shared through `Arc`.
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<Inner>,
@@ -45,7 +45,7 @@ struct Inner {
     background_work: bool,
 }
 
-/// Builder for [`AppState`]; editions set their extensions on it, tests swap the transport.
+/// Builder for [`AppState`]; the composing binary sets its extensions on it, tests swap the transport.
 pub struct AppStateBuilder {
     config: CoreConfig,
     pool: PgPool,
@@ -83,7 +83,7 @@ impl AppStateBuilder {
         self.service_name = name;
         self
     }
-    /// The edition's terms date, `YYYY-MM-DD`; `build` panics on any other shape.
+    /// The composing binary's terms date, `YYYY-MM-DD`; `build` panics on any other shape.
     pub fn terms_date(mut self, date: Option<&'static str>) -> Self {
         self.terms_date = date;
         self
@@ -161,7 +161,7 @@ async fn health(axum::extract::State(state): axum::extract::State<AppState>) -> 
     Json(serde_json::json!({ "ok": true, "service": state.inner.service_name }))
 }
 
-/// Builds the application router: core route groups, then the edition's routes, then the
+/// Builds the application router: core route groups, then the composing binary's routes, then the
 /// built web app (when `web_dist_dir` is set) with `index.html` as the SPA fallback.
 pub fn build_router(state: AppState, extensions: Extensions) -> Router {
     let health_cors = CorsLayer::new().allow_origin(Any).allow_methods([Method::GET]);
@@ -187,7 +187,7 @@ fn spa_service(dir: PathBuf) -> ServeDir<ServeFile> {
 /// `SIGKILL` could (docs/cli.md § The tunnel registry, "Server restarts").
 const TUNNEL_DRAIN_DEADLINE: Duration = Duration::from_secs(8);
 
-/// Binds `addr` and serves `router` until SIGINT/SIGTERM, so editions need no direct
+/// Binds `addr` and serves `router` until SIGINT/SIGTERM, so the composing binary needs no direct
 /// dependency on the HTTP stack. The signal also drains `tunnels`: the upgraded
 /// sockets are not connections graceful shutdown waits for, so without the drain
 /// they would die with the process and their CLIs would see a network failure.

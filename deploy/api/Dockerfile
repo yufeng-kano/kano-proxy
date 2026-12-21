@@ -1,4 +1,5 @@
-# The API server: the core library plus the standalone binary.
+# The API server: the server binary (kano-proxy-api), which composes the kano-proxy-core
+# library with Teams and App connect and applies both migration histories at start.
 # Build context is the repository root:
 #   docker build -f deploy/api/Dockerfile -t kano-proxy-api:<version> .
 FROM rust:1-bookworm AS build
@@ -14,7 +15,8 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     cargo build --release -p kano-proxy-api \
  && cp target/release/kano-proxy-api /usr/local/bin/kano-proxy-api
 
-# The runtime carries no static files: the web app is its own container.
+# The runtime carries no static files and WEB_DIST_DIR stays unset: the web app is its own
+# container, so this image answers only the API paths Caddy forwards to it.
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --create-home kano

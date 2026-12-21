@@ -37,7 +37,7 @@ const saving = ref(false)
 const failure = ref<"changed" | "save" | null>(route.query.changed ? "changed" : null)
 
 /**
- * The edition's documents joined as the locale lists them ("A and B"), with
+ * The extension's documents (`noticeTerms`) joined as the locale lists them ("A and B"), with
  * each name a link. `formatToParts` keeps the separators the locale's own.
  */
 const termsParts = computed(() =>

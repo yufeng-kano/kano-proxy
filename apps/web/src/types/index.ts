@@ -41,7 +41,7 @@ export type UsageWindow = {
   label: string
   utilization: number | null
   resets_at: string | null
-  /** Replaces the percent caption when set — an edition's own "used / ceiling" reading. */
+  /** Replaces the percent caption when set — a pool extension's own "used / ceiling" reading. */
   value?: string | null
   /** The window's length, only where it is known (docs/providers.md § Usage cache "Window fields"). */
   window_seconds?: number | null
@@ -58,17 +58,17 @@ export type ProviderAccount = {
   custom_label: string | null
   account: Record<string, unknown> | null
   /**
-   * `credits` appears only on a shared Codex row, where the edition hands the
+   * `credits` appears only on a shared Codex row, where the pool extension hands the
    * owner's stored balance along with the account's windows; an own row's
    * credits ride in `account`.
    */
   usage: { windows: UsageWindow[]; credits?: CodexCredits | null } | null
   error: string | null
   /**
-   * Present only on a row the viewer borrows from another user, on editions
-   * that installed a pool extension (docs/admin-ui.md § Providers page). Such
+   * Present only on a row the viewer borrows from a teammate, through the team
+   * pool extension (docs/admin-ui.md § Providers page). Such
    * a row has no usage surface of the core's own — `error` and `account` are
-   * null, and `usage` is whatever the edition hands the borrower — and only
+   * null, and `usage` is whatever the pool extension hands the borrower — and only
    * Move up / Move down may be pressed on it; Rename, Resume and Remove are the
    * owner's alone and answer 403.
    */
@@ -82,7 +82,7 @@ export type ProviderAccount = {
   /**
    * Routable only because of credits: a plan window is exhausted and credits
    * are allowed and available. The status is then active/standby, not limited.
-   * On a shared row, only where the edition handed its credits.
+   * On a shared row, only where the pool extension handed its credits.
    */
   on_credits: boolean
   /**
@@ -304,8 +304,8 @@ export type CliProvider = {
 }
 
 /**
- * A CLI provider another user shares with the viewer (cloud editions;
- * docs/cloud-edition.md § Pool extension "Shared CLI providers"). Read-only:
+ * A CLI provider a teammate shares with the viewer (the team pool extension;
+ * docs/extensions.md § Pool extension "Shared CLI providers"). Read-only:
  * every write is the owner's, and the owner's device name and custom request
  * fields never reach the viewer.
  */
@@ -319,7 +319,7 @@ export type SharedCliProvider = {
   models: string[]
   models_updated_at: string | null
   share: { teamId: string; teamName: string; ownerLabel: string }
-  /** Whatever bars the edition hands this viewer; null when it hands none. */
+  /** Whatever bars the pool extension hands this viewer; null when it hands none. */
   usage: { windows: UsageWindow[] } | null
   /** The viewer owns a provider with this slug, so requests to it go to their own. */
   shadowed: boolean
@@ -383,8 +383,8 @@ export type CustomProvider = {
 }
 
 /**
- * A custom endpoint another user shares with the viewer, on editions that
- * installed a pool extension (docs/admin-ui.md § Providers page "Shared
+ * A custom endpoint a teammate shares with the viewer, through the team pool
+ * extension (docs/admin-ui.md § Providers page "Shared
  * endpoints"). Read-only: nothing here locates or unlocks the endpoint — no
  * base URL, token-count URL, key mask or manual models — and every write route
  * answers 404 for its id.
@@ -397,7 +397,7 @@ export type SharedCustomProvider = {
   status: CustomProviderStatus
   account_id: string
   share: { teamId: string; teamName: string; ownerLabel: string }
-  /** Whatever bars the edition hands this viewer; null when it hands none. */
+  /** Whatever bars the pool extension hands this viewer; null when it hands none. */
   usage: { windows: UsageWindow[] } | null
   /** The viewer owns a provider with this slug, so requests to it go to their own. */
   shadowed: boolean

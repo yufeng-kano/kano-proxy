@@ -73,7 +73,7 @@ it("lists a lent provider after the viewer's own, read-only, without the owner's
   expect(html).toContain("Offline")
   expect(html).toContain("Cap")
   expect(html).toContain("studio")
-  // The edition's line rides on the viewer's own row only.
+  // The injected line rides on the viewer's own row only.
   expect(html).toContain('data-accessory="cli:acc_own"')
   expect(html).not.toContain("acc_lent")
 })

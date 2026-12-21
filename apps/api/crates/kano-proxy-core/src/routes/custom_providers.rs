@@ -146,7 +146,7 @@ async fn list_items(state: &AppState, user_id: &str, rows: &[CustomProviderRow])
 
 // ------------------------------------------------------------------------------- GET /
 
-/// One endpoint another user shares with the caller (docs/cloud-edition.md § "Pool
+/// One endpoint another user shares with the caller (docs/extensions.md § "Pool
 /// extension"): what a borrower may see and nothing that locates or unlocks it, so no base
 /// URL, count-tokens URL, key mask or manual model list.
 fn to_shared_item(shared: &SharedCustomProvider, shadowed: bool, now_ms: i64) -> Value {
@@ -162,7 +162,7 @@ fn to_shared_item(shared: &SharedCustomProvider, shadowed: bool, now_ms: i64) ->
             "teamName": shared.share.team_name,
             "ownerLabel": shared.share.owner_label,
         },
-        // The edition's own bars for this viewer, as on a shared account row.
+        // The pool extension's own bars for this viewer, as on a shared account row.
         "usage": shared.usage.as_ref().map(|u| json!({ "windows": u.windows })),
         // The viewer's own custom or CLI provider of the same slug wins every request.
         "shadowed": shadowed,
@@ -1023,7 +1023,7 @@ mod tests {
             .unwrap();
         assert_eq!(listed(&state, &cookie).await["providers"][0]["status"], "benched");
 
-        // Another user sees none of it, and a standalone install shares nothing.
+        // Another user sees none of it, and with no pool extension nothing is shared.
         let (_, other) = signed_in(&state, "user_2@example.com").await;
         assert_eq!(listed(&state, &other).await["providers"], json!([]));
         assert_eq!(listed(&state, &other).await["shared"], json!([]));
@@ -1091,7 +1091,7 @@ mod tests {
         for secret in [OWNER_BASE_URL, "sk-owner", "owner-only-model", "key_mask", "count_tokens_url", "manual_models"] {
             assert!(!text.contains(secret), "{secret} leaked into the borrower's list");
         }
-        assert_eq!(*ext.list_calls.lock().unwrap(), [true], "the list asks for the edition's bars");
+        assert_eq!(*ext.list_calls.lock().unwrap(), [true], "the list asks for the pool extension's bars");
     }
 
     #[tokio::test]

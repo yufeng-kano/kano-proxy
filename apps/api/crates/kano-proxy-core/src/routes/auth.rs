@@ -239,36 +239,36 @@ mod tests {
         // `service_name` is part of the app's own state, set at composition time.
         let state_a = AppState::builder(crate::db::test_support::test_config(), pool_a)
             .transport(MockTransport::new())
-            .service_name("kano-proxy-hosted")
+            .service_name("kano-proxy-composed")
             .build();
         let state_b = test_state(pool_b, MockTransport::new());
 
-        // Only the first app gets an edition route, and only it serves it.
-        let hosted = crate::build_router(
+        // Only the first app gets an extra route, and only it serves it.
+        let composed = crate::build_router(
             state_a.clone(),
             crate::Extensions {
-                routes: Some(Router::new().route("/api/edition", get(|| async { Json(json!({ "hosted": true })) }))),
+                routes: Some(Router::new().route("/api/extra", get(|| async { Json(json!({ "extra": true })) }))),
                 ..Default::default()
             },
         );
-        let standalone = test_router(state_b.clone());
-        let edition = || Request::builder().uri("/api/edition").body(Body::empty()).unwrap();
-        assert_eq!(hosted.clone().oneshot(edition()).await.unwrap().status(), StatusCode::OK);
-        assert_eq!(standalone.clone().oneshot(edition()).await.unwrap().status(), StatusCode::NOT_FOUND);
+        let core_only = test_router(state_b.clone());
+        let extra = || Request::builder().uri("/api/extra").body(Body::empty()).unwrap();
+        assert_eq!(composed.clone().oneshot(extra()).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(core_only.clone().oneshot(extra()).await.unwrap().status(), StatusCode::NOT_FOUND);
 
         // `service_name` is per app, not global.
         let health = || Request::builder().uri("/health").body(Body::empty()).unwrap();
         let reported = |v: serde_json::Value| v["service"].as_str().unwrap().to_string();
-        assert_eq!(reported(body_json(hosted.clone().oneshot(health()).await.unwrap()).await), "kano-proxy-hosted");
-        assert_eq!(reported(body_json(standalone.clone().oneshot(health()).await.unwrap()).await), "kano-proxy");
+        assert_eq!(reported(body_json(composed.clone().oneshot(health()).await.unwrap()).await), "kano-proxy-composed");
+        assert_eq!(reported(body_json(core_only.clone().oneshot(health()).await.unwrap()).await), "kano-proxy");
 
         // A session minted against one app's storage signs nobody in on the other.
         let user = insert_user(state_a.pool(), "shared@example.com").await;
         let (_, cookie) = create_session(&state_a, &user.id, false).await.unwrap();
         let header_value = cookie.split(';').next().unwrap().to_string();
         let me = || Request::builder().uri("/api/auth/me").header(header::COOKIE, &header_value).body(Body::empty()).unwrap();
-        assert_eq!(hosted.oneshot(me()).await.unwrap().status(), StatusCode::OK);
-        assert_eq!(standalone.oneshot(me()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(composed.oneshot(me()).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(core_only.oneshot(me()).await.unwrap().status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
@@ -413,10 +413,10 @@ mod tests {
         assert_eq!(body_json(response).await, json!({ "error": "unauthorized" }));
     }
 
-    /// New edition terms ask a user who accepted only the core notice again, and the history
+    /// A terms date from the composing binary asks a user who accepted only the core notice again, and the history
     /// keeps both acceptances.
     #[tokio::test]
-    async fn new_edition_terms_ask_again() {
+    async fn a_new_terms_date_asks_again() {
         let Some(pool) = test_pool().await else { return skip_without_db() };
         let state = AppState::builder(test_config(), pool)
             .transport(MockTransport::new())

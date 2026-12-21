@@ -14,7 +14,7 @@ Real upstream traffic is real money. **Never** debug, reproduce, bisect, or benc
 
 ## Commands
 
-The full check, run before every release and in CI (`ci.yml`):
+The full check, run before every release and in CI (`ci.yml`, on every push to `main` and every PR):
 
 ```bash
 cd apps/api  && cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings
@@ -23,13 +23,54 @@ cd apps/docs && pnpm install && pnpm build
 cd apps/cli  && cargo test
 ```
 
-CI also runs two jobs that need its runners: `cli-targets` builds the CLI release binary for each of its five targets (macOS arm64 and x64, Linux musl arm64 and x64 through `cross`, Windows x64), and `images` builds the three deploy images (`deploy/api`, `deploy/web`, `deploy/caddy`).
+CI also builds the web app a second time with the public site on, with placeholder operator values ([public-pages.md](./public-pages.md)), and runs two jobs that need its runners: `cli-targets` builds the CLI release binary for each of its five targets (macOS arm64 and x64, Linux musl arm64 and x64 through `cross`, Windows x64), and `images` builds the three deploy images (`deploy/api`, `deploy/web`, `deploy/caddy`), the web image once with the public site off and once on.
 
-Database-backed tests connect to the throwaway PostgreSQL at `KANO_TEST_DATABASE_URL` (default `postgres://postgres:test@127.0.0.1:55432/postgres`; CI starts one there), give each test its own database, and skip themselves when it is unreachable.
+Database-backed tests connect to the throwaway PostgreSQL at `KANO_TEST_DATABASE_URL` (default `postgres://postgres:test@127.0.0.1:55432/postgres`; CI starts one there) and give each test its own database. Both crates of `apps/api` do this with their own helper on the same variable:
+
+| Crate | Helper | Database name | Migrations applied |
+|---|---|---|---|
+| `kano-proxy-core` | `db::test_support` (`test_pool`, `test_pool_at`) | `kano_test_<secs>_<hex>` | the core history |
+| `kano-proxy-api` | `test_support` (`test_pool`, `pool_at`) | `kano_test_server_<secs>_<hex>` | the core history, then the Teams and App connect history, the order the binary uses |
+
+The name carries its creation time, so each helper drops its own leftovers from earlier runs once they are ten minutes old; `kano_test_%` matches both crates' databases for a manual cleanup.
+
+When the test database is unreachable, a database test prints `skipping: no test database at KANO_TEST_DATABASE_URL` and returns, which counts as a **pass**. A green run without a database proves nothing about storage, so check a run's output for that line before trusting it.
 
 Every app carries its own manifest and lockfile, so each one installs where it lives; there is no repository-wide `pnpm test`.
 
 The CLI tunnel protocol ([cli.md](./cli.md)) is tested at protocol level: the multiplexer is driven with in-memory frames, an end-to-end test drives a real WebSocket client against the registry, and the CLI's protocol and state modules carry their own unit tests. A local LLM is free, but the suite still never assumes one is running.
+
+## Schema upgrades
+
+A fresh database proves nothing about a deployed one. A migration is proven against the previously released schema holding existing rows in **both** histories ([database.md](./database.md) § Migrations), not only against an empty database. Use synthetic rows, never real user data.
+
+**The deployed-schema test.** `migrations::tests::upgrading_the_deployed_schema_keeps_existing_rows_and_relationships` in `apps/api/crates/kano-proxy-api/src/migrations.rs` builds a database at the deployed schema of both histories (core through `DEPLOYED_CORE`, the second history through `DEPLOYED_SERVER`; `test_support::pool_at`), seeds a row in every table of both, and asserts that none is empty before it upgrades. It then upgrades the way the binary does, core first, with the binary's runner (`kano_proxy_core::db::migrate`), and asserts:
+
+- exactly the pending migrations of each history apply;
+- every existing row reads as before outside the columns the pending migrations add, and no table is dropped;
+- no constraint, index or trigger changes and no existing column changes or goes, except what the constants below declare;
+- every foreign key is still validated (`pg_constraint.convalidated`);
+- the behaviour that rides on the rows still holds: a member's pool walk gets the owner's lent row with the owner's per-account switches, a borrower's settings write reaches no lent row, a sign-in refusal on a lent row keeps it in the pool, an off share leaves the walk, and the team limit kinds stay what the CHECK admits;
+- the cascades from `users`, `api_keys` and `upstream_accounts` reach exactly the `cloud_` rows that name them, and deleting a user works;
+- a restart finds neither history pending.
+
+Its constants describe the release under test:
+
+| Constant | Meaning |
+|---|---|
+| `DEPLOYED_CORE`, `DEPLOYED_SERVER` | How many migrations of each history the deployed schema has: for 5.0.0 the official instance's, core 0014 and `cloud_0006`. The ones after them are pending and are the upgrade under test |
+| `ADDED_COLUMNS` | The `(table, column)` pairs the pending migrations add; rows are compared without them |
+| `ADDED_CONSTRAINTS` | Constraints the pending migrations add to existing tables |
+| `ADDED_TABLES` | Tables the pending migrations create; each must start empty |
+| `REWRITTEN_TABLES` | Tables whose rows the pending migrations change on purpose; the test asserts exactly what each holds instead of comparing it |
+
+A new migration fails the test until these declare what it does and the test asserts its own semantics (defaults, backfills, changed behaviour). A migration meant to do more than add something fails on purpose: widen the check to what it should change, nothing more. Once the release that carries the migration has shipped, raise `DEPLOYED_CORE` and `DEPLOYED_SERVER` to the released schema and empty the other constants.
+
+**The core's own upgrade tests.** `apps/api/crates/kano-proxy-core/src/db/mod.rs` has one test per core migration after the baseline, `upgrading_to_00NN_…`: it builds the schema just before that migration (`test_pool_at`), seeds the rows the migration touches, upgrades, asserts what the migration promises, and asserts that a restart applies nothing. A new core migration adds its own.
+
+**A database that has only run the core.** `migrations::tests::a_core_only_database_with_users_accepts_the_whole_second_history` starts from the full core schema with users and their rows and no second history at all, then applies all seven second-history migrations. It asserts that only `cloud_` tables are added, all empty, that no core row, constraint, index, trigger or column changes, that every foreign key is validated, that a restart applies nothing, and that a user can still be deleted.
+
+**The last public release.** v4.30.0 stops at core 0012 and has no second history, so the update to 5.0.0 crosses both. `migrations::tests::the_last_public_release_upgrades_through_both_histories` starts from that schema (`PUBLIC_RELEASE_CORE`) with users, an account, a session, a key and a group, and upgrades the way the binary does. It asserts that core 0013 and 0014 and then all seven second-history migrations apply, that every existing row reads as before outside the two columns the core adds (`PUBLIC_UPGRADE_COLUMNS`), that the only new tables are `mcp_connector_use` and the `cloud_` ones, all empty, that the one constraint added to an existing table is the group's MCP account (`PUBLIC_UPGRADE_CONSTRAINT`), that no existing index, trigger or column changes, that every foreign key is validated, that a restart applies nothing, and that the existing rows take the added columns' defaults and a user can still be deleted.
 
 ## Coding-agent smoke (manual)
 

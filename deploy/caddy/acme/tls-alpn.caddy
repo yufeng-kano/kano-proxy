@@ -1,0 +1,11 @@
+# ACME_CHALLENGE=tls-alpn: imported inside the site block of the Caddyfile.
+# For a host whose port 80 does not reach Caddy (for example behind a TLS-passthrough or SNI
+# router that forwards only 443, as in docker-compose.shared-host.yaml). HTTP-01 would never
+# succeed there, so it is turned off and the certificate is obtained with TLS-ALPN-01 over the
+# same 443 connection the site already uses.
+tls {
+	issuer acme {
+		email {$ACME_EMAIL}
+		disable_http_challenge
+	}
+}

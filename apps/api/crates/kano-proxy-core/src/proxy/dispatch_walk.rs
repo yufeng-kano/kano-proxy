@@ -1,5 +1,5 @@
 //! The candidate walk (docs/providers.md § Routing module,
-//! docs/cloud-edition.md § "Pool extension").
+//! docs/extensions.md § "Pool extension").
 //!
 //! The one candidate walk every dispatch surface shares. It plans the candidate list, then for
 //! each candidate: reserve the attempt with the pool extension, acquire (decrypt + refresh),
@@ -501,7 +501,7 @@ pub async fn walk_candidates(cx: &AppState, opts: WalkOpts<'_>) -> WalkOutcome {
             continue;
         }
 
-        // Pool extension (docs/cloud-edition.md § "Pool extension"): every attempt, own row or
+        // Pool extension (docs/extensions.md § "Pool extension"): every attempt, own row or
         // shared, is offered for admission immediately before the acquire. A `Skip` is
         // exhaustion of that row's governed budget — move on without spending one of
         // MAX_ATTEMPTS on it.

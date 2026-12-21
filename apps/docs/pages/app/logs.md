@@ -40,7 +40,7 @@ Rows are grouped under a heading per day, newest first. The page loads more rows
 
 Labels next to a name:
 
-- **Shared**: the account belongs to someone else who shares it with you.
+- **Shared**: the account belongs to someone else who shares it with you through your [team](/app/team).
 - **Removed**: the key or account was deleted after the request ran. The row keeps the name it had then.
 - **Account removed** or **Key removed**: the same, for older rows that did not store the name.
 

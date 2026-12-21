@@ -20,9 +20,6 @@
     "vitest": "^3.2.7",
     "vue-tsc": "^2.2.8"
   },
-  "exports": {
-    ".": "./src/core.ts"
-  },
   "pnpm": {
     "onlyBuiltDependencies": [
       "esbuild"

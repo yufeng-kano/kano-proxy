@@ -5,10 +5,6 @@ import { writeLlmsTxt } from "./llms"
  * Public documentation site, served at /docs/ from the same web image as the
  * admin UI (docs/docs-site.md). Static only: no session, no /api calls.
  *
- * `config.ts` is the standalone site: `defineDocsConfig()` with nothing
- * added. An edition builds the same site from its own VitePress project,
- * passing the pages it adds (docs/docs-site.md § Editions).
- *
  * Hostnames never live in tracked files or images. Absolute URLs (canonical,
  * hreflang, og:url, the sitemap, llms.txt) are written with ORIGIN_PLACEHOLDER,
  * which the web container replaces with its real origin at start
@@ -17,30 +13,11 @@ import { writeLlmsTxt } from "./llms"
 const ORIGIN_PLACEHOLDER = "https://origin.invalid"
 const origin = process.env.APP_URL?.replace(/\/+$/, "") || ORIGIN_PLACEHOLDER
 
-/** What an edition adds to the site; every field is appended after the core's own. */
-export interface DocsEditionOptions {
-  /**
-   * Pages for the edition's own app pages, appended to the core's "The app"
-   * group so the sidebar keeps the app's order, per locale.
-   */
-  appPages?: {
-    en?: DefaultTheme.SidebarItem[]
-    "zh-TW"?: DefaultTheme.SidebarItem[]
-  }
-  /** Sidebar groups appended below the core's, per locale. */
-  sidebar?: {
-    en?: DefaultTheme.SidebarItem[]
-    "zh-TW"?: DefaultTheme.SidebarItem[]
-  }
-  /** Top-nav entries appended after the core's, per locale. */
-  nav?: { en?: DefaultTheme.NavItem[]; "zh-TW"?: DefaultTheme.NavItem[] }
-  /**
-   * VitePress dates a page from `git log`. Off by default: the web image builds
-   * without the repository's history (`.git` is dockerignored and the build
-   * stage has no git), and an edition's assembled copy of the pages has none.
-   */
-  lastUpdated?: boolean
-}
+/**
+ * VitePress dates a page from `git log`. Off: the web image builds without the
+ * repository's history (`.git` is dockerignored and the build stage has no git).
+ */
+const LAST_UPDATED = false
 
 const SITE_NAME = "Kano Proxy"
 const DESCRIPTION_EN =
@@ -88,7 +65,9 @@ const LABELS: { en: Labels; "zh-TW": Labels } = {
 
 /**
  * The app's own sidebar labels (apps/web/src/i18n), which the "The app" pages
- * mirror. The app ships English only, so both locales show them as is.
+ * mirror, in the app's order: Team comes last because the app lists extension
+ * navigation after its own entries. The app ships English only, so both
+ * locales show them as is.
  */
 const APP_PAGES: [string, string][] = [
   ["Overview", "overview"],
@@ -97,6 +76,7 @@ const APP_PAGES: [string, string][] = [
   ["Models", "models"],
   ["Groups", "groups"],
   ["Access", "access"],
+  ["Team", "team"],
 ]
 
 const AGENTS: [string, string][] = [
@@ -108,7 +88,7 @@ const AGENTS: [string, string][] = [
   ["Gemini CLI", "gemini-cli"],
 ]
 
-function sidebar(locale: "en" | "zh-TW", appPages: DefaultTheme.SidebarItem[]): DefaultTheme.SidebarItem[] {
+function sidebar(locale: "en" | "zh-TW"): DefaultTheme.SidebarItem[] {
   const t = LABELS[locale]
   const p = locale === "en" ? "" : "/zh-TW"
   return [
@@ -121,7 +101,7 @@ function sidebar(locale: "en" | "zh-TW", appPages: DefaultTheme.SidebarItem[]): 
     },
     {
       text: t.app,
-      items: [...APP_PAGES.map(([text, slug]) => ({ text, link: `${p}/app/${slug}` })), ...appPages],
+      items: APP_PAGES.map(([text, slug]) => ({ text, link: `${p}/app/${slug}` })),
     },
     { text: t.agents, items: AGENTS.map(([text, slug]) => ({ text, link: `${p}/agents/${slug}` })) },
     {
@@ -160,17 +140,14 @@ function pagePath(relativePath: string): string {
   return relativePath.replace(/(^|\/)index\.md$/, "$1").replace(/\.md$/, "")
 }
 
-export function defineDocsConfig(edition: DocsEditionOptions = {}): UserConfig<DefaultTheme.Config> {
-  const sidebarEn = [...sidebar("en", edition.appPages?.en ?? []), ...(edition.sidebar?.en ?? [])]
-  const sidebarZh = [
-    ...sidebar("zh-TW", edition.appPages?.["zh-TW"] ?? []),
-    ...(edition.sidebar?.["zh-TW"] ?? []),
-  ]
+export function defineDocsConfig(): UserConfig<DefaultTheme.Config> {
+  const sidebarEn = sidebar("en")
+  const sidebarZh = sidebar("zh-TW")
   return defineConfig({
     base: "/docs/",
     title: SITE_NAME,
     cleanUrls: true,
-    lastUpdated: edition.lastUpdated ?? false,
+    lastUpdated: LAST_UPDATED,
     // Same mark as the admin UI's favicon (apps/web/index.html). Not
     // base-prefixed automatically, so the path is written in full.
     head: [
@@ -219,7 +196,7 @@ export function defineDocsConfig(edition: DocsEditionOptions = {}): UserConfig<D
         lang: "en",
         description: DESCRIPTION_EN,
         themeConfig: {
-          nav: [...nav("en"), ...(edition.nav?.en ?? [])],
+          nav: nav("en"),
           sidebar: sidebarEn,
           outline: { label: "On this page" },
         },
@@ -230,7 +207,7 @@ export function defineDocsConfig(edition: DocsEditionOptions = {}): UserConfig<D
         link: "/zh-TW/",
         description: DESCRIPTION_ZH,
         themeConfig: {
-          nav: [...nav("zh-TW"), ...(edition.nav?.["zh-TW"] ?? [])],
+          nav: nav("zh-TW"),
           sidebar: sidebarZh,
           outline: { label: "本頁內容" },
           docFooter: { prev: "上一頁", next: "下一頁" },

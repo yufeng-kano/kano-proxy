@@ -519,7 +519,7 @@ fn llm_cors() -> tower_http::cors::CorsLayer {
 pub const LLM_REQUEST_BODY_LIMIT: usize = 512 * 1024 * 1024;
 
 /// The whole LLM surface: the two shared bases and the group mounts, behind the API-key
-/// middleware (which also runs the edition's request policy) and permissive CORS.
+/// middleware (which also runs the composing binary's request policy, if any) and permissive CORS.
 pub fn llm_routes(state: &AppState) -> Router<AppState> {
     Router::new()
         .nest("/openai/v1", routes())
@@ -1112,7 +1112,7 @@ mod tests {
     }
 
     /// A borrowed custom gateway's own headers locate or identify it; the borrower gets the
-    /// content type and the core's own markers only (docs/cloud-edition.md § "Pool extension").
+    /// content type and the core's own markers only (docs/extensions.md § "Pool extension").
     #[tokio::test]
     async fn audio_from_a_shared_custom_endpoint_keeps_only_the_content_type_of_its_headers() {
         use crate::pool::extension::test_support::{owner_endpoint, SharedCustomExtension};

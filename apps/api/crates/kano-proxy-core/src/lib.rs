@@ -1,8 +1,9 @@
 //! kano-proxy server core (docs/rust-server.md).
 //!
-//! Editions compose the core at start: a request policy and a pool extension through
-//! [`AppState::builder`], extra routes through [`app::build_router`] with
-//! [`extensions::Extensions`], so two routers never leak into each other. The documentation under `docs/` is the contract for
+//! The server binary (kano-proxy-api) composes the core at start: a pool extension through
+//! [`AppState::builder`], which also takes a request policy that the binary does not install,
+//! and extra routes through [`app::build_router`] with [`extensions::Extensions`], so two
+//! routers never leak into each other. The documentation under `docs/` is the contract for
 //! every module here (docs/rust-server.md § Module map).
 
 pub mod app;

@@ -9,7 +9,10 @@
 5. **User-defined custom upstream providers:** bring your own OpenAI- or Anthropic-compatible endpoint (base URL + API key) and it behaves like a built-in provider — a slug, model ids `slug/upstream`, both surfaces, pool/bench inherited (see [providers.md](./providers.md)).
 6. **Model groups:** per-user virtual endpoints (`/g/<slug>/openai/v1`, `/g/<slug>/anthropic`) whose configured model names each expand to an ordered list of `provider/model` targets — one mechanism for both per-client model mapping (a client's hard-coded names get their own endpoint) and joining the same model across different accounts/prefixes, with cross-provider failover by target order (see [providers.md](./providers.md)).
 7. **Admin web UI:** bind accounts, see 5h/Week (or weekly) usage %, manage API keys, manage custom endpoints and model groups.
-8. **Multi-tenant isolation:** User A’s pool never serves User B.
+8. **Multi-tenant isolation:** User A’s pool never serves User B, unless A shares an account with a team B belongs to (goal 9).
+9. **Teams:** a user creates at most one team and belongs to at most one. Every member may share their own upstream accounts, custom endpoints and CLI providers with the team; the sharer sets per-member limits and per-share caps, and members reach shared accounts with their own API keys, inside their own pools ([teams.md](./teams.md)).
+10. **App connect:** a first-party app listed in `CONNECT_APPS_JSON` obtains an ordinary project API key for the signed-in user through `/connect/authorize` (authorization code with PKCE), instead of the user copying a key and a base URL by hand ([app-connect.md](./app-connect.md)). Off while no app is listed.
+11. **Opt-in public site:** with `PUBLIC_SITE=true`, an instance adds a home page, Terms of Service and Privacy Notice for signed-out visitors ([public-pages.md](./public-pages.md)). Off by default.
 
 ## Non-goals (now)
 
@@ -27,11 +30,11 @@
 - Each user:
   - Binds zero or more upstream accounts per provider
   - Issues **multiple** client API keys (no expiry; revoke by delete)
-  - Sees only their accounts, keys, and usage
+  - Sees only their accounts, keys, and usage, plus the accounts teammates share with them
 
 ## Usage notice
 
-Every user accepts a short usage notice before the web app does anything else, and again when it changes (operator decision 2026-11-02). It says that Kano Proxy is unofficial, that it signs in to subscription accounts the way each provider's own CLI does and this may break the provider's terms, that providers have restricted accounts used this way, that users connect only accounts they hold, that upstream endpoints are undocumented, and that the software comes without warranty. The notice gates nothing else: once it is accepted, every provider, pool and route works the same.
+Every user accepts a short usage notice before the web app does anything else, and again when it changes (operator decision 2026-11-02). It says that Kano Proxy is unofficial, that it signs in to subscription accounts the way each provider's own CLI does and this may break the provider's terms, that providers have restricted accounts used this way, that users connect only accounts they hold, that upstream endpoints are undocumented, and that the software comes without warranty. On an instance with the public site on, the same checkbox also agrees to the operator's Terms of Service and Privacy Notice ([public-pages.md](./public-pages.md) § Usage notice). The notice gates nothing else: once it is accepted, every provider, pool and route works the same.
 
 - The gate and its versioning: [auth.md](./auth.md) § Usage notice
 - The page: [admin-ui.md](./admin-ui.md) § Usage notice page

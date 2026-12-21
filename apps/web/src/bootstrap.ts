@@ -6,7 +6,7 @@ import { initTheme } from "./services/theme"
 import { webExtensionsKey, type WebExtensions } from "./extensions"
 import "./styles.css"
 
-/** Creates an unmounted app so editions can compose before mounting. */
+/** Creates an unmounted app so the web app's main.ts can compose it before mounting. */
 export function createWebApp(extensions: WebExtensions = {}) {
   setLocale(detectLocale())
   initTheme()

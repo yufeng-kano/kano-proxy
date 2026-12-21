@@ -55,7 +55,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-/** The edition's line on the viewer's own rows (docs/cloud-edition.md § Web shell). */
+/** The line main.ts adds to the viewer's own rows, the team sharing switch (docs/extensions.md § Web shell). */
 const { providerRowAccessory } = useWebExtensions()
 
 const testing = ref(false)
@@ -264,7 +264,7 @@ async function runTest() {
       </div>
 
       <!-- At rest, outside the gate, like on an account row; it needs the key
-           row, which is what an edition addresses (docs/admin-ui.md § Providers
+           row, which is what the accessory addresses (docs/admin-ui.md § Providers
            page). -->
       <component
         :is="providerRowAccessory"

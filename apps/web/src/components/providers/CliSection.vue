@@ -17,10 +17,10 @@
  * the signed-in user like the page's, so what it writes back lands in that
  * user's cache.
  *
- * On a cloud edition the providers other users share with the viewer follow
- * their own rows in the same table, read-only: no row actions, no device, and
- * the edition's bars under the provider cell. The viewer's own rows carry the
- * edition's `providerRowAccessory` under their tags.
+ * The providers teammates share with the viewer (the team pool extension)
+ * follow their own rows in the same table, read-only: no row actions, no
+ * device, and the pool extension's bars under the provider cell. The viewer's
+ * own rows carry the `providerRowAccessory` main.ts passes under their tags.
  */
 import { computed, ref } from "vue"
 import ActionIcon from "@/components/ui/ActionIcon.vue"

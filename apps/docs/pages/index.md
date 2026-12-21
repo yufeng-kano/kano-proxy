@@ -33,4 +33,4 @@ Kano Proxy sits between your tools and the AI providers you pay for. You connect
 
 - **New here.** [Getting started](/guide/getting-started) takes you from sign-in to a first request in a few minutes.
 - **Setting up a tool.** Each coding agent has its own page, starting with [Claude Code](/agents/claude-code) and [Codex CLI](/agents/codex-cli).
-- **Finding your way around the app.** [The app](/app/overview) explains each page: Overview, Logs, Providers, Models, Groups, and Access.
+- **Finding your way around the app.** [The app](/app/overview) explains each page: Overview, Logs, Providers, Models, Groups, Access, and Team.

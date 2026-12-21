@@ -6,6 +6,9 @@
 - Request metadata: user_id, api_key_id, api_key_name and account_label (the names as they were at write time, so a later deletion leaves the row readable — [database.md](./database.md)), provider, model, group_name, account_id, status_code, latency_ms, prompt_tokens, completion_tokens, cache_read_input_tokens, cache_creation_input_tokens, cost (estimated USD, [pricing.md](./pricing.md)), error_code, started_at, upstream_status (the last upstream HTTP status observed — kept because `status_code` hides it: eager streams always log `200` and the synthesized `503` masks the bench-status that emptied the pool; see [database.md](./database.md))
 - Pool: bench, unpause, reorder, remove (ids only)
 - MCP connector relay ([mcp-connectors.md](./mcp-connectors.md)): no `request_logs` row and no content; one `mcp_connector_use` row per key and connector counts the calls (no method, tool name or content); a failed relay logs its status, group id and connector id only
+- App connect ([app-connect.md](./app-connect.md)): the app id, user id, issued key id and outcome; never a code, verifier, client secret or key
+
+This document covers what the server records. What the web tier records (Caddy's filtered access log; nginx keeps none) is in [deployment.md](./deployment.md) § Logs.
 
 ## Error codes
 
@@ -82,6 +85,12 @@ A scheduled task inside the server runs daily at 03:17 UTC (then refreshes the p
 - Expired `oauth_login_states` rows (`expires_at` in the past).
 - Expired `cli_login_requests` rows (`expires_at` in the past — [cli.md](./cli.md) § Device auth).
 - `mcp_connector_use` rows whose last call is older than **90 days** (fixed; [mcp-connectors.md](./mcp-connectors.md) § What is recorded).
+
+The server binary adds its own sweep to the same run, after the core's and before the price refresh, in one transaction and at most 1,000 rows per statement per run, with two statements for the limits table (`apps/api/crates/kano-proxy-api/src/maintenance/retention.rs`):
+
+- `cloud_team_requests` ledger rows older than **90 days**, except the ledger of a `total`-interval limit and of a limit whose custom schedule has not reached its first reset ([teams.md](./teams.md) § Data).
+- Team limits and share caps that govern nothing any more: an `account:`, `model:` or `share:` row whose account is gone or no longer shared by a current member, a `share:` cap whose author no longer owns the account, and a `pool:` row whose sharer left the team.
+- Expired `cloud_connect_codes` rows, used or not ([app-connect.md](./app-connect.md) § Codes).
 
 The sweep is idempotent and safe to run at any time. A sweep failure affects nothing but cleanup — it never touches live requests.
 

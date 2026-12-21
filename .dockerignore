@@ -3,6 +3,7 @@
 **/target
 **/.vitepress/cache
 data
+backups
 .git
 .env
 .local

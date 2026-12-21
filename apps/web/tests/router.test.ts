@@ -25,12 +25,12 @@ vi.mock("@/pages/LoginPage.vue", () => ({ default: { render: () => null } }))
 vi.mock("@/pages/NoticePage.vue", () => ({ default: { render: () => null } }))
 
 const page = { render: () => null }
-// An edition's authorize page only works with its one-shot query; a plain
+// An extension's authorize page only works with its one-shot query; a plain
 // extension page has no such need.
 const extensionRoutes: RouteRecordRaw[] = [
   { path: "/connect", component: page, meta: { bare: true, restorable: false } },
   { path: "/team", component: page },
-  // An edition's landing page: public, outside the shell, never restored.
+  // An extension's landing page: public, outside the shell, never restored.
   { path: "/home", component: page, meta: { public: true, bare: true, restorable: false } },
 ]
 
@@ -75,10 +75,10 @@ it("never replays an opted-out route, even from a pref written before it opted o
   expect((await boot()).currentRoute.value.path).toBe("/team")
 })
 
-it("meets a signed-out visitor on the bare root with the edition's landing page", async () => {
+it("meets a signed-out visitor on the bare root with the extension's landing page", async () => {
   session.signedIn = false
   expect((await boot({ landing: "/home" })).currentRoute.value.path).toBe("/home")
-  // The standalone build has no landing page: the root still means sign-in.
+  // Without a landing page the root still means sign-in.
   expect((await boot()).currentRoute.value.fullPath).toBe("/login?redirect=/overview")
 })
 

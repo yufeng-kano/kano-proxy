@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { accountReset, DAY_MS, turnoverAtOrBefore } from "@/services/resets"
 import type { UsageWindow } from "@/types"
 
-// The account reset the pace mark and an edition's limit schedules both follow.
+// The account reset the pace mark and the team limit schedules both follow.
 
 const HOUR = 3_600_000
 // 02:11 in Taipei.

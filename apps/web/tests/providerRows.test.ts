@@ -246,9 +246,9 @@ it("prints Antigravity's balance in the same Credits row", async () => {
   expect(html).toContain(">1,500 left<")
 })
 
-it("shows a borrower the owner's balance only where the edition handed it", async () => {
+it("shows a borrower the owner's balance only where the pool extension handed it", async () => {
   const share = { teamId: "t", teamName: "Team", ownerLabel: "Owner" }
-  // A member the edition shows the account's own windows: the balance comes with them.
+  // A member the pool extension shows the account's own windows: the balance comes with them.
   const handed = await render(AccountCard, {
     account: account({
       account: null,
@@ -267,7 +267,7 @@ it("shows a borrower the owner's balance only where the edition handed it", asyn
   // Spending the owner's credits stays the owner's switch.
   expect(handed).not.toContain("Use credits after limits")
 
-  // A member who sees only their own allowance gets no balance.
+  // A member who sees only their own limits gets no balance.
   const withheld = await render(AccountCard, {
     account: account({
       account: null,
@@ -360,7 +360,7 @@ it("names a Claude Max row by its tier, as Anthropic has since the 2026-10-30 re
   ).toBe("Ultra")
 })
 
-it("renders the edition's row accessory on own rows only, with the row's ids", async () => {
+it("renders the injected row accessory on own rows only, with the row's ids", async () => {
   const accessory = defineComponent({
     props: { provider: String, accountId: String, label: String },
     setup: (p) => () => h("span", { class: "accessory" }, `${p.provider}:${p.accountId}:${p.label}`),
@@ -398,10 +398,10 @@ it("renders the edition's row accessory on own rows only, with the row's ids", a
     force_cache_ttl_1h: false,
   } as CustomProvider
   expect(await withExtensions(CustomProviderCard, { provider: endpoint })).toContain("custom:acct-key:Gateway")
-  // Without its key row there is nothing for an edition to address.
+  // Without its key row there is nothing for the accessory to address.
   const keyless = await withExtensions(CustomProviderCard, { provider: { ...endpoint, account_id: null } })
   expect(keyless).not.toContain('class="accessory"')
 
-  // The standalone build passes none, and the row grows nothing.
+  // With no accessory passed, the row grows nothing.
   expect(await render(AccountCard, { account: account(), provider: "claude-code" })).not.toContain("accessory")
 })

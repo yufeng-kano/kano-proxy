@@ -65,7 +65,7 @@ async fn clear_provider_bench(pool: &PgPool, user_id: &str, slug: &str) -> Resul
     Ok(())
 }
 
-/// The tunnel registry an edition passes to `AppState::builder().tunnels(...)`,
+/// The tunnel registry the server binary passes to `AppState::builder().tunnels(...)`,
 /// with its two database callbacks attached and the startup grace counting from now.
 pub fn tunnel_registry_for(pool: PgPool) -> TunnelRegistry {
     TunnelRegistry::new()

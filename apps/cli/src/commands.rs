@@ -56,7 +56,7 @@ pub fn default_slug(existing: &[ProviderState]) -> String {
     base
 }
 
-/// The hosted edition — what the Server prompt offers when this machine has
+/// The official instance — what the Server prompt offers when this machine has
 /// no state file yet (docs/cli.md § Command surface, operator decision
 /// 2026-09-22). Self-hosters type their own origin over it, or pass
 /// `--base-url`; the web UI's install card shows each instance's own.
@@ -64,7 +64,7 @@ pub const DEFAULT_BASE_URL: &str = "https://kano-proxy.yuufeng.com";
 
 /// What the Server prompt is pre-filled with: an explicit flag, else the
 /// origin this state file already knows (a `--no-tui` first phase, or a file
-/// whose credentials were revoked and cleared), else the hosted edition.
+/// whose credentials were revoked and cleared), else the official instance.
 pub fn server_prompt_default<'a>(flag: Option<&'a str>, state_base_url: &'a str) -> &'a str {
     match flag {
         Some(f) if !f.trim().is_empty() => f,

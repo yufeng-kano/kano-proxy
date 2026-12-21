@@ -1015,7 +1015,7 @@ mod provider_shape_tests {
         assert!(calls[0].header("x-api-key").is_some());
     }
 
-    /// A custom endpoint another user shares (docs/cloud-edition.md § "Pool extension") goes
+    /// A custom endpoint another user shares (docs/extensions.md § "Pool extension") goes
     /// through the same walk as a borrowed builtin row: reserved, settled, the owner's key and
     /// headers kept from the borrower, a failure benched on the owner's row.
     #[tokio::test]
@@ -1074,7 +1074,7 @@ mod provider_shape_tests {
         assert!(row.bench_until.is_some(), "the owner's account is benched");
     }
 
-    /// A CLI provider another user shares (docs/cloud-edition.md § "Pool extension" "Shared CLI
+    /// A CLI provider another user shares (docs/extensions.md § "Pool extension" "Shared CLI
     /// providers") sends the borrower's request down the **owner's** tunnel, reserved and settled
     /// like a shared endpoint, the local server's headers reduced to `content-type`; with the
     /// owner's agent gone it is benched `offline` on the owner's row.

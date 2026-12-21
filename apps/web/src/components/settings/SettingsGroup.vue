@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
  * One subject's rows in one rounded box, with an optional heading above and a
- * muted note below (docs/admin-ui.md § Settings dialog). Exported for an
- * edition's own sections, so every section draws the same way.
+ * muted note below (docs/admin-ui.md § Settings dialog). Also for sections
+ * main.ts adds (`settingsSections`), so every section draws the same way.
  */
 defineProps<{ heading?: string }>()
 </script>

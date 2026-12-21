@@ -41,8 +41,8 @@ pub struct RetentionCounts {
     pub connector_use: u64,
 }
 
-/// An edition's own retention, chained after the core's inside the same daily run
-/// (the cloud edition's usage rollups). Failures are the hook's own business — the
+/// The composing binary's own retention, chained after the core's inside the same daily run
+/// (the server binary's team ledgers and app connect codes). Failures are the hook's own business — the
 /// core sweep has already committed by the time it runs.
 pub type ExtraSweep = Arc<dyn Fn(AppState) -> BoxFuture<'static, ()> + Send + Sync>;
 
@@ -121,7 +121,7 @@ pub fn next_sweep_at(now: OffsetDateTime) -> OffsetDateTime {
     }
 }
 
-/// The core sweep with the edition's own chained after it. A storage failure is
+/// The core sweep with the composing binary's own chained after it. A storage failure is
 /// logged, never propagated, so one bad sweep never skips the rest of the run.
 async fn sweep_with_extra(cx: &AppState, extra: Option<&ExtraSweep>) {
     match run_retention(cx).await {
@@ -133,7 +133,7 @@ async fn sweep_with_extra(cx: &AppState, extra: Option<&ExtraSweep>) {
     }
 }
 
-/// One scheduled run: retention (plus the edition's), then the price table refresh.
+/// One scheduled run: retention (plus the composing binary's), then the price table refresh.
 async fn run_scheduled(cx: &AppState, extra: Option<&ExtraSweep>) {
     sweep_with_extra(cx, extra).await;
     crate::pricing::litellm::ensure_fresh_price_table(cx).await;
@@ -355,7 +355,7 @@ mod tests {
         assert!(next_sweep_at(OffsetDateTime::now_utc()) > OffsetDateTime::now_utc());
     }
 
-    /// The edition hook runs after the core sweep, inside the same scheduled run.
+    /// The extra sweep hook runs after the core sweep, inside the same scheduled run.
     #[tokio::test]
     async fn the_extra_sweep_hook_is_chained_after_the_core_sweep() {
         let Some(pool) = test_pool().await else { return skip_without_db() };

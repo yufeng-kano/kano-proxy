@@ -10,13 +10,13 @@ export interface NavigationItem {
 
 /**
  * An entry in the signed-in shell's account menu, under the user block.
- * Destinations an edition owns that are about the account rather than about
+ * Destinations main.ts adds that are about the account rather than about
  * the proxy — the core itself adds none. Same shape as a navigation item.
  */
 export type AccountMenuItem = NavigationItem
 
 /**
- * A section an edition adds to the Settings dialog, after the core's General
+ * A section main.ts may add to the Settings dialog, after the core's General
  * and Account (docs/admin-ui.md § Settings dialog). The dialog draws the list
  * entry and the heading; `component` renders only the section's groups.
  */
@@ -26,26 +26,26 @@ export interface SettingsSection {
   label: string
   icon: Component
   component: Component
-  /** One-shot query keys the section reads (a payment return), dropped when the dialog closes. */
+  /** One-shot query keys the section reads (a return from another site), dropped when the dialog closes. */
   clearQuery?: readonly string[]
 }
 
 /**
- * Shell chrome an edition may reshape. Every field defaults to the standalone
- * layout (docs/admin-ui.md § Layout: the shell).
+ * Shell chrome main.ts may reshape. Every field defaults to the shell's own
+ * layout (docs/admin-ui.md § Layout: the shell); the app passes none.
  */
 export interface ShellOptions {
   /**
    * `false` removes the Changelog link, the version badge and the `/changelog`
-   * route, and the shell never asks `/api/changelog`. For an edition whose
+   * route, and the shell never asks `/api/changelog`. For an instance whose
    * release notes are not written for the people signed in to it.
    */
   changelog?: boolean
-  /** Where the Documentation link lives. `"sidebar"` is the standalone default. */
+  /** Where the Documentation link lives. `"sidebar"` is the default. */
   docs?: "sidebar" | "accountMenu"
 }
 
-/** A link in the sign-in page's footer, after Documentation: an edition's terms or privacy notice. */
+/** A link in the sign-in page's footer, after Documentation: the operator's terms or privacy notice. */
 export interface FooterLink {
   label: string
   href: string
@@ -53,7 +53,7 @@ export interface FooterLink {
 
 /**
  * Props the Providers page passes to `WebExtensions.providerRowAccessory` on each of the
- * viewer's own rows (docs/cloud-edition.md § Web shell).
+ * viewer's own rows (docs/extensions.md § Web shell).
  */
 export interface ProviderRowAccessoryProps {
   /** The builtin provider id, `"custom"` on a custom endpoint card, or `"cli"` on a CLI provider row. */
@@ -71,16 +71,16 @@ export interface WebExtensions {
   settingsSections?: readonly SettingsSection[]
   shell?: ShellOptions
   /**
-   * Path of a `public` route in `routes`, the edition's landing page. A
-   * signed-out visitor on the bare root lands there instead of on sign-in;
-   * deep links still go through sign-in (docs/cloud-edition.md § Web shell).
+   * Path of a `public` route in `routes`, the landing page. A signed-out
+   * visitor on the bare root lands there instead of on sign-in; deep links
+   * still go through sign-in (docs/extensions.md § Web shell).
    */
   landing?: string
   loginLinks?: readonly FooterLink[]
   /**
-   * The edition's documents a user agrees to on the usage notice page, such as its terms and
-   * privacy notice. The checkbox then reads "… and agree to the <links>" (docs/cloud-edition.md
-   * § Web shell). The standalone build has none.
+   * The documents a user agrees to on the usage notice page, such as the operator's terms and
+   * privacy notice. The checkbox then reads "… and agree to the <links>" (docs/extensions.md
+   * § Web shell). A build with the public site off has none.
    */
   noticeTerms?: readonly FooterLink[]
   /**

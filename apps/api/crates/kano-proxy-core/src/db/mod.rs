@@ -1,5 +1,5 @@
-//! Postgres pool, migration runner and per-table query modules. Histories stay separate per
-//! edition: the core records in `core_migrations`, an edition in its own table, and the core
+//! Postgres pool, migration runner and per-table query modules. Histories stay separate: the
+//! core records in `core_migrations`, the composing binary in its own table, and the core
 //! always applies first (docs/rust-server.md § Storage).
 
 pub mod accounts;

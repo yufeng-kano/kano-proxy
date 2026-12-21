@@ -1068,14 +1068,31 @@ name = "kano-proxy-api"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
+ "axum",
+ "base64",
+ "futures",
+ "hex",
+ "http-body-util",
  "kano-proxy-core",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "subtle",
+ "thiserror",
+ "time",
  "tokio",
+ "tower",
+ "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
 name = "kano-proxy-core"
-version = "4.30.0"
+version = "5.0.0"
 dependencies = [
  "aes-gcm",
  "anyhow",

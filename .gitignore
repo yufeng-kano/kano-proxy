@@ -26,3 +26,6 @@ apps/cli/target/
 
 # Runtime data mounted into the compose stack (certificates, database files)
 /data/
+
+# Local backups (database dumps, copies of configuration files)
+/backups/

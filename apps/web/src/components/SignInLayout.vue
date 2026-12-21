@@ -20,7 +20,7 @@ defineProps<{
 }>()
 
 const { t } = useI18n()
-/** The edition's landing page and footer links (docs/cloud-edition.md § Web shell); the standalone build has neither. */
+/** The landing page and footer links main.ts passes (docs/extensions.md § Web shell); with the public site off there are neither. */
 const { landing, loginLinks = [] } = useWebExtensions()
 
 /**
@@ -167,7 +167,7 @@ body:has(.login-page) {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  /* A link when the edition has a landing page; it keeps the panel's text colour. */
+  /* A link when there is a landing page; it keeps the panel's text colour. */
   color: inherit;
   text-decoration: none;
 }

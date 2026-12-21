@@ -57,7 +57,11 @@ One row per custom endpoint: its name, its format (**OpenAI** or **Anthropic**),
 
 One row per local model server registered from the CLI: its name and prefix, format, **Connected** or **Offline**, how many models it last reported, and the device it was registered from. There is no add button here. You register a server from the terminal; see [Local models](/cli/local-models).
 
-Where your team shares CLI providers with you, they follow your own rows with **Shared by** and the teammate's name. Their requests run on that teammate's machine, so they work only while it is **Connected**. They show no device and have no actions: only their owner can change them.
+Where your [team](/app/team) shares CLI providers with you, they follow your own rows with **Shared by** and the teammate's name. Their requests run on that teammate's machine, so they work only while it is **Connected**. They show no device and have no actions: only their owner can change them.
+
+### Sharing with your team
+
+Every account, custom endpoint and CLI provider of yours that your team shares carries a **Sharing with** switch under its tags, followed by the team's name. Turn it off to keep it to yourself for a while, and back on when the team may use it again. While it is off, the line reads **Off since** and the date. Adding something to the team or removing it happens on the Team page, not here.
 
 ### Edit mode
 
@@ -245,6 +249,7 @@ In edit mode, the pencil on a CLI provider's row (**Edit**) opens its **Display 
 
 - [Models](/app/models): every model id the connected providers offer.
 - [Groups](/app/groups): your own model names with a failover order across providers and accounts.
+- [Team](/app/team): share your accounts and endpoints with teammates, and use theirs.
 - [How requests are routed](/reference/routing): how a request picks an account, and when it moves on.
 - [Local models](/cli/local-models): connect a model server on your own machine.
 - [Claude Code](/agents/claude-code): point Claude Code at the proxy.

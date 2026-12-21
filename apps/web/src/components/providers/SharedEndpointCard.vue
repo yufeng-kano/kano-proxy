@@ -8,7 +8,7 @@
  * the viewer's to change (every write answers 404), and the API never sends
  * what would locate or unlock it — no base URL, no key mask. What it shows is
  * the identity, the prefix to call, who lends it, the owner's request edits
- * as tags, and whatever bars the edition hands this viewer.
+ * as tags, and whatever bars the pool extension hands this viewer.
  */
 import { computed } from "vue"
 import Badge from "@/components/ui/Badge.vue"

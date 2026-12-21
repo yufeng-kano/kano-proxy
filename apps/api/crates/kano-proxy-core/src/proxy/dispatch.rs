@@ -1,5 +1,5 @@
 //! Dispatching one request to a chosen upstream (docs/api.md § Eager streaming commit, § Errors,
-//! docs/logging.md, docs/cloud-edition.md § "Pool extension").
+//! docs/logging.md, docs/extensions.md § "Pool extension").
 //!
 //! Chat Completions and Anthropic Messages dispatch: two transports — eager streaming commit
 //! and non-stream — over the single candidate walk in [`crate::proxy::dispatch_walk`], generic
@@ -178,7 +178,7 @@ pub fn is_event_stream(res: &Response) -> bool {
         .is_some_and(|ct| ct.contains("text/event-stream"))
 }
 
-/// A borrowed row's headers are filtered for its audience first (docs/cloud-edition.md §
+/// A borrowed row's headers are filtered for its audience first (docs/extensions.md §
 /// "Pool extension"): a builtin row drops the owner's rate-limit and identity headers, a custom
 /// endpoint keeps only `content-type`. Own rows are unchanged.
 pub fn passthrough_stream_headers(headers: &HeaderMap, audience: HeaderAudience) -> HeaderMap {

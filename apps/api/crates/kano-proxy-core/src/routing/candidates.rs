@@ -162,10 +162,10 @@ impl SharedLookup {
     }
 }
 
-/// The fourth prefix branch (docs/cloud-edition.md § "Pool extension"): a custom endpoint, then
+/// The fourth prefix branch (docs/extensions.md § "Pool extension"): a custom endpoint, then
 /// a CLI provider, another user shares with the caller, consulted only after the caller's own
 /// builtin, custom and CLI namespace missed, so the caller's own provider of the same slug
-/// always wins. The edition hands out a slug at most once across both lists, so asking the CLI
+/// always wins. The pool extension hands out a slug at most once across both lists, so asking the CLI
 /// list only after the endpoints missed decides nothing between two.
 async fn shared_target(
     cx: &AppState,
@@ -320,8 +320,8 @@ struct PoolRow {
     share: Option<ShareInfo>,
 }
 
-/// The viewer's own rows plus, for an **unpinned builtin** target and only when an edition
-/// composed in a pool extension, the rows other users share with them (docs/cloud-edition.md
+/// The viewer's own rows plus, for an **unpinned builtin** target and only when the composing
+/// binary installed a pool extension, the rows other users share with them (docs/extensions.md
 /// § "Pool extension"). Both kinds are merged by `(priority DESC, created_at DESC)` — a shared
 /// row orders on the viewer's own `SharedAccount.priority`, never the owner's — and a `share`
 /// descriptor marks the borrowed ones for everything downstream. Pinned targets resolve through
@@ -374,7 +374,7 @@ async fn pool_candidates_for(
 }
 
 /// The row a pinned target names: the caller's own `upstream_accounts` row of that id, else —
-/// for a builtin target on a cloud edition — the row the pool extension currently shares with
+/// for a builtin target with a pool extension — the row the pool extension currently shares with
 /// the caller under that id (docs/providers.md § Model groups "Account pinning"). An own row
 /// always wins, even one of another provider, so a share can never redirect a pin. `None` when
 /// neither resolves; an extension error is logged and reads as not shared, like the unpinned
@@ -1254,7 +1254,7 @@ mod tests {
         assert_eq!(ext.list_calls.lock().unwrap().len(), 2);
     }
 
-    /// A CLI provider another user shares (docs/cloud-edition.md § "Pool extension" "Shared
+    /// A CLI provider another user shares (docs/extensions.md § "Pool extension" "Shared
     /// CLI providers") resolves like a shared endpoint: one borrowed candidate on the owner's
     /// internal row, asked of the extension only after the endpoints missed, never pinned, and
     /// shadowed by the caller's own slug.

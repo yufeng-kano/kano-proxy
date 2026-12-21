@@ -19,7 +19,7 @@ pub struct UsageWindow {
     /// Percent used, 0–100 (not a 0–1 fraction).
     pub utilization: Option<f64>,
     pub resets_at: Option<String>,
-    /// Replaces the percent caption when set — an edition's own "used / ceiling" reading.
+    /// Replaces the percent caption when set — a pool extension's own "used / ceiling" reading.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
     /// The quota scope this window meters (docs/providers.md § Routing module "Quota
@@ -36,8 +36,8 @@ pub struct UsageWindow {
 pub struct AccountUsage {
     pub windows: Vec<UsageWindow>,
     /// Show a borrower the account's own credit balance and whether it routes on it, both read
-    /// by the core off the row's stored facts. An edition sets it only where it also shows the
-    /// account's own windows (docs/cloud-edition.md § Pool extension).
+    /// by the core off the row's stored facts. A pool extension sets it only where it also shows the
+    /// account's own windows (docs/extensions.md § Pool extension).
     pub show_credits: bool,
 }
 

@@ -14,8 +14,8 @@ use crate::db::users::UserRow;
 /// `apps/web/src/i18n/en.ts` (`notice.*`): a new date asks every user to accept again.
 pub const USAGE_NOTICE_DATE: &str = "2026-11-02";
 
-/// The notice a user is asked to accept: the core notice, plus the edition's own terms when it
-/// has any.
+/// The notice a user is asked to accept: the core notice, plus the terms date the composing
+/// binary sets, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageNotice {
     /// What `users.notice_version` must equal: `<notice date>` or `<notice date>+<terms date>`.
@@ -67,7 +67,7 @@ mod tests {
     }
 
     #[test]
-    fn edition_terms_join_the_version_and_the_later_date_is_shown() {
+    fn a_terms_date_joins_the_version_and_the_later_date_is_shown() {
         let later = UsageNotice::new(Some("2099-01-31"));
         assert_eq!(later.version, format!("{USAGE_NOTICE_DATE}+2099-01-31"));
         assert_eq!(later.updated, "2099-01-31");
@@ -99,7 +99,7 @@ mod tests {
         };
         assert!(!notice.accepted_by(&user), "never accepted");
         user.notice_version = Some(USAGE_NOTICE_DATE.into());
-        assert!(!notice.accepted_by(&user), "the core notice alone is not the edition's version");
+        assert!(!notice.accepted_by(&user), "the core notice alone is not the version with terms");
         user.notice_version = Some(notice.version.clone());
         assert!(notice.accepted_by(&user));
         assert_eq!(notice.status(&user), json!({ "version": notice.version, "updated": "2099-01-31", "accepted": true }));

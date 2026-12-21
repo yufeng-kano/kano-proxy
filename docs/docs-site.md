@@ -1,6 +1,6 @@
 # Public documentation site (`/docs/`)
 
-The one public, indexable surface of a kano-proxy instance, with `/llms.txt` as its machine-readable index. It tells an end user how to sign in, connect a subscription, issue a key, and point a coding agent at the proxy. Everything else on the host is behind Google sign-in and is deliberately kept out of search indexes (§ SEO).
+The public documentation site of a kano-proxy instance, with `/llms.txt` as its machine-readable index. It tells an end user how to sign in, connect a subscription, issue a key, and point a coding agent at the proxy. Apart from it, the sign-in page and, on an instance with the public site on, the public pages ([public-pages.md](./public-pages.md)), everything on the host is behind Google sign-in and is deliberately kept out of search indexes (§ SEO).
 
 ## Why a separate static site
 
@@ -11,8 +11,8 @@ The admin UI is a client-rendered SPA behind a login wall; search engines and li
 | Path | Role |
 |------|------|
 | `apps/docs/` | VitePress project; installs and builds on its own |
-| `apps/docs/.vitepress/site.ts` | `defineDocsConfig(edition)`: `base: "/docs/"`, locales, sidebar, local search, sitemap, plus whatever an edition appends (§ Editions) |
-| `apps/docs/.vitepress/config.ts` | The standalone site: `defineDocsConfig()` plus `srcDir: "pages"` |
+| `apps/docs/.vitepress/site.ts` | `defineDocsConfig()`, which takes no arguments: `base: "/docs/"`, locales, sidebar, nav, local search, sitemap, the SEO head tags and the llms.txt hook |
+| `apps/docs/.vitepress/config.ts` | The site: `defineDocsConfig()` plus `srcDir: "pages"` |
 | `apps/docs/.vitepress/theme/` | Default theme plus the origin fill (below) |
 | `apps/docs/pages/*.md`, `apps/docs/pages/zh-TW/*.md` | English (root) and Traditional Chinese content, one file per page in each tree |
 | `apps/docs/.vitepress/dist/` | Build output (gitignored, like every `dist/`) |
@@ -20,7 +20,7 @@ The admin UI is a client-rendered SPA behind a login wall; search engines and li
 
 The docs are served from the **same hostname** as the admin UI, under `/docs/`. The web image (`deploy/web/Dockerfile`) builds the web app, builds the docs, and copies the docs output into `apps/web/dist/docs/`; that single directory is what its nginx serves.
 
-**No page dates.** VitePress can date each page from `git log` (`lastUpdated`), but the web image has no history to read: `.git` is dockerignored and the build stage has no git binary. So `defineDocsConfig` leaves `lastUpdated` off unless an edition turns it on.
+**No page dates.** VitePress can date each page from `git log` (`lastUpdated`), but the web image has no history to read: `.git` is dockerignored and the build stage has no git binary. So `lastUpdated` is off (`LAST_UPDATED` in `site.ts`).
 
 **SPA fallback and the docs.** The static server answers an unknown path under `/docs/` with VitePress's own `404.html` and a real `404` status, and every other unknown path with the SPA's `index.html`. A blanket rewrite to `index.html` would swallow the documentation pages, so the two rules are separate and `/docs/` is matched first. Extensionless docs URLs (`/docs/guide/x`) resolve to `x.html`, which is what VitePress's own links expect.
 
@@ -50,7 +50,7 @@ The site is organised by what the reader is doing, and the sidebar follows the a
 |---------------|-------|--------|
 | (home) | `index.md` | What the proxy does, the three things a reader can do next |
 | Get started | `guide/getting-started.md`, `guide/risks.md` | Sign in, connect one provider, set up one agent with the CLI, check the request in Logs; **Risks and terms**: what the usage notice says, at more length, and where each provider's terms are |
-| The app | `app/overview.md`, `app/logs.md`, `app/providers.md`, `app/models.md`, `app/groups.md`, `app/access.md` | One page per page of the app, same names and order as the app's sidebar |
+| The app | `app/overview.md`, `app/logs.md`, `app/providers.md`, `app/models.md`, `app/groups.md`, `app/access.md`, `app/team.md` | One page per page of the app, same names and order as the app's sidebar, where Team comes after the core's own entries (`APP_PAGES` in `site.ts`) |
 | Coding agents | `agents/<tool>.md` | One page per coding agent: Claude Code, Codex CLI, Cursor, Cline, OpenCode, Gemini CLI |
 | CLI | `cli/install.md`, `cli/agents.md`, `cli/local-models.md` | Install, sign a device in and update; `agent setup`, `restore`, `list` and `launch`; exposing a local model server ([cli.md](./cli.md)) |
 | Reference | `reference/endpoints.md`, `reference/routing.md`, `reference/errors.md` | Base URLs, headers, `provider/model` ids, request parameters; how a request picks a provider and account; error responses and what to do about each |
@@ -87,21 +87,21 @@ Writing style, both languages:
 
 ## SEO and indexing
 
-Only `/docs/*`, `/login` and `/llms.txt` are meant to be indexed. The admin routes render the same empty shell to a crawler and are hidden from indexes with a header, not with `robots.txt`: a `Disallow` stops crawling but not indexing of a linked URL, while `noindex` needs the crawler to fetch the page.
+Only `/docs/*`, `/login` and `/llms.txt` are meant to be indexed, plus, on an instance with the public site on, the bare root, `/home`, `/terms` and `/privacy` ([public-pages.md](./public-pages.md) § Routes). The admin routes render the same empty shell to a crawler and are hidden from indexes with a header, not with `robots.txt`: a `Disallow` stops crawling but not indexing of a linked URL, while `noindex` needs the crawler to fetch the page.
 
 | Piece | Where | What it does |
 |-------|-------|--------------|
-| `deploy/web/nginx.conf` | web image | `X-Robots-Tag: noindex` on `location /` and `/assets/`, none on `/docs/`, `= /login` and `= /llms.txt`. A catch-all rather than a route list, because any unknown path also serves the SPA shell. Nothing to maintain when a route is added |
+| `deploy/web/nginx.conf` | web image | `X-Robots-Tag: noindex` on `location /` and `/assets/`, none on `/docs/`, `= /login` and `= /llms.txt`, nor on the bare root, `/home`, `/terms` and `/privacy` when the build wrote their static copies (otherwise they fall back to the SPA shell with `noindex`). A catch-all rather than a route list, because any unknown path also serves the SPA shell. Nothing to maintain when a route is added |
 | `apps/web/public/robots.txt` | site root | Allows crawling, except the API prefixes (`/openai/`, `/anthropic/`, `/g/`, `/api/`, `/cli/v1/`): those are routed to the API server and never reach nginx, so the header cannot mark them, and an API surface is what `Disallow` is for. Its `Sitemap:` line points at `/docs/sitemap.xml` through the origin placeholder (§ The real hostname); without an origin the line is removed |
 | `apps/web/index.html` | SPA shell | `description`, Open Graph and Twitter card tags, so a shared link to the app gets a preview card. Copy repeats the login pitch from the message catalog; keep them in sync |
-| Router `afterEach` | SPA | Sets `document.title` to `<page> · <site name>` from the route's `titleKey` (a catalog key), so tabs and history are readable. `<html lang>` is already set by `setLocale()` ([i18n.md](./i18n.md)) |
+| Router `afterEach` | SPA | Sets `document.title` to `<page> · <site name>` from the route's `titleKey` (a catalog key) or, on a route `main.ts` adds, its plain `meta.title`; a route with neither, such as the home page, shows the site name alone. Tabs and history stay readable. `<html lang>` is already set by `setLocale()` ([i18n.md](./i18n.md)) |
 | `site.ts` | docs | Per page: `<title>`, `description`, `og:title`, `og:description`, `og:url`, `og:locale`, a `canonical` link to itself and `hreflang` links to its `en` and `zh-TW` twins plus `x-default` (English), so each language is indexed once and searchers see their own. `sitemap.xml` under `/docs/`, without `lastmod`, since pages carry no dates (§ Location and build). The 404 page gets none of the URL tags |
 
 Not done, on purpose: `apple-touch-icon` and a web manifest (nobody installs an admin panel to a home screen), an `og:image` (no social card has been designed), and any structured data.
 
 ## llms.txt
 
-The build writes the [llms.txt](https://llmstxt.org) set from the English sidebar, so an edition's pages are in it and the order is the site's (`apps/docs/.vitepress/llms.ts`, called from `buildEnd` in `site.ts`):
+The build writes the [llms.txt](https://llmstxt.org) set from the English sidebar, so every page is in it and the order is the site's (`apps/docs/.vitepress/llms.ts`, called from `buildEnd` in `site.ts`):
 
 | File | Content |
 |------|---------|
@@ -111,19 +111,10 @@ The build writes the [llms.txt](https://llmstxt.org) set from the English sideba
 
 English only: the zh-TW tree says the same things. The links are absolute through the origin placeholder. nginx serves `.md` as `text/markdown` and both text types as UTF-8.
 
-## Editions
-
-A private edition ([cloud-edition.md](./cloud-edition.md)) documents features the core does not have, on the same site. It does so from its own VitePress project rather than by patching this one:
-
-- Its `.vitepress/config.ts` imports `defineDocsConfig` from this package's `site.ts` and passes the sidebar groups and nav entries for its pages, which are appended after the core's. A page describing one of the edition's own app pages goes under `app/` and into `appPages`, which appends it to the core's **The app** group, so the sidebar keeps matching the app. Its theme extends this package's theme so the origin fill still runs.
-- Its source tree is **assembled at build time**: the core's `*.md` files copied first, the edition's pages copied over them into the same `guide/`, `agents/`, `zh-TW/…` layout. An edition page may not have the path of a core page; the core's text is the core's to change.
-- The assembled copy has no git history either, so `lastUpdated` stays off, as on the core site (§ Location and build).
-- The content rules above apply unchanged: an English page has its `zh-TW/` twin in the same change, placeholders only for secrets and hosts, no invented model ids.
-
-`site.ts` and the theme entry are build integration points for editions, like the web app's `@` alias; nothing else under `apps/docs/.vitepress/` is.
-
 ## Links into the docs
 
 - Login page footer: a "Documentation" link beside the contact address.
-- Add account dialog: its warning banner links **Risks and terms** (`/docs/guide/risks`, new tab) ([admin-ui.md](./admin-ui.md) § Providers page). The usage notice's own text links nothing but the edition's terms, in a new tab so the ticked box stays: the notice is the whole text the user agrees to, so it does not send them elsewhere to read more. The sign-in footer under it keeps its usual links (Documentation, the edition's links, the contact address).
-- Signed-in sidebar: a "Documentation" entry above Changelog, opening in a new tab. Both use the `nav.docs` catalog key. An edition may move the sidebar entry into the account menu ([admin-ui.md](./admin-ui.md) § Layout: the shell, "Edition options").
+- Add account dialog: its warning banner links **Risks and terms** (`/docs/guide/risks`, new tab) ([admin-ui.md](./admin-ui.md) § Providers page). The usage notice's own text links nothing but the operator's Terms of Service and Privacy Notice, and only on an instance with the public site on ([public-pages.md](./public-pages.md) § Usage notice), in a new tab so the ticked box stays: the notice is the whole text the user agrees to, so it does not send them elsewhere to read more. The sign-in footer under it keeps its usual links (Documentation, the Terms of Service and Privacy Notice when the public site is on, the contact address).
+- Share dialog (Team page): its warning links **Risks and terms** (`/docs/guide/risks`, new tab) ([teams.md](./teams.md) § Dialogs).
+- Public pages (public site on only): the header and footer link `/docs/`; the home page links `/docs/` and `/docs/guide/getting-started`, and each feature links its page (`reference/endpoints`, `reference/routing`, `app/groups`, `app/logs`, `app/team`, `cli/local-models`; `homeCopy` in `apps/web/src/i18n/copy.ts`). The static copies (`apps/web/src/public/static-pages.ts`) carry the same links, so a moved page changes them too ([public-pages.md](./public-pages.md) § Home page).
+- Signed-in sidebar: a "Documentation" entry above Changelog, opening in a new tab, on every instance. It and the sign-in footer link use the `nav.docs` catalog key. The web shell's `docs: "accountMenu"` option would move the sidebar entry into the account menu; `main.ts` passes no shell options, so it stays in the sidebar ([extensions.md](./extensions.md) § Web shell).

@@ -1,11 +1,15 @@
 [package]
 name = "kano-proxy-api"
 version = "0.1.0"
-description = "Standalone kano-proxy API server (docs/rust-server.md)"
+description = "The kano-proxy server: the core composed with Teams and App connect (docs/rust-server.md, docs/extensions.md)"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+
+[lib]
+name = "kano_proxy_api"
+path = "src/lib.rs"
 
 [[bin]]
 name = "kano-proxy-api"
@@ -13,6 +17,25 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+hex.workspace = true
+http-body-util.workspace = true
 kano-proxy-core = { path = "../kano-proxy-core" }
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+time.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 tracing-subscriber.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+futures.workspace = true
+tower = { workspace = true, features = ["util"] }

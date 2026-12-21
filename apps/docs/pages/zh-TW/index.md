@@ -33,4 +33,4 @@ Kano Proxy 位在你的工具和你付費的 AI 供應商之間。供應商帳�
 
 - **第一次使用。** [開始使用](/zh-TW/guide/getting-started)會帶你從登入走到送出第一個請求，幾分鐘就能完成。
 - **要設定工具。** 每個 coding agent 都有自己的頁面，從 [Claude Code](/zh-TW/agents/claude-code) 和 [Codex CLI](/zh-TW/agents/codex-cli) 開始。
-- **想了解介面。** [介面說明](/zh-TW/app/overview)逐頁說明 Overview、Logs、Providers、Models、Groups、Access 各自的用途。
+- **想了解介面。** [介面說明](/zh-TW/app/overview)逐頁說明 Overview、Logs、Providers、Models、Groups、Access、Team 各自的用途。

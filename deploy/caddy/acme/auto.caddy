@@ -1,0 +1,3 @@
+# ACME_CHALLENGE=auto (the default): imported inside the site block of the Caddyfile.
+# Deliberately empty: Caddy's automatic HTTPS keeps its default issuers and challenges
+# (HTTP-01 on port 80 and TLS-ALPN-01 on port 443).

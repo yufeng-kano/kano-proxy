@@ -97,7 +97,7 @@ async fn write_models_cache(cx: &AppState, user_id: &str, provider: &str, models
 }
 
 /// A bound, non-benched, decryptable account to query the live list with. `shared` are the rows
-/// a pool extension offers this viewer for a builtin provider (docs/cloud-edition.md § "Pool
+/// a pool extension offers this viewer for a builtin provider (docs/extensions.md § "Pool
 /// extension") — tried only after the viewer's own rows, and their credential is decrypted here
 /// exactly like an own one and never returned to the client.
 async fn pick_usable_account(
@@ -235,7 +235,7 @@ pub async fn list_models_for_user(cx: &AppState, user_id: &str, opts: ListModels
 
     for provider in PROVIDERS {
         // A builtin provider counts as bound when the viewer has rows of their own **or** rows
-        // shared with them (docs/cloud-edition.md § "Pool extension"); the shared credential
+        // shared with them (docs/extensions.md § "Pool extension"); the shared credential
         // only ever leaves this process as an upstream Authorization header, never in the
         // response.
         let shared: Vec<AccountRow> = match cx.pool_extension() {
@@ -267,7 +267,7 @@ pub async fn list_models_for_user(cx: &AppState, user_id: &str, opts: ListModels
         sections.push(ProviderModelsSection::fresh(&row.slug, models, None));
     }
 
-    // Custom endpoints shared with the viewer (docs/cloud-edition.md § "Pool extension"), each
+    // Custom endpoints shared with the viewer (docs/extensions.md § "Pool extension"), each
     // queried with its shared key. One the viewer's own slug shadows is unreachable for them, so
     // it lists nothing.
     for shared in viewer_shared_custom(cx, user_id, ListSharedOptions::default()).await.unwrap_or_default() {

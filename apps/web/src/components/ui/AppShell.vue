@@ -26,9 +26,9 @@ import NavIcon from "./NavIcon.vue"
 import SettingsDialog from "@/components/settings/SettingsDialog.vue"
 
 const { navigation = [], accountMenu = [], shell = {} } = useWebExtensions()
-// Edition choices about the chrome itself (docs/admin-ui.md § Layout). The
-// standalone build shows the Changelog link and keeps Documentation in the
-// sidebar; an edition may drop the first and move the second into the menu.
+// Shell options for the chrome itself (docs/admin-ui.md § Layout). By default
+// the shell shows the Changelog link and keeps Documentation in the sidebar;
+// the `shell` option may drop the first and move the second into the menu.
 const showChangelog = shell.changelog !== false
 const docsInAccountMenu = shell.docs === "accountMenu"
 const { t } = useI18n()
@@ -561,8 +561,8 @@ async function onSignOut() {
 }
 
 /* Pinned to the bottom. With the secondary group present that group takes the
-   auto margin and the footer follows it; without it (an edition that dropped
-   both links) the footer takes the auto margin itself. */
+   auto margin and the footer follows it; without it (a `shell` option that
+   dropped both links) the footer takes the auto margin itself. */
 .sidebar-foot {
   position: relative;
   padding-top: var(--space-2);

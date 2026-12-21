@@ -24,14 +24,14 @@ use axum::Router;
 
 use crate::AppState;
 
-/// All core route groups, without state applied (so an edition can merge its own).
+/// All core route groups, without state applied (so the composing binary can merge its own).
 ///
 /// `/api/*` carries the admin CORS rule: cookie-credentialed and locked
 /// to `APP_URL`, so a page on any other origin gets no `Access-Control-Allow-Origin` header
 /// and cannot read an admin response. Admin JSON is `no-store` (`http::cors`).
-/// `shadowed` lists core paths the edition serves itself (docs/rust-server.md § Module map);
+/// `shadowed` lists core paths the composing binary serves itself (docs/rust-server.md § Module map);
 /// the core skips mounting those groups so `Router::merge` never sees a duplicate. Only
-/// `/api/changelog` is shadowable today (the hosted edition answers it as unavailable).
+/// `/api/changelog` is shadowable today (the server binary shadows nothing).
 pub fn core_routes(state: &AppState, shadowed: &[String]) -> Router<AppState> {
     let shadows = |path: &str| shadowed.iter().any(|s| s == path);
     let admin = Router::new()
@@ -51,7 +51,7 @@ pub fn core_routes(state: &AppState, shadowed: &[String]) -> Router<AppState> {
     // `/cli/v1` is its own namespace beside `/api/*`: token-authenticated, never
     // session, and no CORS — the CLI is the only caller (docs/cli.md § Server routes).
     // The LLM surfaces (`/openai/v1`, `/anthropic`, `/g`) carry permissive, never credentialed
-    // CORS and the API-key middleware, which also runs the edition's `RequestPolicy`
+    // CORS and the API-key middleware, which also runs the composing binary's `RequestPolicy`
     // (`openai::llm_routes`).
     Router::new()
         .merge(admin)

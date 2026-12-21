@@ -37,7 +37,7 @@ fn spend_limit_reached(surface: Surface, message: &str) -> Response {
 }
 
 /// Resolves the `sk-kano-proxy-` key, gates it on its spend limit, then hands the request to
-/// the edition's request policy (when one is installed) or straight to the route.
+/// the composing binary's request policy (when one is installed) or straight to the route.
 pub async fn api_key_auth(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let surface = Surface::from_path(req.uri().path());
     let bearer = extract_bearer(req.headers().get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()));

@@ -352,7 +352,7 @@ async fn summary(
     // every Overview total.
     let mut slugs: Vec<String> = own_provider_slugs(&state, &session.user.id).await.unwrap_or_default().into_iter().collect();
     // A custom endpoint or CLI provider shared with the caller is live for them too
-    // (docs/cloud-edition.md § "Pool extension"); a shadowed one is already in the list under
+    // (docs/extensions.md § "Pool extension"); a shadowed one is already in the list under
     // the caller's own slug.
     slugs.extend(
         viewer_shared_custom(&state, &session.user.id, ListSharedOptions::default())

@@ -96,7 +96,7 @@ fn object_body(bytes: &Bytes) -> Map<String, Value> {
 }
 
 /// The rows other users share with this viewer for one builtin provider
-/// (docs/cloud-edition.md § "Pool extension"). Always `[]` on a standalone install — no
+/// (docs/extensions.md § "Pool extension"). Always `[]` with no pool extension — no
 /// extension, no cross-user lookup anywhere in the core.
 async fn shared_accounts(
     cx: &AppState,
@@ -123,7 +123,7 @@ struct AccountView {
     custom_label: Option<String>,
     account: Option<Map<String, Value>>,
     usage_windows: Option<Vec<Value>>,
-    /// A shared Codex row's stored `credits`, where the edition shows them to this viewer.
+    /// A shared Codex row's stored `credits`, where the pool extension shows them to this viewer.
     /// Always `None` on an own row, whose credits ride in `account`.
     usage_credits: Option<Value>,
     error: Option<String>,
@@ -147,7 +147,7 @@ struct AccountView {
     sign_in_expires_at: Option<String>,
     // Routing facts behind the dot, never serialized: the router's merge key (the row's
     // priority in the viewer's pool, then created_at), the end of the limit that reads
-    // "limited" (computed before any edition bar is added, so those never colour the dot), and
+    // "limited" (computed before any pool extension bar is added, so those never colour the dot), and
     // whether the row can serve Fable right now: a seat with Fable whose Fable scope is neither
     // spent nor benched (always true for adapters without either rule).
     priority: i32,
@@ -400,7 +400,7 @@ async fn list_accounts_route(
         accounts.push(view);
     }
 
-    // The edition's own bars on the viewer's own rows (an allowance on an account they lend
+    // The pool extension's own bars on the viewer's own rows (an allowance on an account they lend
     // out), placed before the upstream windows. Added after `limited_until` was read so they
     // never colour the routing dot.
     if let Some(ext) = state.pool_extension() {
@@ -425,7 +425,7 @@ async fn list_accounts_route(
     for shared in shared_accounts(&state, user_id, Some(provider), ListSharedOptions { usage: true }).await {
         let row = &shared.account;
         // The extension decides whether this borrower sees the owner's credits; the balance is
-        // the row's own stored facts, and Codex's alone (docs/cloud-edition.md § Pool extension).
+        // the row's own stored facts, and Codex's alone (docs/extensions.md § Pool extension).
         let show_credits = provider == ProviderId::Codex && shared.usage.as_ref().is_some_and(|u| u.show_credits);
         let usage_credits = show_credits
             .then(|| account_profile_meta(row).and_then(|meta| meta.get("credits").cloned()).filter(Value::is_object))
@@ -445,7 +445,7 @@ async fn list_accounts_route(
             custom_label: row.custom_label.clone(),
             account: None,
             // The extension's own bars for the borrower (an allowance), and the account's stored
-            // windows only where the edition shows them.
+            // windows only where the pool extension shows them.
             usage_windows: shared.usage.as_ref().map(|u| windows_json(&u.windows)),
             usage_credits,
             error: None,
@@ -684,7 +684,7 @@ async fn forbidden_or_not_found(state: &AppState, user_id: &str, provider: &str,
 /// Rewrites the viewer's whole pool order for one provider: body `{ids}` lists **every** row of
 /// the merged pool — own and borrowed — exactly once, first routed first. Own rows take their
 /// new value on `upstream_accounts.priority`; a borrowed row is ordered through
-/// `set_shared_priority`, inside the viewer's pool only, never the owner's (docs/cloud-edition.md
+/// `set_shared_priority`, inside the viewer's pool only, never the owner's (docs/extensions.md
 /// § "Pool extension"). Priorities are renumbered `n..1`, so a later bind (`MAX + 1`) still
 /// lands on top.
 async fn reorder(
@@ -3383,7 +3383,7 @@ mod tests {
         let windows = json["accounts"][0]["usage"]["windows"].as_array().unwrap();
         assert_eq!(windows[0]["label"], "Request");
         assert_eq!(windows[0]["value"], "100 / 100");
-        // A full allowance bar is the edition's business; the routing dot still reads active.
+        // A full allowance bar is the pool extension's business; the routing dot still reads active.
         assert_eq!(json["accounts"][0]["status"], "active");
     }
 

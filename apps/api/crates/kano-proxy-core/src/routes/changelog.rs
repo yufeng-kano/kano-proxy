@@ -21,13 +21,13 @@ use crate::changelog::cache::{
 use crate::changelog::version::is_update_available;
 use crate::AppState;
 
-/// Exposed on its own so an edition can shadow this group with its own `/api/changelog`
-/// (the hosted build reports the deployed release, not this repo's).
+/// Exposed on its own so a composing binary can shadow this group with its own
+/// `/api/changelog` (the server binary does not).
 pub fn routes() -> Router<AppState> {
     Router::new().route("/", get(changelog))
 }
 
-/// The running version: this crate's own, which is the product's. An edition that ships on a
+/// The running version: this crate's own, which is the product's. A composing binary that ships on a
 /// different cycle overrides it through its changelog route.
 fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")

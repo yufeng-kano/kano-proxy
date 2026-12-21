@@ -6,8 +6,8 @@ import type { DefaultTheme, SiteConfig } from "vitepress"
  * llms.txt for the docs (docs/docs-site.md § llms.txt): an index in the
  * llmstxt.org shape, one Markdown copy per English page next to its HTML, and
  * llms-full.txt with every page in sidebar order. Written at build end from the
- * same sidebar the site shows, so an edition's pages are included and the order
- * never drifts from the site's.
+ * same sidebar the site shows, so every page in the sidebar is included and the
+ * order never drifts from the site's.
  */
 export function writeLlmsTxt(
   site: SiteConfig,

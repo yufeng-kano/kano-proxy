@@ -1,16 +1,22 @@
-# PR verification. The five-target CLI compile check exists so a PR can never
-# merge a CLI that does not build — cli-release.yml runs the same build steps
-# for real on a cli-v* Release (docs/deployment.md § CLI release).
+# Verification on every push to main and every PR. The five-target CLI compile check
+# exists so a PR can never merge a CLI that does not build — cli-release.yml runs the
+# same build steps for real on a cli-v* Release (docs/deployment.md § CLI release).
+# The web app and its image are built twice: as every instance gets it (public site off)
+# and with the opt-in public site on (docs/public-pages.md), so neither path can rot.
 
 name: CI
 
 on:
+  push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
+# A newer push to a PR supersedes its older run. Runs on main are never cancelled, so every
+# commit there gets a complete verification.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -36,6 +42,14 @@ jobs:
         working-directory: apps/web
       - run: pnpm build
         working-directory: apps/web
+      - name: Build with the public site on (placeholder operator values)
+        run: pnpm build
+        working-directory: apps/web
+        env:
+          VITE_PUBLIC_SITE: "true"
+          VITE_OPERATOR_BRAND: Example Operator
+          VITE_OPERATOR_LEGAL_NAME: Example Operator Ltd
+          VITE_CONTACT_EMAIL: ops@example.test
       - run: pnpm install --frozen-lockfile
         working-directory: apps/docs
       - run: pnpm build
@@ -122,4 +136,12 @@ jobs:
       - uses: actions/checkout@v7
       - run: docker build -f deploy/api/Dockerfile -t kano-proxy-api:ci .
       - run: docker build -f deploy/web/Dockerfile -t kano-proxy-web:ci .
+      - name: Web image with the public site on (placeholder operator values)
+        run: >-
+          docker build -f deploy/web/Dockerfile -t kano-proxy-web:ci-public-site
+          --build-arg PUBLIC_SITE=true
+          --build-arg "OPERATOR_BRAND=Example Operator"
+          --build-arg "OPERATOR_LEGAL_NAME=Example Operator Ltd"
+          --build-arg CONTACT_EMAIL=ops@example.test
+          .
       - run: docker build -f deploy/caddy/Dockerfile -t kano-proxy-caddy:ci .

@@ -23,6 +23,7 @@ The same values go into the server's `.env` (`DOMAIN`, `APP_URL`, `GOOGLE_REDIRE
 One hostname serves the UI and the API (docs/deployment.md § Domains). Record which front end terminates TLS:
 
 - the bundled `caddy` service (ports 80 and 443 open to the server), or
+- a TLS-passthrough router that forwards 443 to the bundled `caddy` (`docker-compose.shared-host.yaml`, docs/deployment.md § Shared host), or
 - your own reverse proxy: which one, and where its configuration lives. It must route the API paths listed in docs/deployment.md § Quick start to the API container and everything else to the web container, without buffering.
 
 ## Google OAuth

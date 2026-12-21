@@ -17,7 +17,7 @@ function shared(overrides: Partial<SharedCustomProvider> = {}): SharedCustomProv
     status: "active",
     account_id: "acc_owner",
     share: { teamId: "t", teamName: "Team", ownerLabel: "owner@example.com" },
-    usage: { windows: [{ label: "Allowance", utilization: 40, resets_at: null }] },
+    usage: { windows: [{ label: "Your limit", utilization: 40, resets_at: null }] },
     shadowed: false,
     strip_fast_mode: true,
     strip_claude_code_line: false,
@@ -41,7 +41,7 @@ it("shows a borrowed endpoint's prefix, lender, owner's edits and bars, with no 
   expect(html).toContain("Fast mode removed")
   expect(html).not.toContain("Claude Code identity hidden")
   expect(html).not.toContain("Custom request fields")
-  expect(html).toContain("Allowance")
+  expect(html).toContain("Your limit")
   expect(html).toContain("Active")
   expect(html).not.toContain("<button")
   expect(html).not.toContain("Unavailable")

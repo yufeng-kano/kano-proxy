@@ -1,6 +1,7 @@
-//! Composition-time extension points. Editions pass routes to [`crate::build_router`] and the
-//! request policy and pool extension to [`crate::app::AppStateBuilder`]; there is no global
-//! registry, so two apps built in one process never share state.
+//! Composition-time extension points. A composing binary passes routes to
+//! [`crate::build_router`] and, when it has them, a request policy and a pool extension to
+//! [`crate::app::AppStateBuilder`] (kano-proxy-api installs only the pool extension); there is
+//! no global registry, so two apps built in one process never share state.
 
 use async_trait::async_trait;
 use axum::extract::Request;
@@ -31,7 +32,7 @@ pub struct ApiKeyIdentity {
 pub struct Extensions {
     /// Extra routes merged after the core routes.
     pub routes: Option<Router<AppState>>,
-    /// Core paths the edition serves itself instead (the hosted `/api/changelog`); the core
+    /// Core paths the composing binary serves itself instead (only `/api/changelog` can be); the core
     /// skips mounting them. Only paths `routes::core_routes` knows how to skip take effect.
     pub shadowed_paths: Vec<String>,
 }

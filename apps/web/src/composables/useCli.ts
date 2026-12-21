@@ -10,7 +10,7 @@ import type { CliDevice, CliProvider, SharedCliProvider } from "@/types"
 type CliState = {
   devices: CliDevice[] | null
   providers: CliProvider[] | null
-  /** CLI providers other users share with the viewer (cloud editions); empty elsewhere. */
+  /** CLI providers teammates share with the viewer (the team pool extension); empty for a user in no team. */
   shared: SharedCliProvider[] | null
   loading: boolean
   error: string | null

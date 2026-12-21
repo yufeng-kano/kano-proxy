@@ -31,7 +31,7 @@ It is one Rust server and a PostgreSQL database, run with docker compose on a ma
 
 ## Get started
 
-1. Sign in with Google at [kano-proxy.yuufeng.com](https://kano-proxy.yuufeng.com), the hosted version, or at your own server (see [Self-hosting](#self-hosting)). The first sign-in asks you to accept the notice above.
+1. Sign in with Google at [kano-proxy.yuufeng.com](https://kano-proxy.yuufeng.com), the official instance, or at your own server (see [Self-hosting](#self-hosting)). The first sign-in asks you to accept the notice above.
 2. Open **Providers** and connect at least one account.
 
 Then pick how you want to use it:
@@ -54,7 +54,7 @@ On Windows: `scoop bucket add kano https://github.com/yufeng-kano/scoop-bucket`,
 Sign this machine in, once:
 
 ```bash
-kano-proxy login                                    # the hosted instance
+kano-proxy login                                    # the official instance
 kano-proxy login --base-url https://<your-domain>   # your own server
 ```
 
@@ -146,6 +146,7 @@ More: [Endpoints and model ids](./apps/docs/pages/reference/endpoints.md) · [Ro
 - **Any model in any tool.** GPT and Gemini inside Claude Code, Claude and Grok inside Cursor or the Codex CLI. Chat Completions, the Responses API and Anthropic Messages are translated both ways.
 - **Failover.** Put several accounts behind a subscription provider, or several providers and endpoints behind a model group. When one is rate-limited, out of quota, signed out or not answering, the request moves to the next.
 - **Model groups.** Give a tool the model names it expects, such as `claude-opus-5`, and choose which providers answer each name, in order. Each group has its own base URL: `/g/<slug>/openai/v1` and `/g/<slug>/anthropic`.
+- **Teams.** Share your accounts, custom endpoints and local models with a team, choose who may use each one and how much, and see who used what.
 - **Usage and spend limits.** See each account's 5-hour and weekly quota and the estimated cost of every request. Give any API key a daily, weekly or monthly limit in USD.
 - **Private by default.** Prompts and completions are never written to the logs or the database.
 - **Built for coding agents.** Streaming without buffering, cancellation, tool calling, vision, audio input, reasoning effort and Anthropic prompt caching.
@@ -178,7 +179,7 @@ cp .env.example .env     # fill it in: domain, ACME email, Google OAuth client, 
 docker compose up -d --build
 ```
 
-Point your domain's DNS at the machine and open ports 80 and 443. Caddy obtains the certificate itself, and the server applies its migrations at start. If you already run a reverse proxy, drop the `caddy` service and route the API paths yourself, as [the deployment doc](./docs/deployment.md) describes.
+Point your domain's DNS at the machine and open ports 80 and 443. Caddy obtains the certificate itself, and the server applies its migrations at start. If you already run a reverse proxy, drop the `caddy` service and route the API paths yourself, as [the deployment doc](./docs/deployment.md) describes. A host that already runs PostgreSQL and a TLS-passthrough router can use `docker-compose.shared-host.yaml` instead.
 
 To work on the code, see [Testing](./docs/testing.md). Each app under `apps/` builds and tests on its own.
 

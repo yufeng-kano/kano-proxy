@@ -4,6 +4,8 @@
 #
 # Caddy gets a certificate for DOMAIN and routes each request to the API or the web app.
 # If you already run a reverse proxy, drop the caddy service and point yours at the two.
+# If the host also already runs PostgreSQL and a TLS-passthrough or SNI router, use
+# docker-compose.shared-host.yaml instead (set COMPOSE_FILE in .env, see .env.example).
 name: kano-proxy
 
 services:
@@ -23,7 +25,9 @@ services:
       timeout: 5s
       retries: 10
 
-  # The API. It applies its migrations at start and answers only the API paths.
+  # The API: the server binary (kano-proxy-api), the core composed with Teams and App connect.
+  # It applies its migrations at start and answers only the API paths. Everything in .env
+  # reaches it, PUBLIC_SITE and CONNECT_APPS_JSON included.
   api:
     build:
       context: .
@@ -43,6 +47,14 @@ services:
     build:
       context: .
       dockerfile: deploy/web/Dockerfile
+      # The public site (home page, Terms of Service, Privacy Notice) is off unless
+      # PUBLIC_SITE=true; these are baked in at build time (docs/public-pages.md).
+      # An empty value leaves the build's own default in place.
+      args:
+        PUBLIC_SITE: ${PUBLIC_SITE:-}
+        OPERATOR_BRAND: ${OPERATOR_BRAND:-}
+        OPERATOR_LEGAL_NAME: ${OPERATOR_LEGAL_NAME:-}
+        CONTACT_EMAIL: ${CONTACT_EMAIL:-}
     image: kano-proxy-web:latest
     restart: unless-stopped
     # Fills the docs' absolute URLs and the robots.txt Sitemap line at start.
@@ -59,6 +71,8 @@ services:
     environment:
       DOMAIN: ${DOMAIN:?DOMAIN is required}
       ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL is required}
+      # auto (Caddy's defaults) or tls-alpn (no HTTP-01, for a port 80 that does not reach Caddy).
+      ACME_CHALLENGE: ${ACME_CHALLENGE:-auto}
     ports:
       - "80:80"
       - "443:443"

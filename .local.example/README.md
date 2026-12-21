@@ -21,6 +21,8 @@ Store **non-open-source** operator facts that agents need for deploy and ops, wi
 | Put elsewhere | Why |
 |---------------|-----|
 | API tokens, OAuth client secrets, `SESSION_SECRET`, `TOKEN_ENCRYPTION_KEY`, `CLI_TOKEN_SECRET`, database passwords | They belong in the server's gitignored `.env` (or a CI secret store), never in notes |
+| Real values of configuration variables (`DATABASE_URL`, `DATABASE_NETWORK`, `PROXY_NETWORK`, `CONNECT_APPS_JSON`, `OPERATOR_LEGAL_NAME`, …) | They belong in the server's `.env`; notes here may say where they come from |
+| Database dumps and configuration copies | The gitignored `backups/` folder at the repository root |
 | Product behavior / public deploy steps | Stay in `docs/` with placeholders only |
 
 ## Suggested layout

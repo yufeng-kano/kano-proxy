@@ -10,8 +10,8 @@ import type { CustomProvider, SharedCustomProvider } from "@/types"
 type CustomProvidersState = {
   data: CustomProvider[] | null
   /**
-   * Endpoints other users share with the viewer (cloud editions only). Loaded,
-   * cached and cleared together with `data`; empty on a standalone install.
+   * Endpoints teammates share with the viewer (the team pool extension). Loaded,
+   * cached and cleared together with `data`; empty for a user in no team.
    */
   shared: SharedCustomProvider[] | null
   loading: boolean
@@ -119,7 +119,7 @@ export function useCustomProviders() {
       const data = await reorderCustomProviders(ids)
       state.data = data
       // The order write answers with the own list only; the shared rows are
-      // display-ordered by the edition and unchanged by it.
+      // display-ordered by the pool extension and unchanged by it.
       writeCustomProvidersCache(userId.value, { providers: data, shared: state.shared ?? [] })
       return true
     } catch (e) {

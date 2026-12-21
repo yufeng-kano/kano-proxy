@@ -32,8 +32,8 @@ import type { CliDevice } from "@/types"
  * Wire identifiers, not copy (docs/i18n.md): the install commands and the
  * Releases URL are the same for every instance — instances never host
  * binaries themselves (docs/cli.md § Distribution). The init command carries
- * this instance's own origin: the CLI's compiled-in default is the hosted
- * edition, so a self-hosted instance has to teach its address here.
+ * this instance's own origin: the CLI's compiled-in default is the official
+ * instance, so a self-hosted instance has to teach its address here.
  */
 const INSTALL_BREW = "brew install yufeng-kano/tap/kano-proxy"
 const INSTALL_SCRIPT =

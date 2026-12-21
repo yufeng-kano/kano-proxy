@@ -65,7 +65,7 @@ type ModelGroup = {
   blurb: string | null
   formatBadge: string | null
   /**
-   * Who lends a shared endpoint (docs/cloud-edition.md), as the Providers page
+   * Who lends a shared endpoint (docs/teams.md), as the Providers page
    * names them. Null for everything the viewer owns.
    */
   sharedBy: string | null

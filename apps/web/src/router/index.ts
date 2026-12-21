@@ -11,7 +11,7 @@ import { useI18n, type MessageKey } from "@/i18n"
  */
 // /cli/authorize carries its request id in the query, which lastPath does not
 // keep — a restore onto the bare path could only show "request missing".
-// Any route, including an edition's extension route, opts out the same way with
+// Any route, including one main.ts adds, opts out the same way with
 // `meta: { restorable: false }` (docs/admin-ui.md § View preferences).
 const NON_RESTORABLE = new Set(["/", "/login", "/cli/authorize"])
 
@@ -153,8 +153,8 @@ export function createAppRouter(extraRoutes: RouteRecordRaw[] = [], options: Rou
     }
 
     if (!isAuthenticated.value) {
-      // The bare root is a visit with no destination in mind, so an edition may
-      // meet it with its landing page. Any other path is a deep link: sign in
+      // The bare root is a visit with no destination in mind, so main.ts may
+      // meet it with a landing page. Any other path is a deep link: sign in
       // first, then come back to it.
       if (options.landing && isBoot && entryPath === "/") return options.landing
       return { name: "login", query: { redirect: to.fullPath } }
