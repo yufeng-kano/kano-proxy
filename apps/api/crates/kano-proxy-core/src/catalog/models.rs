@@ -7,9 +7,9 @@
 //!
 //! The one-hour `models:v1:<user>:<provider>` cache is kept (unlike the per-account usage
 //! cache): the client-facing `/openai/v1/models` and `/anthropic/v1/models` are called by API
-//! clients with no frontend cache. `force` bypasses it.
+//! clients with no frontend cache. A failure is kept for a minute only. `force` bypasses both.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +72,15 @@ impl ProviderModelsSection {
 
 const MODELS_CACHE_TTL: Duration = Duration::from_secs(3600);
 
+/// How long a failed read is kept: long enough that polling clients do not each reach a failing
+/// upstream, short enough that the list is back soon after the upstream answers again.
+const MODELS_ERROR_CACHE_TTL: Duration = Duration::from_secs(60);
+
+/// Once the walk over a provider's accounts has run this long, no further account is asked. An
+/// adapter gives one list request 10 s, so a single account that times out still leaves the next
+/// one its turn, and an upstream that hangs for everyone is not asked once per account.
+const ACCOUNT_WALK_BUDGET: Duration = Duration::from_secs(15);
+
 /// The only error a borrower sees on a shared endpoint's section: no upstream text.
 pub const SHARED_MODELS_ERROR: &str = "models unavailable";
 
@@ -86,43 +95,33 @@ struct CachedModels {
     error: Option<String>,
 }
 
-/// The cache expires entries at `MODELS_CACHE_TTL` itself, so a hit is always fresh.
+/// The cache expires entries itself, at the TTL they were written with, so a hit is always fresh.
 async fn read_models_cache(cx: &AppState, user_id: &str, provider: &str) -> Option<CachedModels> {
     cx.cache().get_json(&models_cache_key(user_id, provider)).await
 }
 
 async fn write_models_cache(cx: &AppState, user_id: &str, provider: &str, models: Vec<CatalogModel>, error: Option<String>) {
+    let ttl = if error.is_some() { MODELS_ERROR_CACHE_TTL } else { MODELS_CACHE_TTL };
     let snapshot = CachedModels { models, error };
-    cx.cache().put_json(&models_cache_key(user_id, provider), &snapshot, MODELS_CACHE_TTL).await;
+    cx.cache().put_json(&models_cache_key(user_id, provider), &snapshot, ttl).await;
 }
 
-/// A bound, non-benched, decryptable account to query the live list with. `shared` are the rows
-/// a pool extension offers this viewer for a builtin provider (docs/extensions.md § "Pool
-/// extension") — tried only after the viewer's own rows, and their credential is decrypted here
-/// exactly like an own one and never returned to the client.
-async fn pick_usable_account(
-    cx: &AppState,
-    user_id: &str,
-    provider: &str,
-    shared: Vec<AccountRow>,
-) -> Option<AcquiredAccount> {
-    let own = list_accounts(cx.pool(), user_id, provider).await.unwrap_or_default();
-    first_usable(cx, own.into_iter().chain(shared))
-}
-
-fn first_usable(cx: &AppState, rows: impl IntoIterator<Item = AccountRow>) -> Option<AcquiredAccount> {
+/// The bound, non-benched, decryptable accounts among `rows`, in order: the ones a live list can
+/// be queried with. Lazy, so a credential is decrypted only when its turn comes.
+fn usable_accounts<'a>(
+    cx: &'a AppState,
+    rows: impl IntoIterator<Item = AccountRow> + 'a,
+) -> impl Iterator<Item = AcquiredAccount> + 'a {
     let now = now_ms();
-    for row in rows {
-        if bench_until_from_row(&row, now).is_some() {
-            continue;
-        }
-        if let Ok(acquired) = acquire(cx, row) {
-            return Some(acquired);
-        }
-    }
-    None
+    rows.into_iter()
+        .filter(move |row| bench_until_from_row(row, now).is_none())
+        .filter_map(move |row| acquire(cx, row).ok())
 }
 
+/// The live list of a builtin provider, from the first usable account that answers
+/// (docs/providers.md § Catalog). `shared` are the rows a pool extension offers this viewer
+/// (docs/extensions.md § "Pool extension"), asked only after the viewer's own rows; their
+/// credential is decrypted here exactly like an own one and never returned to the client.
 async fn fetch_provider_models(
     cx: &AppState,
     user_id: &str,
@@ -137,33 +136,46 @@ async fn fetch_provider_models(
         }
     }
 
-    let Some(account) = pick_usable_account(cx, user_id, slug, shared).await else {
-        // Don't cache "no account" aggressively — skip the write entirely.
-        return ProviderModelsSection::fresh(slug, Vec::new(), None);
-    };
-
     let adapter = get_adapter(provider);
     if !adapter.has_list_models() {
         return ProviderModelsSection::fresh(slug, Vec::new(), Some("provider has no listModels".into()));
     }
 
-    // A refresh failure is not a catalog failure: the stored credential still gets a turn, and
-    // the adapter reports whatever the upstream says about it.
-    let account = match adapter.refresh_if_needed(cx, account.clone()).await {
-        Ok(refreshed) => refreshed,
-        Err(error) => {
-            tracing::debug!(%error, provider = slug, "catalog credential refresh failed");
-            account
-        }
-    };
+    let own = list_accounts(cx.pool(), user_id, slug).await.unwrap_or_default();
+    let started = Instant::now();
+    let mut first_error: Option<String> = None;
+    for account in usable_accounts(cx, own.into_iter().chain(shared)) {
+        // A refresh failure is not a catalog failure: the stored credential still gets a turn, and
+        // the adapter reports whatever the upstream says about it.
+        let account = match adapter.refresh_if_needed(cx, account.clone()).await {
+            Ok(refreshed) => refreshed,
+            Err(error) => {
+                tracing::debug!(%error, provider = slug, "catalog credential refresh failed");
+                account
+            }
+        };
 
-    let result = adapter.list_models(cx, &account).await;
-    let models: Vec<CatalogModel> = result.models.iter().map(|m| CatalogModel::new(slug, m)).collect();
-    write_models_cache(cx, user_id, slug, models.clone(), result.error.clone()).await;
-    ProviderModelsSection::fresh(slug, models, result.error)
+        let result = adapter.list_models(cx, &account).await;
+        let Some(error) = result.error else {
+            let models: Vec<CatalogModel> = result.models.iter().map(|m| CatalogModel::new(slug, m)).collect();
+            write_models_cache(cx, user_id, slug, models.clone(), None).await;
+            return ProviderModelsSection::fresh(slug, models, None);
+        };
+        tracing::warn!(provider = slug, account_id = %account.row.id, %error, "account could not list its models");
+        first_error.get_or_insert(error);
+        if started.elapsed() >= ACCOUNT_WALK_BUDGET {
+            break;
+        }
+    }
+
+    // No usable account at all is not cached: the next read should see one as soon as it exists.
+    if first_error.is_some() {
+        write_models_cache(cx, user_id, slug, Vec::new(), first_error.clone()).await;
+    }
+    ProviderModelsSection::fresh(slug, Vec::new(), first_error)
 }
 
-/// manual → the stored manual list. auto → live `list_models` with an acquired key (same 1h
+/// manual → the stored manual list. auto → live `list_models` with an acquired key (same
 /// cache as built-ins, keyed by the row's **owner** and slug, so a shared endpoint's owner and
 /// borrowers read one entry); on failure, or when no usable key exists to query, fall back to
 /// the manual list if non-empty, else empty. Never fabricates a catalog. `shared_account` is
@@ -192,11 +204,11 @@ async fn fetch_custom_provider_models(
         }
     }
 
-    let usable = match shared_account {
-        Some(account) => first_usable(cx, [account]),
-        None => pick_usable_account(cx, user_id, &row.slug, Vec::new()).await,
+    let rows = match shared_account {
+        Some(account) => vec![account],
+        None => list_accounts(cx.pool(), user_id, &row.slug).await.unwrap_or_default(),
     };
-    let Some(account) = usable else {
+    let Some(account) = usable_accounts(cx, rows).next() else {
         // No usable key to query live — same "don't cache aggressively" policy as built-ins.
         return ProviderModelsSection::fresh(&row.slug, manual_models(), None);
     };
@@ -227,6 +239,14 @@ pub struct ListModelsOptions {
 pub struct UserModels {
     pub models: Vec<CatalogModel>,
     pub providers: Vec<ProviderModelsSection>,
+}
+
+impl UserModels {
+    /// The `providers` rows of `GET /api/models` and `GET /cli/v1/models`: every section, and why
+    /// it lists nothing when its list could not be read.
+    pub fn provider_errors(&self) -> Vec<serde_json::Value> {
+        self.providers.iter().map(|p| serde_json::json!({ "provider": p.provider, "error": p.error })).collect()
+    }
 }
 
 /// Live models for a user. Only providers with bound accounts are queried.
@@ -732,6 +752,87 @@ mod tests {
         let own = list_models_for_user(&state, &owner, ListModelsOptions::default()).await;
         let theirs = section(&own.providers, "team-gw").unwrap();
         assert!(theirs.error.as_deref().unwrap().contains("owner-gateway.internal"));
+    }
+
+    // ------------------------------------------- one refused account among several
+
+    fn token(access_token: &str) -> StoredCredential {
+        StoredCredential { access_token: access_token.into(), ..Default::default() }
+    }
+
+    fn refuse(transport: &MockTransport) {
+        transport.respond_json(
+            StatusCode::FORBIDDEN,
+            json!({ "type": "error", "error": { "type": "permission_error", "message": "not allowed for this organization" } }),
+        );
+    }
+
+    #[tokio::test]
+    async fn an_account_the_upstream_refuses_is_passed_over_for_the_next_one() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let transport = MockTransport::new();
+        refuse(&transport);
+        transport.respond_json(StatusCode::OK, json!({ "data": [{ "id": "claude-opus-5" }] }));
+        let state = test_state(pool, transport.clone());
+        let user = seed_user(state.pool()).await;
+        let refused = crate::db::test_support::insert_account(state.pool(), &user, "claude-code", &token("refused")).await;
+        crate::db::test_support::insert_account(state.pool(), &user, "claude-code", &token("working")).await;
+        sqlx::query("UPDATE upstream_accounts SET priority = 2 WHERE id = $1").bind(&refused.id).execute(state.pool()).await.unwrap();
+
+        let out = list_models_for_user(&state, &user, ListModelsOptions::default()).await;
+        assert_eq!(ids(&out.models, "claude-code"), ["claude-code/claude-opus-5"]);
+        assert_eq!(section(&out.providers, "claude-code").unwrap().error, None);
+        let asked: Vec<String> = transport.requests().iter().map(|r| r.header("authorization").unwrap().to_string()).collect();
+        assert_eq!(asked, ["Bearer refused", "Bearer working"], "pool order");
+        // The catalog says nothing about whether the account serves requests, so it is not benched.
+        let row = crate::db::accounts::get_account(state.pool(), &user, &refused.id).await.unwrap().unwrap();
+        assert_eq!(row.bench_until, None);
+
+        let again = list_models_for_user(&state, &user, ListModelsOptions::default()).await;
+        assert_eq!(ids(&again.models, "claude-code"), ["claude-code/claude-opus-5"], "cached: nothing is queued for a third call");
+    }
+
+    #[tokio::test]
+    async fn a_shared_account_lists_the_models_when_the_viewers_own_is_refused() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let transport = MockTransport::new();
+        refuse(&transport);
+        transport.respond_json(StatusCode::OK, json!({ "data": [{ "id": "claude-opus-5" }] }));
+        let owner = seed_user(&pool).await;
+        let lent = crate::pool::extension::SharedAccount {
+            account: crate::db::test_support::insert_account(&pool, &owner, "claude-code", &token("lent")).await,
+            priority: 0,
+            share: crate::pool::extension::test_support::share_info(),
+            usage: None,
+        };
+        let extension = SharedCustomExtension { accounts: std::sync::Mutex::new(vec![lent]), ..Default::default() };
+        let state = state_with_extension(pool.clone(), transport, std::sync::Arc::new(extension));
+        let viewer = seed_user(&pool).await;
+        crate::db::test_support::insert_account(&pool, &viewer, "claude-code", &token("own")).await;
+
+        let out = list_models_for_user(&state, &viewer, ListModelsOptions::default()).await;
+        assert_eq!(ids(&out.models, "claude-code"), ["claude-code/claude-opus-5"]);
+        assert_eq!(section(&out.providers, "claude-code").unwrap().error, None);
+    }
+
+    #[tokio::test]
+    async fn when_every_account_fails_the_first_ones_error_is_reported_and_kept() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let transport = MockTransport::new();
+        transport.expect(|_| Ok(UpstreamResponse::from_bytes(StatusCode::SERVICE_UNAVAILABLE, Default::default(), "")));
+        refuse(&transport);
+        let state = test_state(pool, transport.clone());
+        let user = seed_user(state.pool()).await;
+        for access_token in ["a", "b"] {
+            crate::db::test_support::insert_account(state.pool(), &user, "claude-code", &token(access_token)).await;
+        }
+
+        for _ in 0..2 {
+            let out = list_models_for_user(&state, &user, ListModelsOptions::default()).await;
+            assert!(ids(&out.models, "claude-code").is_empty());
+            assert_eq!(section(&out.providers, "claude-code").unwrap().error.as_deref(), Some("models 503"));
+        }
+        assert_eq!(transport.requests().len(), 2, "the second read is served from the cache");
     }
 
     #[test]

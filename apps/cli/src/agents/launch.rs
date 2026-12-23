@@ -146,7 +146,9 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
         // The group: what it already holds stays exactly as it is. Models the account
         // gained since — which no name in the group serves yet — are added, each answering
         // as itself; a group the account does not have is created with setup's defaults.
-        let catalog = api::list_models(&base_url, &access).await?;
+        let api::Catalog { models: catalog, providers } = api::list_models(&base_url, &access).await?;
+        // Why the agent's own provider listed nothing, when its list could not be read.
+        let unread = providers.into_iter().find(|p| p.provider == kind.provider()).and_then(|p| p.error);
         let groups = api::list_groups(&base_url, &access).await?;
         let (group, change) = match groups.into_iter().find(|g| g.slug == kind.group_slug()) {
             Some(g) => {
@@ -170,7 +172,7 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
                 }
             }
             None => {
-                let models = default_group_models(kind, &base_url, &catalog)?;
+                let models = default_group_models(kind, &base_url, &catalog, unread.as_deref())?;
                 let group = if args.dry_run {
                     Group { id: String::new(), slug: kind.group_slug().to_string(), models }
                 } else {
@@ -186,7 +188,17 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
                 kind.id()
             );
         }
-        let plan = Plan::new(kind, &base_url, &group, &catalog, &args)?;
+        let mut plan = Plan::new(kind, &base_url, &group, &catalog, &args)?;
+        if let Some(error) = unread {
+            plan.notes.insert(
+                0,
+                format!(
+                    "· could not read the models of your {} accounts ({error}): models new on them are not in the group \"{}\" — check the accounts on the Providers page",
+                    kind.provider(),
+                    group.slug
+                ),
+            );
+        }
         Ok((group, change, plan))
     };
     let (group, change, plan) = tokio::select! {
@@ -370,7 +382,8 @@ fn shown_args(args: &[String]) -> String {
 }
 
 /// What `agent setup` starts from, for an account that has no group yet.
-fn default_group_models(kind: AgentKind, base_url: &str, catalog: &[CatalogModel]) -> Result<Vec<GroupModel>> {
+/// `unread` is why the agent's own provider could not list its models, if it could not.
+fn default_group_models(kind: AgentKind, base_url: &str, catalog: &[CatalogModel], unread: Option<&str>) -> Result<Vec<GroupModel>> {
     let models = match kind {
         AgentKind::ClaudeCode => {
             let slots = claude_code::SLOTS.iter().map(|(_, family, _)| claude_code::default_targets(catalog, family)).collect();
@@ -385,6 +398,13 @@ fn default_group_models(kind: AgentKind, base_url: &str, catalog: &[CatalogModel
         }
     };
     if models.is_empty() {
+        if let Some(error) = unread {
+            bail!(
+                "could not read the models of your {} accounts ({error}), and there is no `{}` group yet — check the accounts on the Providers page, then launch again",
+                kind.provider(),
+                kind.group_slug()
+            );
+        }
         bail!(match kind {
             AgentKind::ClaudeCode =>
                 "your account has no Claude model and no `claude-code` group — connect a provider on the Providers page, or pick other targets with `kano-proxy agent setup claude-code`",
@@ -1284,6 +1304,18 @@ mod tests {
     }
 
     #[test]
+    fn a_first_launch_with_no_models_says_why_the_list_could_not_be_read() {
+        let refused = default_group_models(AgentKind::ClaudeCode, "https://proxy.example.com", &[], Some("models 403")).unwrap_err().to_string();
+        assert!(refused.contains("claude-code accounts (models 403)"), "{refused}");
+        // A list that was read and holds nothing is an account with nothing connected.
+        let empty = default_group_models(AgentKind::ClaudeCode, "https://proxy.example.com", &[], None).unwrap_err().to_string();
+        assert!(empty.contains("connect a provider"), "{empty}");
+        // Another provider's Claude model still fills the slots.
+        let other = catalog(&["antigravity/claude-opus-5-high"]);
+        assert!(!default_group_models(AgentKind::ClaudeCode, "https://proxy.example.com", &other, Some("models 403")).unwrap().is_empty());
+    }
+
+    #[test]
     fn models_new_on_the_account_are_added_and_nothing_the_group_holds_is_touched() {
         // Newest first, as the catalog lists them; the group was written before 5-2 existed.
         let cat = catalog(&["claude-code/claude-fable-5-2", "claude-code/claude-fable-5-1", "claude-code/claude-opus-5", "codex/gpt-5.6-sol", "claude-code/claude-fable-5-2"]);
@@ -1721,6 +1753,40 @@ exit @CODE@
             let seen: Value = serde_json::from_str(&fs::read_to_string(out.join("settings.json")).unwrap()).unwrap();
             assert_eq!(seen["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"], "claude-opus-5", "a name from the group that exists now");
             assert_eq!(count(&server.requests.lock().unwrap(), "POST", "/cli/v1/model-groups"), 1, "one attempt, then the list");
+        }
+
+        /// The account's own list cannot be read: a first launch stops with the reason and
+        /// creates nothing.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_first_launch_on_a_refused_model_list_stops_with_the_reason() {
+            let server = mock_server(false);
+            let sandbox = Sandbox::new(&server.base);
+            let _home = HomeGuard::set(&sandbox.dir);
+            let (bin, _) = stand_in(&sandbox, "claude", 0);
+            let _path = PathGuard::prepend(&bin);
+            *server.refuse_models.lock().unwrap() = true;
+
+            let refused = run(&sandbox.file, AgentKind::ClaudeCode, launch_args(&[])).await.unwrap_err().to_string();
+            assert!(refused.contains("models 403"), "{refused}");
+            assert_eq!(count(&server.requests.lock().unwrap(), "POST", "/cli/v1/model-groups"), 0);
+            assert_eq!(count(&server.requests.lock().unwrap(), "POST", "/cli/v1/keys"), 0);
+        }
+
+        /// With a group already there, the same refusal costs only the new models: the session
+        /// starts on the group as it is.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_refused_model_list_leaves_an_existing_group_alone() {
+            let server = mock_server(true);
+            let sandbox = Sandbox::new(&server.base);
+            let _home = HomeGuard::set(&sandbox.dir);
+            let (bin, out) = stand_in(&sandbox, "claude", 0);
+            let _path = PathGuard::prepend(&bin);
+            *server.refuse_models.lock().unwrap() = true;
+
+            assert_eq!(run(&sandbox.file, AgentKind::ClaudeCode, launch_args(&[])).await.unwrap(), Exit::Code(0));
+            let seen: Value = serde_json::from_str(&fs::read_to_string(out.join("settings.json")).unwrap()).unwrap();
+            assert_eq!(seen["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"], "claude-opus-5");
+            assert_eq!(count(&server.requests.lock().unwrap(), "PUT", "/cli/v1/model-groups"), 0, "the group is not touched");
         }
 
         /// A launch that died left a record nobody holds: the next launch — the same

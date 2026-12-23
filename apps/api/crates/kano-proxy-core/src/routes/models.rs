@@ -10,7 +10,7 @@ use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::auth::session::SessionUser;
 use crate::catalog::models::{list_models_for_user, ListModelsOptions};
@@ -30,11 +30,7 @@ async fn list(
         force: params.get("refresh").map(String::as_str) == Some("true"),
     };
     let catalog = list_models_for_user(&state, &session.user.id, opts).await;
-    let providers: Vec<Value> = catalog
-        .providers
-        .iter()
-        .map(|p| json!({ "provider": p.provider, "error": p.error }))
-        .collect();
+    let providers = catalog.provider_errors();
     Json(json!({ "object": "list", "data": catalog.models, "providers": providers })).into_response()
 }
 
@@ -47,6 +43,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::{header, Request, StatusCode};
     use http_body_util::BodyExt;
+    use serde_json::Value;
     use tower::ServiceExt;
 
     async fn body_json(response: Response) -> Value {

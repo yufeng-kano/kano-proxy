@@ -1,6 +1,6 @@
 [package]
 name = "kano-proxy-core"
-version = "5.0.0" # the product version the changelog reports; bump with the vX.Y.Z tag
+version = "5.1.0" # the product version the changelog reports; bump with the vX.Y.Z tag
 description = "kano-proxy server core: configuration, storage, crypto, HTTP composition (docs/rust-server.md)"
 edition.workspace = true
 rust-version.workspace = true
@@ -41,5 +41,6 @@ tower-http.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] } # a paused clock, for timeouts
 tokio-tungstenite.workspace = true
 tower.workspace = true

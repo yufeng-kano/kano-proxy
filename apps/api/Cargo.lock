@@ -1092,7 +1092,7 @@ dependencies = [
 
 [[package]]
 name = "kano-proxy-core"
-version = "5.0.0"
+version = "5.1.0"
 dependencies = [
  "aes-gcm",
  "anyhow",

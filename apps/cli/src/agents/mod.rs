@@ -355,7 +355,7 @@ pub async fn cmd_setup(file: &StateFile, kind: AgentKind, args: SetupArgs) -> Re
     let base_url = state.base_url.clone();
     let access = api::fresh_access_token(file).await?;
 
-    let catalog = api::list_models(&base_url, &access).await?;
+    let catalog = api::list_models(&base_url, &access).await?.models;
     // What is there now feeds the pickers: a rerun edits the current choices.
     let path = kind.config_path();
     let current_doc = Doc::load(kind.doc_kind(), &path)?;
@@ -904,6 +904,9 @@ mod tests {
         /// While set, `GET /g/claude-code/mcp` answers this status and body (unscripted: 404,
         /// a server that predates connectors).
         pub(crate) mcp_listing: StdArc<Mutex<Option<(u16, String)>>>,
+        /// While set, `GET /cli/v1/models` lists nothing and says the claude-code accounts were
+        /// refused.
+        pub(crate) refuse_models: StdArc<Mutex<bool>>,
     }
 
     pub(crate) fn mock_server(groups_initially_present: bool) -> MockServer {
@@ -923,6 +926,8 @@ mod tests {
         let signalling = signal_on_mint.clone();
         let mcp_listing: StdArc<Mutex<Option<(u16, String)>>> = StdArc::new(Mutex::new(None));
         let listing = mcp_listing.clone();
+        let refuse_models = StdArc::new(Mutex::new(false));
+        let refusing_models = refuse_models.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { break };
@@ -953,6 +958,9 @@ mod tests {
                 log.lock().unwrap().push((method.clone(), path.clone(), body.clone()));
                 let (status, json) = match (method.as_str(), path.as_str()) {
                     ("POST", "/cli/v1/token") => (200, json!({ "refresh_token": "kpr_next", "access_token": "acc.tok", "expires_in": 3600 }).to_string()),
+                    ("GET", "/cli/v1/models") if *refusing_models.lock().unwrap() => {
+                        (200, json!({ "data": [], "providers": [{ "provider": "claude-code", "error": "models 403" }] }).to_string())
+                    }
                     ("GET", "/cli/v1/models") => (200, json!({ "object": "list", "data": [
                         { "id": "claude-code/claude-opus-5", "provider": "claude-code", "upstream": "claude-opus-5", "display_name": "Opus", "available": true },
                         { "id": "claude-code/claude-sonnet-5", "provider": "claude-code", "upstream": "claude-sonnet-5", "display_name": "Sonnet", "available": true },
@@ -1028,7 +1036,7 @@ mod tests {
                 let _ = stream.flush();
             }
         });
-        MockServer { base, requests, revoke_status, refuse_mint, lose_group_race, signal_on_mint, mcp_listing }
+        MockServer { base, requests, revoke_status, refuse_mint, lose_group_race, signal_on_mint, mcp_listing, refuse_models }
     }
 
     pub(crate) struct Sandbox {
