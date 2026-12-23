@@ -424,14 +424,16 @@ async fn delete_device(State(state): State<AppState>, headers: HeaderMap) -> Res
     }
 }
 
-/// `GET /models` — the user's catalog, its `data` rows in the `GET /api/models` shape. What
-/// `agent setup` and `agent launch` pick from: the live list, so an unconnected provider
-/// contributes nothing and no id is ever invented.
+/// `GET /models` — the user's catalog, its `data` and `providers` in the `GET /api/models` shape.
+/// What `agent setup` and `agent launch` pick from: the live list, so an unconnected provider
+/// contributes nothing and no id is ever invented. `providers` carries each failed list's error,
+/// which is what lets `agent launch` say why it had no new model to add.
 async fn list_models(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(auth) = authenticate_device(&state, &headers).await else { return unauthorized() };
     let catalog =
         list_models_for_user(&state, &auth.claims.user_id, ListModelsOptions::default()).await;
-    Json(json!({ "data": catalog.models })).into_response()
+    let providers = catalog.provider_errors();
+    Json(json!({ "data": catalog.models, "providers": providers })).into_response()
 }
 
 /// `POST /keys` — mint an API key for this device (docs/cli.md § Keys and groups). The row is an
@@ -1276,5 +1278,24 @@ mod tests {
         let listed = body_json(send(&state, json_req("GET", "/cli/v1/models", None, &[("authorization", &auth_headers(&tokens))])).await).await;
         let ids: Vec<&str> = listed["data"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["my-mac/llama3.3:70b"]);
+    }
+
+    /// A provider whose list could not be read says why, which `agent launch` prints.
+    #[tokio::test]
+    async fn models_names_the_error_of_a_provider_that_could_not_be_listed() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let transport = MockTransport::new();
+        transport.respond_json(StatusCode::FORBIDDEN, json!({ "type": "error" }));
+        let state = test_state(pool, transport);
+        let user = insert_user(state.pool(), "refused@example.com").await;
+        let tokens = sign_in_device(&state, &user, "my-mac").await;
+        let credential = StoredCredential { access_token: "at".into(), ..Default::default() };
+        crate::db::test_support::insert_account(state.pool(), &user.id, "claude-code", &credential).await;
+
+        let listed = body_json(send(&state, json_req("GET", "/cli/v1/models", None, &[("authorization", &auth_headers(&tokens))])).await).await;
+        assert!(listed["data"].as_array().unwrap().is_empty());
+        let providers = listed["providers"].as_array().unwrap();
+        assert!(providers.contains(&json!({ "provider": "claude-code", "error": "models 403" })), "{providers:?}");
+        assert!(providers.contains(&json!({ "provider": "codex", "error": null })), "{providers:?}");
     }
 }

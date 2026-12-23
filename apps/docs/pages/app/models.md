@@ -41,7 +41,9 @@ A card with nothing to list reads **No models**. The usual reasons:
 - Codex, when none of its model lists can be read. Use the model id your ChatGPT plan offers, prefixed with `codex/`.
 - A custom endpoint with no models. Edit it on Providers: enter model ids, or let it load them automatically.
 
-If a provider's list fails to load, a warning with its error appears inside that provider's card. The other cards are not affected.
+If a provider's list fails to load, a warning with its error appears inside that provider's card. The other cards are not affected. With several accounts on a provider, the list comes from the first one that answers, so the warning means none of them did.
+
+`models 403` on Claude Code means Anthropic refused the account, for example because its organization does not allow signing in with a subscription. Check that account on Providers.
 
 **No models yet** across the whole page means nothing is connected. Choose **Connect a provider** to go to Providers.
 

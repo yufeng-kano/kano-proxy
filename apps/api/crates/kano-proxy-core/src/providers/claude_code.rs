@@ -361,7 +361,14 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             Err(e) => return ListedModels { models: Vec::new(), error: Some(e.to_string()) },
         };
         if !res.status.is_success() {
-            return ListedModels { models: Vec::new(), error: Some(format!("models {}", res.status.as_u16())) };
+            let status = res.status.as_u16();
+            // Why Anthropic refused goes to the server log only: the section's error is also what a
+            // teammate borrowing the account reads.
+            let body = res.json_value().await.unwrap_or_default();
+            let reason: String =
+                body.pointer("/error/message").and_then(Value::as_str).unwrap_or_default().chars().take(200).collect();
+            tracing::warn!(account_id = %acc.row.id, status, reason, "Claude model list refused");
+            return ListedModels { models: Vec::new(), error: Some(format!("models {status}")) };
         }
         let json = match res.json_value().await {
             Ok(json) => json,

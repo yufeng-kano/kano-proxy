@@ -56,6 +56,24 @@ pub struct CatalogModel {
     pub upstream: String,
 }
 
+/// `GET /cli/v1/models`: the live catalog, and why a provider lists nothing.
+#[derive(Debug, Deserialize)]
+pub struct Catalog {
+    #[serde(default, rename = "data")]
+    pub models: Vec<CatalogModel>,
+    /// Missing from a server older than the field.
+    #[serde(default)]
+    pub providers: Vec<ProviderStatus>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProviderStatus {
+    pub provider: String,
+    /// Why its model list could not be read; `None` when it could.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CreatedKey {
     pub id: String,
@@ -257,15 +275,9 @@ pub async fn delete_device(base_url: &str, access_token: &str) -> Result<bool> {
 }
 
 /// `GET /cli/v1/models` — what `agent setup` picks from. Live, never invented.
-pub async fn list_models(base_url: &str, access_token: &str) -> Result<Vec<CatalogModel>> {
-    #[derive(Deserialize)]
-    struct Wrapper {
-        #[serde(default)]
-        data: Vec<CatalogModel>,
-    }
+pub async fn list_models(base_url: &str, access_token: &str) -> Result<Catalog> {
     let url = format!("{base_url}/cli/v1/models");
-    let w: Wrapper = send_json(client().get(&url).bearer_auth(access_token), &url).await?;
-    Ok(w.data)
+    send_json(client().get(&url).bearer_auth(access_token), &url).await
 }
 
 pub async fn create_key(base_url: &str, access_token: &str, name: &str) -> Result<CreatedKey> {

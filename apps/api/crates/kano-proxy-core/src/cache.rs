@@ -78,6 +78,17 @@ impl moka::Expiry<String, Entry> for TtlExpiry {
     fn expire_after_create(&self, _key: &String, entry: &Entry, _now: std::time::Instant) -> Option<Duration> {
         Some(entry.ttl)
     }
+
+    /// An overwrite starts its own lifetime. moka's default keeps the replaced entry's expiry.
+    fn expire_after_update(
+        &self,
+        _key: &String,
+        entry: &Entry,
+        _now: std::time::Instant,
+        _remaining: Option<Duration>,
+    ) -> Option<Duration> {
+        Some(entry.ttl)
+    }
 }
 
 #[cfg(test)]
@@ -91,5 +102,17 @@ mod tests {
         assert_eq!(c.get("k").await.as_deref(), Some(&b"v"[..]));
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(c.get("k").await, None);
+    }
+
+    #[tokio::test]
+    async fn an_overwrite_lives_as_long_as_its_own_ttl() {
+        let c = Cache::new();
+        c.put_text("shortened", "old", Duration::from_secs(3600)).await;
+        c.put_text("shortened", "new", Duration::from_millis(50)).await;
+        c.put_text("extended", "old", Duration::from_millis(50)).await;
+        c.put_text("extended", "new", Duration::from_secs(3600)).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(c.get("shortened").await, None);
+        assert_eq!(c.get("extended").await.as_deref(), Some(&b"new"[..]));
     }
 }
