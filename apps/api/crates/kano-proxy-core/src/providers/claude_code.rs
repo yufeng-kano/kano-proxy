@@ -7,6 +7,7 @@
 //! through `cx.transport()`; SSE bodies are piped, never buffered.
 
 use std::borrow::Cow;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -27,7 +28,7 @@ use crate::proxy::openai_anthropic::{
     openai_to_anthropic_messages, AnthropicMessagesInput,
 };
 use crate::proxy::request_edits::{BILLING_HEADER_PREFIX, CLAUDE_CODE_LINES};
-use crate::upstream::{UpstreamRequest, UpstreamResponse};
+use crate::upstream::{TransportError, UpstreamRequest, UpstreamResponse};
 use crate::utils::reasoning::map_reasoning;
 use crate::AppState;
 
@@ -168,6 +169,10 @@ async fn refresh_claude(cx: &AppState, account: AcquiredAccount) -> AcquiredAcco
     )
     .await
 }
+
+/// How long the model list may take, so one slow account does not hold up the next one's turn
+/// (docs/providers.md § Catalog).
+const LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 
 const EFFORT_BETA: &str = "effort-2025-11-24";
 
@@ -356,21 +361,29 @@ impl ProviderAdapter for ClaudeCodeAdapter {
                 .header("anthropic-beta", "oauth-2025-04-20"),
             None,
         );
-        let res = match cx.transport().send(req).await {
-            Ok(res) => res,
+        // Headers and body together, and never the refresh above: a refresh cut short can lose the
+        // token it was just granted.
+        let fetched = tokio::time::timeout(LIST_MODELS_TIMEOUT, async {
+            let res = cx.transport().send(req).await?;
+            Ok::<_, TransportError>((res.status, res.json_value().await))
+        })
+        .await
+        .unwrap_or(Err(TransportError::Timeout));
+        let (status, body) = match fetched {
+            Ok(answer) => answer,
             Err(e) => return ListedModels { models: Vec::new(), error: Some(e.to_string()) },
         };
-        if !res.status.is_success() {
-            let status = res.status.as_u16();
+        if !status.is_success() {
+            let status = status.as_u16();
             // Why Anthropic refused goes to the server log only: the section's error is also what a
             // teammate borrowing the account reads.
-            let body = res.json_value().await.unwrap_or_default();
+            let body = body.unwrap_or_default();
             let reason: String =
                 body.pointer("/error/message").and_then(Value::as_str).unwrap_or_default().chars().take(200).collect();
             tracing::warn!(account_id = %acc.row.id, status, reason, "Claude model list refused");
             return ListedModels { models: Vec::new(), error: Some(format!("models {status}")) };
         }
-        let json = match res.json_value().await {
+        let json = match body {
             Ok(json) => json,
             Err(e) => return ListedModels { models: Vec::new(), error: Some(e.to_string()) },
         };
@@ -1296,6 +1309,23 @@ mod tests {
         let listed = ClaudeCodeAdapter.list_models(&cx, &account).await;
         assert!(listed.models.is_empty());
         assert_eq!(listed.error.as_deref(), Some("models 401"));
+    }
+
+    /// A refusal whose body never ends gives up instead of holding up every account after it.
+    #[tokio::test]
+    async fn list_models_gives_up_on_an_answer_that_stalls() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let transport = MockTransport::new();
+        transport.expect(|_| {
+            Ok(UpstreamResponse::new(StatusCode::FORBIDDEN, HeaderMap::new(), Box::pin(futures::stream::pending())))
+        });
+        let cx = test_state(pool.clone(), transport);
+        let account = account(&pool).await;
+        // Nothing below touches the database, so the clock can jump to the deadline.
+        tokio::time::pause();
+        let listed = ClaudeCodeAdapter.list_models(&cx, &account).await;
+        assert!(listed.models.is_empty());
+        assert_eq!(listed.error, Some(TransportError::Timeout.to_string()));
     }
 
     // ----------------------------------------------------------- refresh_if_needed

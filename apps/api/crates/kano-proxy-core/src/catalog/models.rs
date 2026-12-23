@@ -76,9 +76,10 @@ const MODELS_CACHE_TTL: Duration = Duration::from_secs(3600);
 /// upstream, short enough that the list is back soon after the upstream answers again.
 const MODELS_ERROR_CACHE_TTL: Duration = Duration::from_secs(60);
 
-/// Once the walk over a provider's accounts has run this long, no further account is asked: an
-/// upstream that hangs hangs for every account.
-const ACCOUNT_WALK_BUDGET: Duration = Duration::from_secs(10);
+/// Once the walk over a provider's accounts has run this long, no further account is asked. An
+/// adapter gives one list request 10 s, so a single account that times out still leaves the next
+/// one its turn, and an upstream that hangs for everyone is not asked once per account.
+const ACCOUNT_WALK_BUDGET: Duration = Duration::from_secs(15);
 
 /// The only error a borrower sees on a shared endpoint's section: no upstream text.
 pub const SHARED_MODELS_ERROR: &str = "models unavailable";
