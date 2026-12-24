@@ -110,6 +110,25 @@ Claude Code 平常會下載你在 claude.ai 帳號啟用的 skills，但設定�
 
 只想在某次 session 不載入，執行 `CLAUDE_CODE_SYNC_SKILLS=0 kano-proxy agent launch claude-code`。想在這台機器的所有 Claude Code session 都關掉，在 `~/.claude/settings.json` 設定 `"syncClaudeAiSkills": false`。
 
+## Claude in Chrome
+
+Claude Code 自己的 `--chrome` 需要用 claude.ai 登入的 session，設定了 proxy 的 key 之後就沒有作用。CLI（2.12 以上）可以改在 session 旁邊啟動 Claude in Chrome：
+
+```console
+$ kano-proxy agent launch claude-code --chrome
+```
+
+`--chrome` 要放在 `--` 前面。需要：
+
+- 安裝 [Claude in Chrome 擴充功能](https://code.claude.com/docs/en/chrome)，並開著 Chrome。
+- 這台機器的 Claude Code 已經登入，而且和擴充功能是同一個 claude.ai 帳號與組織。還沒登入的話，先不透過 proxy 執行一次 `claude`，再用 `/login` 登入。
+
+在 session 裡執行 `/mcp` 可以看到它，名稱是 `kano-chrome`。`/chrome` 管不到它。Claude 操作的是你平常用的瀏覽器，包含已登入的網站，讀到的內容會送給負責回答的模型。
+
+::: warning Anthropic 不支援這種用法
+Anthropic 的文件說明，Claude Code 使用 API key 時不能用 Chrome 整合。這個選項靠的是 Claude Code 沒有公開的功能，更新後可能失效。瀏覽器工具不能用時，請不透過 proxy 執行 `claude --chrome`。
+:::
+
 ## claude.ai connectors
 
 設定了 proxy 的 key 之後，Claude Code 不會載入你的 claude.ai connectors（Gmail、Google Drive，以及你在 claude.ai 連接的其他服務），也不能用 Remote Control。用 `kano-proxy agent launch claude-code` 啟動的 session 可以由 proxy 把 connectors 補回來：
@@ -135,4 +154,4 @@ Claude Code 平常會下載你在 claude.ai 帳號啟用的 skills，但設定�
 
 ## 查證來源
 
-Claude Code 文件，2026-09-04：[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)、[Gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol)、[Model configuration](https://code.claude.com/docs/en/model-config)。2026-11-08，fast mode 與 WebFetch 檢查：[Fast mode](https://code.claude.com/docs/en/fast-mode)、[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)。2026-11-13 以 Claude Code 2.1.322 驗證 `kano-proxy agent launch`，以及 `env` 區塊優先於 shell：在 `settings.json` 指向別的 gateway 的情況下，實際送出的是 launch 的端點、key 和模型。2026-12-24，claude.ai skills：[Skills synced from claude.ai](https://code.claude.com/docs/en/skills#skills-synced-from-claude-ai)，並以 Claude Code 2.1.358 對模擬的 Anthropic 伺服器驗證。
+Claude Code 文件，2026-09-04：[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)、[Gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol)、[Model configuration](https://code.claude.com/docs/en/model-config)。2026-11-08，fast mode 與 WebFetch 檢查：[Fast mode](https://code.claude.com/docs/en/fast-mode)、[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)。2026-11-13 以 Claude Code 2.1.322 驗證 `kano-proxy agent launch`，以及 `env` 區塊優先於 shell：在 `settings.json` 指向別的 gateway 的情況下，實際送出的是 launch 的端點、key 和模型。2026-12-24，claude.ai skills：[Skills synced from claude.ai](https://code.claude.com/docs/en/skills#skills-synced-from-claude-ai)，並以 Claude Code 2.1.358 對模擬的 Anthropic 伺服器驗證。2026-12-24，Claude in Chrome：[Use Claude Code with Chrome](https://code.claude.com/docs/en/chrome)，並以 Claude Code 2.1.358 對模擬的 Anthropic 伺服器驗證。
