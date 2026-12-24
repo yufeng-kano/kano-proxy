@@ -48,6 +48,14 @@ const CLAUDE_CLEARED: [&str; 12] = [
     "CLAUDE_CODE_USE_MANTLE",
     "CLAUDE_CODE_USE_ANTHROPIC_AWS",
 ];
+/// The MCP server `--chrome` adds. Not `claude-in-chrome`: Claude Code keeps that name for its
+/// own and drops a configured server that uses it, without a word. Nor plain `chrome`, which
+/// would take the place of a server the user configured under that name.
+const CHROME_SERVER: &str = "kano-chrome";
+/// Runs Claude Code as nothing but its Claude in Chrome MCP server, on the machine's claude.ai
+/// sign-in. Undocumented: the documented ways (`--chrome`, `CLAUDE_CODE_ENABLE_CFC`) are off
+/// in a session that has the launch's key (docs/cli.md § Command surface).
+const CHROME_FLAG: &str = "--claude-in-chrome-mcp";
 /// How long the agent gets to exit after the launch passed a stop signal on to it.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// A launch's own server calls are bounded: a dead network must not hold the terminal.
@@ -59,6 +67,8 @@ const UNMINTED_RECORD_AGE: Duration = Duration::from_secs(60);
 
 pub struct LaunchArgs {
     pub dry_run: bool,
+    /// Claude Code: bring Claude in Chrome, the user's own browser.
+    pub chrome: bool,
     /// Codex: the name it starts with (a model the group serves).
     pub model: Option<String>,
     /// Codex: low | medium | high | xhigh.
@@ -236,11 +246,16 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
         let rest = shown_args(&args.args.iter().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>());
         match &plan.agent {
             AgentPlan::ClaudeCode { .. } => {
-                println!("{shown} --settings {} {rest}", shown_arg(&dir.join("<launch-id>.settings.json").display().to_string()));
-                println!(
-                    "(+ --mcp-config {} in front when the group's MCP account has claude.ai connectors — read with the key, after it is minted)",
-                    shown_arg(&dir.join("<launch-id>.mcp.json").display().to_string())
-                );
+                let settings = shown_arg(&dir.join("<launch-id>.settings.json").display().to_string());
+                let mcp = shown_arg(&dir.join("<launch-id>.mcp.json").display().to_string());
+                if args.chrome {
+                    println!("{shown} --mcp-config {mcp} --settings {settings} {rest}");
+                    println!("(the MCP file also gets the claude.ai connectors of the group's MCP account — read with the key, after it is minted)");
+                    println!("\nThe MCP file:\n{}", serde_json::to_string_pretty(&mcp_config(&base_url, &group.slug, &[], KEY_PLACEHOLDER, Some(Path::new(&shown))))?);
+                } else {
+                    println!("{shown} --settings {settings} {rest}");
+                    println!("(+ --mcp-config {mcp} in front when the group's MCP account has claude.ai connectors — read with the key, after it is minted)");
+                }
                 println!("\nThe settings file:\n{}", serde_json::to_string_pretty(&plan.claude_settings(&base_url, KEY_PLACEHOLDER))?);
             }
             AgentPlan::Codex { model, effort, .. } => {
@@ -350,11 +365,17 @@ fn check_args(kind: AgentKind, args: &LaunchArgs) -> Result<()> {
             if has("--settings") {
                 bail!("--settings cannot be passed to a launched Claude Code: the launch passes its own, and two would fight");
             }
+            if has("--chrome") {
+                bail!("Claude Code turns its own --chrome off when it runs on the proxy's key — put the launch's before the `--`: `kano-proxy agent launch claude-code --chrome`");
+            }
             if has("--bg") || has("--background") {
                 bail!("a launched Claude Code cannot run in the background: its key is revoked when this command returns");
             }
         }
         AgentKind::Codex => {
+            if args.chrome {
+                bail!("--chrome is for claude-code");
+            }
             if let Some(effort) = args.effort.as_deref() {
                 if !EFFORTS.contains(&effort) {
                     bail!("--effort {effort}: use one of {}", EFFORTS.join(", "));
@@ -660,9 +681,25 @@ pub fn claude_settings(base_url: &str, slots: &[String], model: Option<&str>, sy
 /// The `--mcp-config` file for the group's claude.ai connectors (docs/mcp-connectors.md §
 /// `agent launch`): one HTTP server per connector, carrying the launch's key. Named the way
 /// Claude Code names its own `claude.ai <name>` connectors once normalized, so tool names and
-/// permission rules stay `mcp__claude_ai_<name>__…`.
-pub fn mcp_config(base_url: &str, slug: &str, servers: &[api::McpServer], key: &str) -> Value {
+/// permission rules stay `mcp__claude_ai_<name>__…`. `chrome` is
+/// the Claude Code executable that serves Claude in Chrome; it is kept off the launch's
+/// endpoint and key, since it signs in to claude.ai and has no use for them.
+pub fn mcp_config(base_url: &str, slug: &str, servers: &[api::McpServer], key: &str, chrome: Option<&Path>) -> Value {
     let mut entries = Map::new();
+    if let Some(program) = chrome {
+        let program = program.display().to_string();
+        // An npm install on Windows is a `.cmd` shim, which only a shell can start: by its name,
+        // since `cmd` splits a quoted path that has a space and a parenthesis in it.
+        let line = if program.to_lowercase().ends_with(".cmd") {
+            vec!["cmd", "/c", AgentKind::ClaudeCode.program(), CHROME_FLAG]
+        } else {
+            vec![program.as_str(), CHROME_FLAG]
+        };
+        entries.insert(
+            CHROME_SERVER.into(),
+            json!({ "type": "stdio", "command": line[0], "args": &line[1..], "env": { "ANTHROPIC_BASE_URL": "", "ANTHROPIC_AUTH_TOKEN": "" } }),
+        );
+    }
     for server in servers {
         let base: String = format!("claude_ai_{}", server.name)
             .chars()
@@ -686,35 +723,24 @@ pub fn mcp_config(base_url: &str, slug: &str, servers: &[api::McpServer], key: &
     json!({ "mcpServers": entries })
 }
 
-/// Reads the group's connectors and writes the launch's `--mcp-config` file when there are
-/// any. Connectors never block a launch: a failure is one line and the session starts without
-/// them; a server without the route, or a group without an MCP account, says nothing.
-async fn connectors_file(base_url: &str, record: &Record, key: &str) -> Option<PathBuf> {
-    let slug = AgentKind::ClaudeCode.group_slug();
-    let url = format!("{base_url}/g/{slug}/mcp");
+/// The group's claude.ai connectors. They never block a launch: a failure is one line and the
+/// session starts without them; a server without the route, or a group without an MCP
+/// account, says nothing.
+async fn connectors(base_url: &str, key: &str) -> Vec<api::McpServer> {
+    let url = format!("{base_url}/g/{}/mcp", AgentKind::ClaudeCode.group_slug());
     let listing = match api::list_group_mcp(&url, key).await {
         Ok(Some(listing)) => listing,
-        Ok(None) => return None,
+        Ok(None) => return Vec::new(),
         Err(e) => {
             say(format_args!("· no claude.ai connectors this session: {e:#}"));
-            return None;
+            return Vec::new();
         }
     };
-    if listing.servers.is_empty() {
-        return None;
+    if !listing.servers.is_empty() {
+        let from = listing.account.and_then(|a| a.label).map(|l| format!(" from {l}")).unwrap_or_default();
+        say(format_args!("✓ {} claude.ai connectors{from}", listing.servers.len()));
     }
-    let path = record.sibling("mcp.json");
-    let text = match serde_json::to_string_pretty(&mcp_config(base_url, slug, &listing.servers, key)) {
-        Ok(text) => format!("{text}\n"),
-        Err(_) => return None,
-    };
-    if let Err(e) = write_new_private(&path, text.as_bytes()) {
-        say(format_args!("· no claude.ai connectors this session: {e:#}"));
-        return None;
-    }
-    let from = listing.account.and_then(|a| a.label).map(|l| format!(" from {l}")).unwrap_or_default();
-    say(format_args!("✓ {} claude.ai connectors{from}", listing.servers.len()));
-    Some(path)
+    listing.servers
 }
 
 /// The model a launched Codex starts with: `--model`; else the one setup wrote on this
@@ -785,7 +811,11 @@ async fn start(
         AgentPlan::ClaudeCode { .. } => {
             // `--mcp-config` takes several values: `--settings` right behind it ends the list,
             // so an agent arg after them is never read as one more config file.
-            if let Some(path) = connectors_file(base_url, record, &key.key).await {
+            let servers = connectors(base_url, &key.key).await;
+            if args.chrome || !servers.is_empty() {
+                let path = record.sibling("mcp.json");
+                let config = mcp_config(base_url, kind.group_slug(), &servers, &key.key, args.chrome.then_some(program));
+                write_new_private(&path, format!("{}\n", serde_json::to_string_pretty(&config)?).as_bytes())?;
                 command.arg("--mcp-config").arg(&path);
             }
             let path = record.sibling("settings.json");
@@ -1435,6 +1465,7 @@ mod tests {
     fn arguments_that_would_fight_the_launch_are_refused_before_anything_is_minted() {
         let args = |model: Option<&str>, effort: Option<&str>, rest: &[&str]| LaunchArgs {
             dry_run: false,
+            chrome: false,
             model: model.map(str::to_string),
             effort: effort.map(str::to_string),
             args: rest.iter().map(OsString::from).collect(),
@@ -1443,6 +1474,9 @@ mod tests {
         assert!(check_args(AgentKind::ClaudeCode, &args(None, None, &["--settings", "x.json"])).is_err());
         assert!(check_args(AgentKind::ClaudeCode, &args(None, None, &["--settings={}"])).is_err());
         assert!(check_args(AgentKind::ClaudeCode, &args(None, None, &["--bg", "fix it"])).is_err(), "the key does not outlive the command");
+        assert!(check_args(AgentKind::ClaudeCode, &args(None, None, &["--chrome"])).unwrap_err().to_string().contains("claude-code --chrome"));
+        assert!(check_args(AgentKind::ClaudeCode, &LaunchArgs { chrome: true, ..args(None, None, &[]) }).is_ok());
+        assert!(check_args(AgentKind::Codex, &LaunchArgs { chrome: true, ..args(None, None, &[]) }).is_err());
         assert!(check_args(AgentKind::ClaudeCode, &args(None, None, &["--settings-sources", "user"])).is_ok(), "only the flag itself");
         assert!(check_args(AgentKind::ClaudeCode, &args(Some("claude-opus-5"), None, &[])).unwrap_err().to_string().contains("-- --model"));
         assert!(check_args(AgentKind::Codex, &args(Some("gpt-5.6-sol"), Some("high"), &["exec", "x"])).is_ok());
@@ -1509,7 +1543,7 @@ exit @CODE@
         }
 
         fn launch_args(rest: &[&str]) -> LaunchArgs {
-            LaunchArgs { dry_run: false, model: None, effort: None, args: rest.iter().map(OsString::from).collect() }
+            LaunchArgs { dry_run: false, chrome: false, model: None, effort: None, args: rest.iter().map(OsString::from).collect() }
         }
 
         fn lines(path: &Path) -> Vec<String> {
@@ -1584,6 +1618,48 @@ exit @CODE@
                 "headers": { "Authorization": format!("Bearer {SECRET}") },
             }));
             assert!(left_in(&launch_dir(&sandbox.file.path)).is_empty(), "the session's files are gone, the connectors file with them");
+        }
+
+        /// `--chrome` adds Claude in Chrome, beside the connectors or alone: the same Claude Code
+        /// executable as an MCP server, under a name Claude Code does not reserve, without the
+        /// launch's endpoint and key.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn chrome_brings_claude_in_chrome_as_an_mcp_server() {
+            let server = mock_server(true);
+            let sandbox = Sandbox::new(&server.base);
+            let _home = HomeGuard::set(&sandbox.dir);
+            let (bin, out) = stand_in(&sandbox, "claude", 0);
+            let _path = PathGuard::prepend(&bin);
+            for connectors in [false, true] {
+                if connectors {
+                    *server.mcp_listing.lock().unwrap() =
+                        Some((200, json!({ "account": { "id": "acc_1", "label": "me@example.com" }, "servers": [{ "id": "mcpsrv_a", "name": "Gmail" }] }).to_string()));
+                }
+                let args = LaunchArgs { chrome: true, ..launch_args(&["hi"]) };
+                assert_eq!(run(&sandbox.file, AgentKind::ClaudeCode, args).await.unwrap(), Exit::Code(0));
+                let argv = lines(&out.join("argv"));
+                assert_eq!((argv[0].as_str(), argv[2].as_str(), argv[4].as_str()), ("--mcp-config", "--settings", "hi"), "{argv:?}");
+                let config: Value = serde_json::from_str(&fs::read_to_string(out.join("mcp.json")).unwrap()).unwrap();
+                let servers = config["mcpServers"].as_object().unwrap();
+                assert_eq!(servers.len(), 1 + usize::from(connectors), "{servers:?}");
+                assert_eq!(
+                    servers["kano-chrome"],
+                    json!({
+                        "type": "stdio",
+                        "command": bin.join("claude"),
+                        "args": ["--claude-in-chrome-mcp"],
+                        "env": { "ANTHROPIC_BASE_URL": "", "ANTHROPIC_AUTH_TOKEN": "" },
+                    })
+                );
+                assert!(left_in(&launch_dir(&sandbox.file.path)).is_empty());
+            }
+        }
+
+        #[test]
+        fn a_cmd_shim_serves_chrome_through_cmd_by_its_name() {
+            let config = mcp_config("https://p.example", "claude-code", &[], "k", Some(Path::new(r"C:\Program Files (x86)\nodejs\claude.CMD")));
+            let entry = &config["mcpServers"]["kano-chrome"];
+            assert_eq!((&entry["command"], &entry["args"]), (&json!("cmd"), &json!(["/c", "claude", "--claude-in-chrome-mcp"])));
         }
 
         /// Connectors never block a launch: a refusal (an account that needs a new sign-in)

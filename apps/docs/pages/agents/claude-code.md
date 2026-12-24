@@ -110,6 +110,27 @@ Run `/skills` in the session to see them, under `claude.ai sync`. Claude Code do
 
 To start one session without them, run `CLAUDE_CODE_SYNC_SKILLS=0 kano-proxy agent launch claude-code`. To turn them off in every Claude Code session on the machine, set `"syncClaudeAiSkills": false` in `~/.claude/settings.json`.
 
+## Claude in Chrome
+
+Claude Code's own `--chrome` needs a session signed in to claude.ai, so it does nothing once the proxy's key is in place. The CLI (2.12 or later) can start Claude in Chrome beside the session instead:
+
+```console
+$ kano-proxy agent launch claude-code --chrome
+```
+
+`--chrome` goes before any `--`. It needs:
+
+- The [Claude in Chrome extension](https://code.claude.com/docs/en/chrome), with Chrome running.
+- Claude Code signed in on that machine with the same claude.ai account and organization as the extension. If it is not, run `claude` once without the proxy and use `/login`.
+
+Run `/mcp` in the session: the server is called `kano-chrome`. `/chrome` does not manage it. Claude works in your real browser with the sites you are signed in to, and what it reads there goes to whichever model answers.
+
+If your account has Chrome connected on more than one computer, Claude uses the one picked last. Ask it to list the connected browsers and switch when that is the wrong one.
+
+::: warning Not supported by Anthropic
+Anthropic lists Chrome integration as unavailable when Claude Code uses an API key. This option relies on an undocumented part of Claude Code, and an update can break it. If the browser tools stop working, run `claude --chrome` without the proxy.
+:::
+
 ## claude.ai connectors
 
 With the proxy's key in place, Claude Code does not load your claude.ai connectors (Gmail, Google Drive and the others you connected on claude.ai), and Remote Control is not available. The proxy can bring the connectors back for sessions started with `kano-proxy agent launch claude-code`:
@@ -135,4 +156,4 @@ The account's token stays on the server. Connector calls are not model requests:
 
 ## Checked against
 
-Claude Code documentation, 2026-09-04: [Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect), [Gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol), [Model configuration](https://code.claude.com/docs/en/model-config). 2026-11-08, for fast mode and the WebFetch check: [Fast mode](https://code.claude.com/docs/en/fast-mode), [Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect). Claude Code 2.1.322, 2026-11-13, for `kano-proxy agent launch` and for the `env` block taking precedence over the shell: with a `settings.json` that named another gateway, the launch's endpoint, key and model were the ones sent. 2026-12-24, for claude.ai skills: [Skills synced from claude.ai](https://code.claude.com/docs/en/skills#skills-synced-from-claude-ai), and Claude Code 2.1.358 against a mocked Anthropic.
+Claude Code documentation, 2026-09-04: [Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect), [Gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol), [Model configuration](https://code.claude.com/docs/en/model-config). 2026-11-08, for fast mode and the WebFetch check: [Fast mode](https://code.claude.com/docs/en/fast-mode), [Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect). Claude Code 2.1.322, 2026-11-13, for `kano-proxy agent launch` and for the `env` block taking precedence over the shell: with a `settings.json` that named another gateway, the launch's endpoint, key and model were the ones sent. 2026-12-24, for claude.ai skills: [Skills synced from claude.ai](https://code.claude.com/docs/en/skills#skills-synced-from-claude-ai), and Claude Code 2.1.358 against a mocked Anthropic. 2026-12-24, for Claude in Chrome: [Use Claude Code with Chrome](https://code.claude.com/docs/en/chrome), and Claude Code 2.1.358 against a mocked Anthropic.

@@ -51,6 +51,7 @@ After minting its key, a Claude Code launch reads `GET <base>/g/claude-code/mcp`
 - `account: null`, or a server without the route (`404`) → nothing is written and nothing is printed.
 - Any other failure (`mcp_reauth_required`, the network) → one dim line naming it, and the session starts without connectors. Connectors never block a launch.
 - `--mcp-config` may be passed again by the user; Claude Code merges every file given. `--strict-mcp-config` still loads these, since they come in through `--mcp-config`.
+- `agent launch claude-code --chrome` puts its `kano-chrome` server in the same file, which is then written with or without connectors ([cli.md](./cli.md) § Command surface). It is a local process and has nothing to do with the proxy's connector routes.
 - `agent setup` does not write connectors: its configuration is persistent and the list changes on claude.ai; that is a later step if wanted.
 
 ## Web UI

@@ -186,6 +186,9 @@ enum AgentCommand {
         /// Print the group, the key name and the command line; create, mint and start nothing
         #[arg(long)]
         dry_run: bool,
+        /// claude-code: let it use your own Chrome (needs the Claude in Chrome extension and Claude Code signed in to the same claude.ai account)
+        #[arg(long)]
+        chrome: bool,
         /// codex: the model it starts with, a name the group serves (default: the one setup wrote here, else your first codex model)
         #[arg(long)]
         model: Option<String>,
@@ -237,8 +240,8 @@ async fn main() {
                 .await
             }
             AgentCommand::List => agents::cmd_list(&file),
-            AgentCommand::Launch { agent, dry_run, model, effort, args } => {
-                agents::launch::cmd_launch(&file, agent, agents::launch::LaunchArgs { dry_run, model, effort, args }).await
+            AgentCommand::Launch { agent, dry_run, chrome, model, effort, args } => {
+                agents::launch::cmd_launch(&file, agent, agents::launch::LaunchArgs { dry_run, chrome, model, effort, args }).await
             }
         },
     };
