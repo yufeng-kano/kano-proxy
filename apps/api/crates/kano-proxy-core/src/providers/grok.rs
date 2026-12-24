@@ -95,6 +95,7 @@ fn affinity_from_headers(headers: &HeaderMap) -> AffinityIds {
         conv_id: header_str(headers, "x-grok-conv-id").map(str::to_string),
         session_id: header_str(headers, "x-grok-session-id").map(str::to_string),
         turn_idx: header_str(headers, "x-grok-turn-idx").map(str::to_string),
+        client_session: None,
     }
 }
 

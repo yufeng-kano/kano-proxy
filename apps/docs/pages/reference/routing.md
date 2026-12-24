@@ -11,7 +11,7 @@ Every request ends up on one account of one provider. The model id decides the p
 
 On the shared base URLs, `/openai/v1` and `/anthropic`, the model id is `provider/model`. It is split at the first `/`:
 
-- The part before it is a built-in provider (`claude-code`, `codex`, `grok`, `antigravity`), or the prefix of one of your custom endpoints or CLI providers.
+- The part before it is a built-in provider (`claude-code`, `codex`, `grok`, `antigravity`, `opencode-go`), or the prefix of one of your custom endpoints or CLI providers.
 - The rest is passed to that provider as its model id.
 
 An id without a `/`, or with a prefix you do not have, is rejected with `400 invalid_model`.
@@ -47,6 +47,7 @@ When a provider answers with an error, the proxy decides whether to try the next
 |------------------|-----------------------------|----------------|
 | `401`, `403` (sign-in or permission), `402` (billing) | Paused for 5 minutes | Yes |
 | `429` (rate limit) | Paused until the provider's reset time when it can be read from the response or the usage windows, otherwise 5 minutes, never more than 7 days | Yes |
+| `403` or `429` from OpenCode Go about one model, such as a region setting or that model's own rate limit | Nothing. Its other models keep working | Yes. The last candidate's answer is returned as is |
 | `520`, `522`, `524` (the provider's own edge timed out) | Skipped for this request only. The third time within 10 minutes pauses it for 30 seconds | Yes |
 | `529` (provider overloaded) | Never paused. Retried once on the same account after about a second | Yes, if the retry also fails. The last candidate's `529` is returned as is |
 | No response headers within the timeout (3 minutes by default) | Skipped for this request only | Yes |

@@ -21,7 +21,7 @@ The list is live. It comes from the accounts and endpoints you connected on [Pro
 
 Each provider gets its own card, in this order:
 
-1. The built-in providers: Claude Code, Codex, Grok, Antigravity.
+1. The built-in providers: Claude Code, Codex, Grok, Antigravity, OpenCode Go.
 2. Each custom endpoint you added.
 3. Each local model server connected through the [CLI](/cli/local-models).
 

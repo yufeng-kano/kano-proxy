@@ -3,7 +3,7 @@
 //! accounts).
 //!
 //! Three things live here and nowhere else: the account list with its computed status dot,
-//! the OAuth login start/complete handlers for the four builtin providers, and the pool's
+//! the OAuth login start/complete handlers for the builtin providers, and the pool's
 //! routing-strategy write. Every upstream call goes through `cx.transport()`; a decrypted
 //! credential never leaves this module.
 
@@ -48,8 +48,10 @@ use crate::providers::antigravity::bootstrap_antigravity_project;
 use crate::providers::claude_code::{FABLE_MODEL_PREFIX, FABLE_QUOTA_SCOPE};
 use crate::providers::codex_usage::{fetch_codex_usage_json, usage_payload_value};
 use crate::providers::identity::{
-    codex_identity, fetch_antigravity_identity, fetch_claude_identity, fetch_grok_identity, pick_account_label,
+    codex_identity, fetch_antigravity_identity, fetch_claude_identity, fetch_grok_identity, fetch_opencode_identity,
+    pick_account_label,
 };
+use crate::providers::opencode_go;
 use crate::providers::registry::get_adapter;
 use crate::providers::types::{DynAdapter, UsageWindow};
 use crate::providers::usage_refresh::fetch_and_persist_usage;
@@ -218,9 +220,12 @@ fn looks_unauthorized(error: &str) -> bool {
 /// upstream identity, then whatever the row was bound with.
 fn display_label(row: &AccountRow, meta: Option<&Map<String, Value>>) -> String {
     let from_meta = |key: &str| meta.and_then(|m| m.get(key)).and_then(Value::as_str).filter(|s| !s.is_empty());
-    row.custom_label
-        .as_deref()
-        .filter(|s| !s.is_empty())
+    let custom = row.custom_label.as_deref().filter(|s| !s.is_empty());
+    // One OpenCode login can hold several workspaces, each its own subscription.
+    if let (None, Some(email), Some(org)) = (custom, from_meta("email"), from_meta("org_name")) {
+        return format!("{email} ({org})");
+    }
+    custom
         .or_else(|| from_meta("email"))
         .or_else(|| from_meta("display_name"))
         .or_else(|| from_meta("username"))
@@ -875,6 +880,7 @@ async fn login(
         ProviderId::Codex => codex_login(&state).await,
         ProviderId::Antigravity => antigravity_login(&state),
         ProviderId::Grok => grok_login(&state).await,
+        ProviderId::OpencodeGo => opencode_go_login(&state).await,
     };
     let (mut payload, fields) = match started {
         Ok(started) => started,
@@ -964,7 +970,7 @@ async fn codex_login(state: &AppState) -> Started {
 }
 
 fn antigravity_login(state: &AppState) -> Started {
-    // Unlike the other three, this provider ships with no built-in client: it needs an OAuth
+    // Unlike the others, this provider ships with no built-in client: it needs an OAuth
     // client *secret*, which is never committed here (docs/auth.md § Antigravity). Refuse
     // plainly instead of starting a flow that cannot finish.
     let Some((client_id, _)) = antigravity_oauth_client(state) else {
@@ -1010,6 +1016,52 @@ async fn grok_login(state: &AppState) -> Started {
         "verification_uri": device.get("verification_uri").cloned().unwrap_or(Value::Null),
         "verification_uri_complete": device.get("verification_uri_complete").cloned().unwrap_or(Value::Null),
         "interval": device.get("interval").cloned().unwrap_or(json!(5)),
+    });
+    Ok((payload, fields))
+}
+
+async fn opencode_go_login(state: &AppState) -> Started {
+    let client_id = opencode_go::client_id(state);
+    // `supports_org_scope` lets the user pick the workspace on the approval page.
+    let request = UpstreamRequest::post(opencode_go::DEVICE_CODE_URL)
+        .header("accept", "application/json")
+        .header("user-agent", opencode_go::USER_AGENT)
+        .json(&json!({ "client_id": client_id, "supports_org_scope": true }));
+    let response = match state.transport().send(request).await {
+        Ok(response) => response,
+        Err(e) => return Err((StatusCode::BAD_GATEWAY, format!("device code failed: {e}"))),
+    };
+    if !response.status.is_success() {
+        let status = response.status;
+        let detail = failure_detail(status, &response.text().await.unwrap_or_default());
+        return Err((StatusCode::BAD_GATEWAY, format!("device code failed: {detail}")));
+    }
+    let device = response.json_value().await.unwrap_or(Value::Null);
+    let text = |key: &str| device.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let missing = |field: &str| (StatusCode::BAD_GATEWAY, format!("device code response missing {field}"));
+    let device_code = text("device_code").ok_or_else(|| missing("device_code"))?;
+    let user_code = text("user_code").ok_or_else(|| missing("user_code"))?;
+    let page = text("verification_uri_complete").ok_or_else(|| missing("verification_uri_complete"))?;
+    // The user's browser is sent here, so nothing but OpenCode's own site will do. The address may
+    // be relative to the console.
+    let page = url::Url::parse(opencode_go::CONSOLE_BASE)
+        .and_then(|console| console.join(page))
+        .ok()
+        .filter(|url| {
+            url.scheme() == "https"
+                && url.host_str() == Some("opencode.ai")
+                && url.port().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+        .ok_or((StatusCode::BAD_GATEWAY, "device code response names an approval page outside opencode.ai".to_string()))?;
+    let interval = device.get("interval").and_then(Value::as_u64).filter(|seconds| *seconds > 0).unwrap_or(5);
+    let payload = json!({ "client_id": client_id, "device_code": device_code });
+    let fields = json!({
+        "user_code": user_code,
+        "verification_uri": page.as_str(),
+        "verification_uri_complete": page.as_str(),
+        "interval": interval,
     });
     Ok((payload, fields))
 }
@@ -1140,12 +1192,23 @@ async fn reconnect_account(
         },
     };
     if let Some((new, old)) = mismatch {
+        // Two workspaces of one login differ by id alone; their labels say which is which.
+        let (new, old) = match row.label.as_deref() {
+            Some(stored) if new_email.is_some() && new_email == old_email && stored != label => (label.as_str(), stored),
+            _ => (new, old),
+        };
         return error(
             StatusCode::CONFLICT,
             &format!(
                 "Signed in as {new}, but this row is {old}. Sign in with {old}, or use Add account for a different account."
             ),
         );
+    }
+
+    // Every OpenCode Go request names its workspace, so a sign-in that did not say which one it is
+    // for cannot stand in for the one stored here.
+    if provider == ProviderId::OpencodeGo && old_external.is_some() && external_account_id.is_none() {
+        return error(StatusCode::BAD_GATEWAY, "OpenCode did not say which workspace this sign-in is for. Try again.");
     }
 
     // New keys win, but a key the login did not return (or returned as null) keeps its stored
@@ -1192,6 +1255,7 @@ async fn login_complete(
         ProviderId::Codex => codex_complete(&state, &session, &login_id).await,
         ProviderId::Antigravity => antigravity_complete(&state, &session, &login_id, &raw).await,
         ProviderId::Grok => grok_complete(&state, &session, &login_id).await,
+        ProviderId::OpencodeGo => opencode_go_complete(&state, &session, &login_id).await,
     }
 }
 
@@ -1432,6 +1496,65 @@ async fn grok_complete(state: &AppState, session: &SessionUser, login_id: &str) 
     };
     let meta = json!({ "email": identity.email, "display_name": identity.display_name });
     let bound = BoundAccount { credential, label, external_account_id: None, meta };
+    finish_login(state, &session.user.id, provider, &state_row, bound).await
+}
+
+async fn opencode_go_complete(state: &AppState, session: &SessionUser, login_id: &str) -> Response {
+    let provider = ProviderId::OpencodeGo;
+    let Some(state_row) = load_pending_login(state, &session.user.id, provider, login_id, None).await else {
+        return expired_login();
+    };
+    let pending: Value = serde_json::from_str(&state_row.payload_json).unwrap_or(Value::Null);
+    let request = UpstreamRequest::post(opencode_go::TOKEN_URL)
+        .header("accept", "application/json")
+        .header("user-agent", opencode_go::USER_AGENT)
+        .json(&json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "device_code": pending["device_code"],
+            "client_id": pending["client_id"],
+        }));
+    let response = match state.transport().send(request).await {
+        Ok(response) => response,
+        Err(e) => return error(StatusCode::BAD_REQUEST, &format!("OpenCode device token failed: {e}")),
+    };
+    let status = response.status;
+    let text = response.text().await.unwrap_or_default();
+    let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let device_error = answer.get("error").and_then(Value::as_str);
+    match device_error {
+        Some(code @ ("authorization_pending" | "slow_down")) => return error(StatusCode::BAD_REQUEST, code),
+        // Final: the same code can never be approved, so the pending login goes with it.
+        Some(code @ ("access_denied" | "expired_token")) => {
+            let _ = delete_state(state.pool(), &state_row.id).await;
+            return error(StatusCode::BAD_REQUEST, code);
+        }
+        _ => {}
+    }
+    if !status.is_success() {
+        let detail = failure_detail(status, device_error.unwrap_or(&text));
+        return error(StatusCode::BAD_REQUEST, &format!("OpenCode device token failed: {detail}"));
+    }
+    let org_id = answer.get("org_id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    let Ok(tokens) = serde_json::from_value::<OAuthTokens>(answer) else {
+        return error(StatusCode::BAD_REQUEST, "complete failed");
+    };
+    let identity = fetch_opencode_identity(state, &tokens.access_token, org_id).await;
+    let label = match (&identity.email, &identity.org_name) {
+        (Some(email), Some(org)) => format!("{email} ({org})"),
+        (email, org) => pick_account_label(email.as_deref(), org.as_deref(), "opencode-go"),
+    };
+    let credential = StoredCredential {
+        access_token: tokens.access_token.clone(),
+        refresh_token: tokens.refresh_token.clone(),
+        expires_at: expiry_from_tokens(&tokens, state.now_ms()),
+        issued_at: Some(iso_from_ms(state.now_ms())),
+        account_id: identity.org_id.clone(),
+        client_id: pending["client_id"].as_str().map(str::to_string),
+        email: identity.email.clone(),
+        ..Default::default()
+    };
+    let meta = json!({ "email": identity.email, "org_name": identity.org_name });
+    let bound = BoundAccount { credential, label, external_account_id: identity.org_id.as_deref(), meta };
     finish_login(state, &session.user.id, provider, &state_row, bound).await
 }
 
@@ -3771,6 +3894,196 @@ mod tests {
         let url = url::Url::parse(json["authorization_url"].as_str().unwrap()).unwrap();
         let oauth_state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
         (json["login_id"].as_str().unwrap().to_string(), oauth_state)
+    }
+
+    // ------------------------------------------------------------- OpenCode Go device OAuth
+
+    fn device_answer(page: &str) -> Value {
+        json!({ "device_code": "device-code", "user_code": "ABCD-EFGH", "verification_uri_complete": page, "expires_in": 600, "interval": 5 })
+    }
+
+    /// The token answer and the two identity reads an OpenCode Go completion makes.
+    fn stub_opencode_login(transport: &Arc<MockTransport>, tokens: Value, orgs: Value) {
+        transport.respond_json(StatusCode::OK, tokens);
+        transport.respond_json(StatusCode::OK, json!({ "id": "user_1", "email": "me@example.com" }));
+        transport.respond_json(StatusCode::OK, orgs);
+    }
+
+    async fn start_opencode_login(state: &AppState, transport: &Arc<MockTransport>, cookie: &str, body: Option<Value>) -> String {
+        transport.respond_json(StatusCode::OK, device_answer("/console/device?code=ABCD-EFGH"));
+        let res = call(state, request("POST", "/api/providers/opencode-go/login", Some(cookie), body)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        body_json(res).await["login_id"].as_str().unwrap().to_string()
+    }
+
+    async fn complete_opencode(state: &AppState, cookie: &str, login_id: &str) -> Response {
+        call(state, request("POST", &format!("/api/providers/opencode-go/login/{login_id}/complete"), Some(cookie), None)).await
+    }
+
+    #[tokio::test]
+    async fn opencode_go_login_asks_for_a_workspace_and_sends_the_browser_to_opencode_only() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let transport = MockTransport::new();
+        let state = test_state(pool.clone(), transport.clone());
+        let (_, cookie) = signed_in(&state, "user_1@example.com").await;
+        let start = || async { call(&state, request("POST", "/api/providers/opencode-go/login", Some(&cookie), None)).await };
+
+        transport.respond_json(StatusCode::OK, device_answer("/console/device?code=ABCD-EFGH"));
+        let res = start().await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let json = body_json(res).await;
+        assert_eq!(json["user_code"], "ABCD-EFGH");
+        assert_eq!(json["verification_uri_complete"], "https://opencode.ai/console/device?code=ABCD-EFGH");
+        assert_eq!(json["interval"], 5);
+        let sent = &transport.requests()[0];
+        assert_eq!(sent.url, "https://opencode.ai/console/auth/device/code");
+        assert_eq!(sent.json(), json!({ "client_id": "opencode-cli", "supports_org_scope": true }));
+        assert_eq!(count(&pool, "oauth_login_states").await, 1);
+
+        for page in ["https://evil.example/device", "http://opencode.ai/device", "//evil.example", "https://x@opencode.ai/", "javascript:alert(1)", ""] {
+            transport.respond_json(StatusCode::OK, device_answer(page));
+            assert_eq!(start().await.status(), StatusCode::BAD_GATEWAY, "{page:?} is refused");
+        }
+        assert_eq!(count(&pool, "oauth_login_states").await, 1, "a refused start leaves nothing pending");
+    }
+
+    #[tokio::test]
+    async fn opencode_go_complete_waits_then_binds_the_workspace_the_token_names() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let transport = MockTransport::new();
+        let state = test_state(pool.clone(), transport.clone());
+        let (user, cookie) = signed_in(&state, "user_1@example.com").await;
+        let login_id = start_opencode_login(&state, &transport, &cookie, None).await;
+
+        for code in ["authorization_pending", "slow_down"] {
+            transport.respond_json(StatusCode::BAD_REQUEST, json!({ "error": code }));
+            let res = complete_opencode(&state, &cookie, &login_id).await;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(body_json(res).await, json!({ "error": code }));
+        }
+        assert_eq!(
+            transport.requests()[1].json(),
+            json!({ "grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": "device-code", "client_id": "opencode-cli" })
+        );
+
+        stub_opencode_login(
+            &transport,
+            json!({ "access_token": "at", "refresh_token": "rt", "expires_in": 3600, "org_id": "wrk_b" }),
+            json!([{ "id": "wrk_a", "name": "Alpha" }, { "id": "wrk_b", "name": "Beta" }]),
+        );
+        let res = complete_opencode(&state, &cookie, &login_id).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(body_json(res).await["label"], "me@example.com (Beta)");
+        let row = &list_accounts(&pool, &user.id, "opencode-go").await.unwrap()[0];
+        assert_eq!(row.external_account_id.as_deref(), Some("wrk_b"));
+        assert_eq!(
+            serde_json::from_str::<Value>(row.account_meta_json.as_deref().unwrap()).unwrap(),
+            json!({ "email": "me@example.com", "org_name": "Beta" })
+        );
+        let credential: StoredCredential =
+            crate::crypto::token_crypto::decrypt_json(Some(TEST_TOKEN_KEY), &row.encrypted_payload).unwrap();
+        assert_eq!((credential.access_token.as_str(), credential.refresh_token.as_deref()), ("at", Some("rt")));
+        assert_eq!((credential.account_id.as_deref(), credential.client_id.as_deref()), (Some("wrk_b"), Some("opencode-cli")));
+        assert!(credential.issued_at.is_some() && credential.expires_at.is_some());
+        assert_eq!(count(&pool, "oauth_login_states").await, 0);
+    }
+
+    /// The tokens are spent the moment they are granted, so a failed identity read still binds them;
+    /// with no workspace named, the first by name is taken.
+    #[tokio::test]
+    async fn opencode_go_complete_binds_without_a_named_workspace_or_an_identity() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let transport = MockTransport::new();
+        let state = test_state(pool.clone(), transport.clone());
+        let (_, cookie) = signed_in(&state, "user_1@example.com").await;
+        let tokens = json!({ "access_token": "at", "refresh_token": "rt", "expires_in": 3600 });
+
+        let login_id = start_opencode_login(&state, &transport, &cookie, None).await;
+        stub_opencode_login(&transport, tokens.clone(), json!([{ "id": "wrk_z", "name": "Zeta" }, { "id": "wrk_a", "name": "Alpha" }]));
+        assert_eq!(body_json(complete_opencode(&state, &cookie, &login_id).await).await["label"], "me@example.com (Alpha)");
+
+        let login_id = start_opencode_login(&state, &transport, &cookie, None).await;
+        transport.respond_json(StatusCode::OK, tokens);
+        for _ in 0..2 {
+            transport.respond_json(StatusCode::INTERNAL_SERVER_ERROR, json!({}));
+        }
+        let res = complete_opencode(&state, &cookie, &login_id).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(body_json(res).await["label"], "opencode-go");
+    }
+
+    #[tokio::test]
+    async fn opencode_go_complete_drops_a_login_that_can_never_be_approved() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let transport = MockTransport::new();
+        let state = test_state(pool.clone(), transport.clone());
+        let (_, cookie) = signed_in(&state, "user_1@example.com").await;
+        for code in ["access_denied", "expired_token"] {
+            let login_id = start_opencode_login(&state, &transport, &cookie, None).await;
+            transport.respond_json(StatusCode::BAD_REQUEST, json!({ "error": code }));
+            assert_eq!(body_json(complete_opencode(&state, &cookie, &login_id).await).await, json!({ "error": code }));
+            assert_eq!(count(&pool, "oauth_login_states").await, 0);
+            // The next poll says so without asking upstream again.
+            let asked = transport.requests().len();
+            assert_eq!(body_json(complete_opencode(&state, &cookie, &login_id).await).await, json!({ "error": "login expired; start again" }));
+            assert_eq!(transport.requests().len(), asked);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_opencode_go_reconnect_to_another_workspace_is_409_and_names_both() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let transport = MockTransport::new();
+        let state = test_state(pool.clone(), transport.clone());
+        let (user, cookie) = signed_in(&state, "user_1@example.com").await;
+        seed_account(&pool, &user.id, "acc_go", "opencode-go", 7, json!({ "email": "me@example.com", "org_name": "Alpha" })).await;
+        sqlx::query("UPDATE upstream_accounts SET external_account_id = 'wrk_a', label = 'me@example.com (Alpha)' WHERE id = 'acc_go'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let login_id = start_opencode_login(&state, &transport, &cookie, Some(json!({ "account_id": "acc_go" }))).await;
+        stub_opencode_login(
+            &transport,
+            json!({ "access_token": "at", "refresh_token": "rt", "expires_in": 3600, "org_id": "wrk_b" }),
+            json!([{ "id": "wrk_a", "name": "Alpha" }, { "id": "wrk_b", "name": "Beta" }]),
+        );
+        let res = complete_opencode(&state, &cookie, &login_id).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        assert!(body_json(res).await["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Signed in as me@example.com (Beta), but this row is me@example.com (Alpha)."));
+    }
+
+    #[tokio::test]
+    async fn an_opencode_go_reconnect_that_names_no_workspace_leaves_the_row_as_it_was() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let transport = MockTransport::new();
+        let state = test_state(pool.clone(), transport.clone());
+        let (user, cookie) = signed_in(&state, "user_1@example.com").await;
+        seed_account(&pool, &user.id, "acc_go", "opencode-go", 7, json!({ "email": "me@example.com" })).await;
+        sqlx::query("UPDATE upstream_accounts SET external_account_id = 'wrk_a' WHERE id = 'acc_go'").execute(&pool).await.unwrap();
+        let before = stored_row(&pool, &user.id, "acc_go").await;
+        let login_id = start_opencode_login(&state, &transport, &cookie, Some(json!({ "account_id": "acc_go" }))).await;
+        stub_opencode_login(&transport, json!({ "access_token": "at", "refresh_token": "rt", "expires_in": 3600 }), json!([]));
+        assert_eq!(complete_opencode(&state, &cookie, &login_id).await.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(stored_row(&pool, &user.id, "acc_go").await, before);
+    }
+
+    #[tokio::test]
+    async fn two_opencode_go_workspaces_of_one_login_are_listed_apart() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let transport = MockTransport::new();
+        let state = test_state(pool.clone(), transport.clone());
+        let (user, cookie) = signed_in(&state, "user_1@example.com").await;
+        for (id, priority, org) in [("acc_a", 2, "Alpha"), ("acc_b", 1, "Beta")] {
+            seed_account(&pool, &user.id, id, "opencode-go", priority, json!({ "email": "me@example.com", "org_name": org })).await;
+            transport.respond_json(StatusCode::OK, json!({ "usage": { "rolling": { "status": "ok", "percent": 1 } } }));
+        }
+        set_account_custom_label(&pool, &user.id, "acc_b", Some("Work")).await.unwrap();
+        let json = body_json(call(&state, request("GET", "/api/providers/opencode-go/accounts", Some(&cookie), None)).await).await;
+        assert_eq!(json["accounts"][0]["label"], "me@example.com (Alpha)");
+        assert_eq!(json["accounts"][1]["label"], "Work", "the user's own name still comes first");
     }
 
     /// The token exchange and the profile read a Claude Code completion makes.

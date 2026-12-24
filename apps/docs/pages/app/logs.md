@@ -52,7 +52,7 @@ Click a row to open **Request detail**. It shows every field of the row, plus:
 - **Provider** and **Alias**: the provider, and the group model name the client sent, if any.
 - The account's id under its name, which still identifies an account you removed.
 - **Upstream status**: the last HTTP status the provider returned. A streamed response always logs `200` in **Status** once it starts, so this is where the provider's real error shows.
-- **Type**: **OAuth** for a subscription account (Claude Code, Codex, Grok, Antigravity), **API** for a custom endpoint or local model.
+- **Type**: **OAuth** for a subscription account (Claude Code, Codex, Grok, Antigravity, OpenCode Go), **API** for a custom endpoint or local model.
 - **Error**: the error code, if any.
 
 The key's id and secret are never shown.

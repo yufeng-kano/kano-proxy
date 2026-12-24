@@ -28,7 +28,7 @@ kano-proxy/
             auth/        # sessions, Google OIDC, the usage notice, API keys, provider OAuth
             routes/      # every HTTP surface: the LLM bases, the admin API, /cli/v1
             proxy/       # protocol conversion, SSE handling, dispatch and the candidate walk
-            providers/   # claude-code, codex, grok, antigravity, the two BYO adapters and the CLI tunnel adapter
+            providers/   # claude-code, codex, grok, antigravity, opencode-go, the two BYO adapters and the CLI tunnel adapter
             routing/     # candidates -> facts -> strategy -> feedback: who to try, in what order
             pool/        # acquire, bench, sign-in state, credential persistence, the pool-extension contract
             tunnel/      # the in-process registry and WebSocket half of the CLI tunnel

@@ -21,7 +21,7 @@ Models 列出你現在可以呼叫的每一個模型 id，依來源供應商分�
 
 卡片的順序是：
 
-1. 內建供應商：Claude Code、Codex、Grok、Antigravity。
+1. 內建供應商：Claude Code、Codex、Grok、Antigravity、OpenCode Go。
 2. 你新增的每個自訂端點。
 3. 透過 [CLI](/zh-TW/cli/local-models) 連上的每個本機模型伺服器。
 

@@ -37,10 +37,10 @@ mod tests {
     use sqlx::PgPool;
 
     /// How many migrations of each history the deployed release has applied: core through 0014
-    /// and the Teams and App connect history through cloud_0006. Raise both when a release that
+    /// and the Teams and App connect history through cloud_0007. Raise both when a release that
     /// adds a migration ships; until then the test below runs that migration as the next upgrade.
     const DEPLOYED_CORE: usize = 14;
-    const DEPLOYED_SERVER: usize = 6;
+    const DEPLOYED_SERVER: usize = 7;
     /// The (table, column) pairs the pending migrations add, which rows are compared without.
     /// Empty while nothing is pending.
     const ADDED_COLUMNS: &[(&str, &str)] = &[];
@@ -49,12 +49,17 @@ mod tests {
     const ADDED_CONSTRAINTS: &[&str] = &[];
     /// Tables whose rows the pending migrations rewrite on purpose: the generic row comparison
     /// leaves them out and the test asserts exactly what each one must hold instead. Empty while
-    /// nothing is pending. cloud_0007 empties the four retired billing tables, which stay.
-    const REWRITTEN_TABLES: &[&str] = &["cloud_checkouts", "cloud_payment_events", "cloud_requests", "cloud_subscriptions"];
+    /// nothing is pending. Core 0015 renames a custom endpoint called `opencode-go` wherever its
+    /// slug is a key.
+    const REWRITTEN_TABLES: &[&str] =
+        &["custom_providers", "model_group_models", "provider_settings", "request_logs", "upstream_accounts"];
     /// The tables the pending migrations create, which the comparison leaves out along with their
     /// constraints and indexes; the test asserts each one's own shape after the upgrade. Empty
     /// while nothing is pending.
     const ADDED_TABLES: &[&str] = &[];
+    /// The billing tables cloud_0007 emptied. Nothing writes them, so a deployed database holds no
+    /// row in any of them.
+    const RETIRED_TABLES: &[&str] = &["cloud_checkouts", "cloud_payment_events", "cloud_requests", "cloud_subscriptions"];
 
     /// Every constraint in `public` but NOT NULL, as Postgres prints it (table, name, definition).
     async fn constraint_defs(pool: &PgPool) -> Vec<String> {
@@ -206,18 +211,18 @@ mod tests {
 
     /// docs/testing.md § Schema upgrades: a fresh database proves nothing about a deployed one.
     /// Start from the schema the deployed release runs, holding synthetic rows in every table of
-    /// both histories, the retired billing tables included, then upgrade the way the binary does —
-    /// core first, then the Teams and App connect history — and check the rows, their
-    /// relationships and the behaviour that rides on them:
-    /// - the retired billing tables stay and are empty, and every other row is unchanged;
+    /// both histories a release still writes, then upgrade the way the binary does — core first,
+    /// then the Teams and App connect history — and check the rows, their relationships and the
+    /// behaviour that rides on them:
+    /// - a custom endpoint called `opencode-go` moves to `opencode-go-custom` with its account,
+    ///   settings and group target, leaving the name to the builtin; every other row is unchanged;
     /// - a team member's pool walk hands them the lent row with the owner's per-account switches,
     ///   and a borrower's settings write reaches no lent row while the owner's does;
     /// - a sign-in refusal recorded on a lent row shows on it without taking it out of the pool;
     /// - the cascades from core rows (`users`, `api_keys`, `upstream_accounts`) still reach the
     ///   team and connect rows that name them, and only those;
     /// - the team limit kinds stay what the CHECK admits;
-    /// - a user the billing ledger kept from being deleted can be deleted, and the cascade takes
-    ///   exactly their rows;
+    /// - a user can be deleted, and the cascade takes exactly their rows;
     /// - a restart finds neither history pending.
     #[tokio::test]
     async fn upgrading_the_deployed_schema_keeps_existing_rows_and_relationships() {
@@ -232,17 +237,20 @@ mod tests {
         }
         seed_account(&pool, "acct_lent", "owner", "claude-code", "seat", 2, "2026-10-01T00:00:00.000Z").await;
         seed_account(&pool, "acct_gw", "owner", "team-gw", "gateway", 1, "2026-10-02T00:00:00.000Z").await;
+        seed_account(&pool, "acct_go", "owner", "opencode-go", "go gateway", 1, "2026-10-02T00:00:00.000Z").await;
         seed_account(&pool, "acct_own", "member", "claude-code", "mine", 1, "2026-10-04T00:00:00.000Z").await;
         sqlx::raw_sql(
             "UPDATE upstream_accounts SET strip_claude_code_line = TRUE, bench_until = '2020-01-01T00:05:00.000Z', bench_reason = '401' WHERE id = 'acct_lent';
              UPDATE upstream_accounts SET strip_fast_mode = TRUE WHERE id = 'acct_own';
              INSERT INTO custom_providers (id, user_id, slug, name, format, base_url, count_tokens_url, created_at, updated_at)
                VALUES ('cp_1', 'owner', 'team-gw', 'Gateway', 'anthropic', 'https://gateway.example.test', NULL, '2026-10-02T00:00:00.000Z', '2026-10-02T00:00:00.000Z'),
-                      ('cp_2', 'owner', 'team-oa', 'OpenAI GW', 'openai', 'https://oa.example.test/v1', 'https://oa.example.test/count', '2026-10-02T00:00:00.000Z', '2026-10-02T00:00:00.000Z');
-             INSERT INTO provider_settings (user_id, provider, strategy, updated_at) VALUES ('late', 'grok', 'ordered', '2026-10-07T00:00:00.000Z');
+                      ('cp_2', 'owner', 'team-oa', 'OpenAI GW', 'openai', 'https://oa.example.test/v1', 'https://oa.example.test/count', '2026-10-02T00:00:00.000Z', '2026-10-02T00:00:00.000Z'),
+                      ('cp_3', 'owner', 'opencode-go', 'My Go', 'openai', 'https://go.example.test/v1', NULL, '2026-10-02T00:00:00.000Z', '2026-10-02T00:00:00.000Z');
+             INSERT INTO provider_settings (user_id, provider, strategy, updated_at) VALUES ('late', 'grok', 'ordered', '2026-10-07T00:00:00.000Z'), ('owner', 'opencode-go', 'ordered', '2026-10-07T00:00:00.000Z');
              INSERT INTO model_groups (id, user_id, name, slug, strategy, created_at, updated_at) VALUES ('mgrp_1', 'owner', 'Claude Code', 'claude-code', 'ordered', '2026-10-03T00:00:00.000Z', '2026-10-03T00:00:00.000Z');
              INSERT INTO model_group_models (id, user_id, group_id, name, targets_json, created_at, updated_at)
-               VALUES ('mgm_1', 'owner', 'mgrp_1', 'sonnet', '[\"claude-code/claude-sonnet-4\"]', '2026-10-03T00:00:00.000Z', '2026-10-03T00:00:00.000Z');
+               VALUES ('mgm_1', 'owner', 'mgrp_1', 'sonnet', '[\"claude-code/claude-sonnet-4\"]', '2026-10-03T00:00:00.000Z', '2026-10-03T00:00:00.000Z'),
+                      ('mgm_2', 'owner', 'mgrp_1', 'kimi', '[\"opencode-go/kimi-k3\"]', '2026-10-03T00:00:00.000Z', '2026-10-03T00:00:00.000Z');
              INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES ('sess_1', 'member', '2026-12-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');
              INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, created_at) VALUES ('key_1', 'member', 'Laptop', 'sk-kano-proxy-abcdef', 'hash_1', '2026-10-01T00:00:00.000Z');
              INSERT INTO cli_devices (id, user_id, name, refresh_token_hash, created_at) VALUES ('dev_1', 'late', 'my-mac', 'rt_hash', '2026-10-01T00:00:00.000Z');
@@ -258,16 +266,13 @@ mod tests {
                VALUES ('ols_1', 'account', 'owner', 'claude-code', '{}', '2026-10-01T00:10:00.000Z', '2026-10-01T00:00:00.000Z');
              INSERT INTO usage_snapshots (id, account_id, fetched_at, payload_json) VALUES ('snap_1', 'acct_own', '2026-10-04T00:00:00.000Z', '{}');
              INSERT INTO request_logs (id, user_id, api_key_id, provider, model, account_id, status_code, latency_ms, created_at, api_key_name, account_label)
-               VALUES ('log_1', 'member', 'key_1', 'claude-code', 'claude-sonnet-4', 'acct_lent', 200, 1200, '2026-10-05T00:00:00.000Z', 'Laptop', 'seat');
+               VALUES ('log_1', 'member', 'key_1', 'claude-code', 'claude-sonnet-4', 'acct_lent', 200, 1200, '2026-10-05T00:00:00.000Z', 'Laptop', 'seat'),
+                      ('log_2', 'owner', NULL, 'opencode-go', 'opencode-go/kimi-k3', 'acct_go', 200, 900, '2026-10-05T00:00:00.000Z', NULL, 'go gateway');
              INSERT INTO mcp_connector_use (id, user_id, api_key_id, api_key_name, device_id, device_name, account_id, server_id, server_name, calls, first_used_at, last_used_at)
                VALUES ('mcpuse_1', 'late', 'key_launch', 'claude-code-launch@my-mac', 'dev_1', 'my-mac', 'acct_x', 'mcpsrv_gmail', 'Gmail', 3, '2026-10-06T00:00:00.000Z', '2026-10-06T00:00:00.000Z');
              INSERT INTO cloud_connect_keys (user_id, client_id, api_key_id, created_at) VALUES ('member', 'client_placeholder', 'key_1', 1);
              INSERT INTO cloud_connect_codes (code_hash, user_id, client_id, redirect_uri, code_challenge, created_at, expires_at)
                VALUES ('code_hash_1', 'member', 'client_placeholder', 'https://app.example.test/cb', 'challenge', 1, 2);
-             INSERT INTO cloud_subscriptions (user_id, subscription_id, status, period_start, period_end, request_limit, updated_at) VALUES ('owner', 'subscription_1', 'active', 1, 2, 10, 1);
-             INSERT INTO cloud_requests (id, user_id, subscription_id, period_start, state, created_at) VALUES ('req_1', 'member', NULL, 1, 'consumed', 1);
-             INSERT INTO cloud_checkouts (id, user_id, price_id, created_at) VALUES ('checkout_1', 'owner', 'price_1', 1);
-             INSERT INTO cloud_payment_events (id, event_type, processed_at) VALUES ('event_1', 'event', 1);
              INSERT INTO cloud_teams (id, owner_user_id, name, created_at) VALUES ('t1', 'owner', 'Kano', 1);
              INSERT INTO cloud_team_members (team_id, user_id, role, joined_at) VALUES ('t1', 'owner', 'owner', 1), ('t1', 'member', 'member', 1);
              INSERT INTO cloud_team_invites (id, team_id, email, created_at, expires_at) VALUES ('inv_1', 't1', 'late@example.test', 1, 2);
@@ -288,22 +293,27 @@ mod tests {
         .execute(&pool)
         .await
         .expect("existing data");
-        // On the deployed schema the billing ledger, whose foreign keys to `users` do not
-        // cascade, keeps a user who ever sent a model request from being deleted.
-        sqlx::query("DELETE FROM users WHERE id = 'member'").execute(&pool).await.expect_err("cloud_requests does not cascade, so a user with ledger rows stays");
         let before = Before::take(&pool).await;
         let empty: Vec<&String> = before.rows.iter().filter(|(_, rows)| rows.is_empty()).map(|(table, _)| table).collect();
-        assert!(empty.is_empty(), "every table holds an existing row before the upgrade: {empty:?}");
+        assert_eq!(empty, RETIRED_TABLES.to_vec(), "every table a release still writes holds an existing row before the upgrade");
 
         let applied_core = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("core upgrade");
         let applied_server = migrate(&pool, SERVER_MIGRATIONS_TABLE, SERVER_MIGRATIONS).await.expect("server upgrade");
         let pending = |history: &[Migration], deployed: usize| history[deployed..].iter().map(|m| m.name).collect::<Vec<_>>();
         assert_eq!(applied_core, pending(CORE_MIGRATIONS, DEPLOYED_CORE));
         assert_eq!(applied_server, pending(SERVER_MIGRATIONS, DEPLOYED_SERVER));
-        // Nothing above wrote, so this is the upgrade alone: the retired billing tables are still
-        // there and hold nothing, and every other row is as it was.
-        let emptied = REWRITTEN_TABLES.iter().map(|table| (table.to_string(), Vec::new())).collect();
-        before.assert_only_added_columns(&pool, &[applied_core, applied_server].concat(), emptied).await;
+        // Nothing above wrote, so this is the upgrade alone: the slug reads `opencode-go-custom`
+        // wherever it was `opencode-go`, and every other row and value is as it was.
+        let renamed = REWRITTEN_TABLES
+            .iter()
+            .map(|table| {
+                let rows = serde_json::to_string(&before.rows[*table]).expect("rows");
+                let expected = rows.replace("opencode-go", "opencode-go-custom");
+                assert_ne!(rows, expected, "{table} holds a row to rename");
+                (table.to_string(), serde_json::from_str(&expected).expect("rows"))
+            })
+            .collect();
+        before.assert_only_added_columns(&pool, &[applied_core, applied_server].concat(), renamed).await;
         let access: Vec<String> = sqlx::query_scalar("SELECT access FROM cloud_team_shares ORDER BY account_id").fetch_all(&pool).await.expect("access");
         assert_eq!(access, ["restricted"; 3], "every share keeps its access");
         assert!(migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("restart").is_empty());
@@ -312,6 +322,10 @@ mod tests {
         // The current build against the upgraded database: the core's candidate path with the
         // team extension composed in, as the binary does.
         let state = team_pool_state(pool.clone());
+        let own_go = resolve_candidates(&state, "owner", "opencode-go-custom/kimi-k3").await.expect("candidates").expect("resolves").candidates;
+        assert_eq!(own_go.iter().map(|c| c.account.id.as_str()).collect::<Vec<_>>(), ["acct_go"], "the owner's endpoint answers under its new slug");
+        let builtin_go = resolve_candidates(&state, "owner", "opencode-go/kimi-k3").await.expect("candidates").expect("resolves").candidates;
+        assert!(builtin_go.is_empty(), "the old name is the builtin's, with no account bound yet");
         let walk = || async {
             resolve_candidates(&state, "member", "claude-code/claude-sonnet-4")
                 .await
@@ -415,16 +429,15 @@ mod tests {
         assert_eq!(count("SELECT COUNT(*) FROM cloud_team_pool_order").await, 0, "a pool order goes with its account");
         assert_eq!(count("SELECT COUNT(*) FROM cloud_team_limits").await, 7, "limits outlive the account; retention sweeps them");
         sqlx::query("DELETE FROM users WHERE id = 'late'").execute(&pool).await.expect("delete user");
-        assert_eq!(count("SELECT COUNT(*) FROM provider_settings").await, 0, "a deleted user's settings go with them");
+        assert_eq!(count("SELECT COUNT(*) FROM provider_settings WHERE user_id = 'late'").await, 0, "a deleted user's settings go with them");
         assert_eq!(count("SELECT COUNT(*) FROM mcp_connector_use").await, 0, "and their connector record");
         assert_eq!(count("SELECT COUNT(*) FROM cloud_team_invites").await, 1, "an invite is addressed by email, not by user");
 
-        // With the billing ledger emptied, the member the deployed schema could not delete goes,
-        // and takes exactly their own rows: membership, the limits on them (and the ledger under
+        // The member goes, and takes exactly their own rows: membership, the limits on them (and the ledger under
         // those limits), their session and their connect code. A reservation they made under the
         // owner's cap stays with that cap (its member column is no foreign key), and their request
         // log stays, as every log row outlives its user.
-        sqlx::query("DELETE FROM users WHERE id = 'member'").execute(&pool).await.expect("a user whose ledger rows are gone can be deleted");
+        sqlx::query("DELETE FROM users WHERE id = 'member'").execute(&pool).await.expect("a user can be deleted");
         assert_eq!(count("SELECT COUNT(*) FROM cloud_team_members").await, 1, "the member's membership goes");
         let limits: Vec<String> = sqlx::query_scalar("SELECT id FROM cloud_team_limits ORDER BY id").fetch_all(&pool).await.expect("limits");
         assert_eq!(limits, ["l9"], "the limits on the member go; the owner's cap stays");
@@ -432,7 +445,7 @@ mod tests {
         assert_eq!(ledger, ["r3"], "the ledger under the member's limits goes with them");
         assert_eq!(count("SELECT COUNT(*) FROM sessions").await, 0, "and their session");
         assert_eq!(count("SELECT COUNT(*) FROM cloud_connect_codes").await, 0, "and their connect code");
-        assert_eq!(count("SELECT COUNT(*) FROM request_logs").await, 1, "request logs outlive their user");
+        assert_eq!(count("SELECT COUNT(*) FROM request_logs WHERE user_id = 'member'").await, 1, "request logs outlive their user");
         // The owner goes too, and the team with them.
         sqlx::query("DELETE FROM users WHERE id = 'owner'").execute(&pool).await.expect("the owner can be deleted");
         for table in ["cloud_teams", "cloud_team_members", "cloud_team_invites", "cloud_team_shares", "cloud_team_limits", "cloud_team_requests", "upstream_accounts", "users"] {
@@ -542,7 +555,7 @@ mod tests {
         // The binary's order: the core history first, then this one.
         let core = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("core upgrade");
         assert_eq!(core, CORE_MIGRATIONS[PUBLIC_RELEASE_CORE..].iter().map(|m| m.name).collect::<Vec<_>>());
-        assert_eq!(core, ["0013_group_mcp_account", "0014_launch_keys_and_connector_use"]);
+        assert_eq!(core, ["0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug"]);
         let server = migrate(&pool, SERVER_MIGRATIONS_TABLE, SERVER_MIGRATIONS).await.expect("first start of the second history");
         assert_eq!(server, SERVER_MIGRATIONS.iter().map(|m| m.name).collect::<Vec<_>>());
 

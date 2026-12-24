@@ -1879,6 +1879,37 @@ pub(crate) mod tests {
         assert_eq!(logs(&state).await[0].upstream_status, Some(200));
     }
 
+    /// The answer the walk moved on from is upstream's own, so it beats a 503 when the later
+    /// candidate cannot be tried. Once one is benched there is a time to wait for instead.
+    #[tokio::test]
+    async fn a_529_moved_on_from_comes_back_when_nothing_later_answers() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let state = test_state(pool, MockTransport::new());
+        let user = insert_user(state.pool(), "overload-held@example.com").await;
+        seed_accounts(state.pool(), &user.id, "grok", &["acc_1", "acc_2"]).await;
+        let overloaded = || Reply::Text(StatusCode::from_u16(529).unwrap(), "overloaded");
+
+        let adapter = ScriptedAdapter::new(
+            "grok",
+            vec![overloaded(), overloaded(), Reply::Json(StatusCode::TOO_MANY_REQUESTS, json!({ "error": { "message": "limited" } }))],
+        );
+        let res = dispatch_chat_completions(&state, chat_opts(&state, &user.id, adapter, "grok", false).await).await;
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(res.headers().contains_key("retry-after"));
+
+        sqlx::query("UPDATE upstream_accounts SET bench_until = NULL, encrypted_payload = CASE id WHEN 'acc_2' THEN 'unreadable' ELSE encrypted_payload END")
+            .execute(state.pool())
+            .await
+            .unwrap();
+        let adapter = ScriptedAdapter::new("grok", vec![overloaded(), overloaded()]);
+        let res = dispatch_chat_completions(&state, chat_opts(&state, &user.id, adapter.clone(), "grok", false).await).await;
+        assert_eq!(res.status().as_u16(), 529);
+        assert_eq!(adapter.calls(), ["acc_1", "acc_1"]);
+        let rows = logs(&state).await;
+        let held = rows.iter().find(|row| row.upstream_status == Some(529)).expect("the held answer is logged");
+        assert_eq!(held.account_id.as_deref(), Some("acc_1"));
+    }
+
     // -------------------------------------------------------------------------------
     // Exhaustion and terminal errors
     // -------------------------------------------------------------------------------

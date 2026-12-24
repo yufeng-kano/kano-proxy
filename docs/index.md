@@ -1,6 +1,6 @@
 # kano-proxy documentation
 
-Multi-tenant **subscription account-pool** proxy: OpenAI-compatible and Anthropic Messages APIs, with per-user OAuth pools for Claude Code / Codex / Grok / Antigravity that a team can share. Self-hosted: one Rust server and a PostgreSQL database, run with docker compose.
+Multi-tenant **subscription account-pool** proxy: OpenAI-compatible and Anthropic Messages APIs, with per-user OAuth pools for Claude Code / Codex / Grok / Antigravity / OpenCode Go that a team can share. Self-hosted: one Rust server and a PostgreSQL database, run with docker compose.
 
 ## Docs map
 
@@ -39,7 +39,7 @@ Each app owns its own manifest, lockfile and build; nothing language-specific si
 
 ## Product one-liner
 
-Users sign in with Google, bind their own subscription accounts (Claude Code / Codex / Grok / Antigravity) or bring their own OpenAI-/Anthropic-compatible endpoint (custom base URL + API key), issue API keys, and call **any bound provider** through either format:
+Users sign in with Google, bind their own subscription accounts (Claude Code / Codex / Grok / Antigravity / OpenCode Go) or bring their own OpenAI-/Anthropic-compatible endpoint (custom base URL + API key), issue API keys, and call **any bound provider** through either format:
 
 - `https://<your-domain>/openai/v1` — Chat Completions, Responses (the Codex CLI's wire), Models, and Audio Transcriptions  
 - `https://<your-domain>/anthropic` — Messages API (`/v1/messages`)

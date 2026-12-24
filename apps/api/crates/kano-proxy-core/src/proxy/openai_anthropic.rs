@@ -182,7 +182,7 @@ pub struct AnthropicToOpenAiChat {
 }
 
 /// Text of a string or text-part content; other parts contribute nothing.
-fn content_to_text(content: Option<&Value>) -> String {
+pub(crate) fn content_to_text(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(parts)) => parts

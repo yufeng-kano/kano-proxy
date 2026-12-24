@@ -103,6 +103,7 @@ pub fn test_config() -> CoreConfig {
         claude_code_oauth_client_id: None,
         codex_oauth_client_id: None,
         grok_oauth_client_id: None,
+        opencode_oauth_client_id: None,
         antigravity_oauth_client_id: None,
         antigravity_oauth_client_secret: None,
         antigravity_client_version: None,

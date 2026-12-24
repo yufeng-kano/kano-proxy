@@ -6,6 +6,7 @@
 //! |---|---|
 //! | 401/403 (auth), 402 (billing) | bench 300s |
 //! | 429 (rate limit) | bench until the upstream reset when derivable — reset headers, else the earliest exhausted window's `resets_at`, else 300s; capped at 7 days |
+//! | 403/429 marked [`MODEL_REFUSAL_HEADER`] | no bench; request-local exclusion while another candidate remains, else passthrough |
 //! | 520/522/524 (upstream edge failed/timed out before first byte) | request-local exclusion; the third fresh strike benches 30s |
 //! | 529 (upstream overloaded) | no bench; one same-account retry, then request-local exclusion while another candidate remains, else passthrough |
 //! | anything else non-2xx | no bench — passthrough / in-stream error, unchanged |
@@ -73,6 +74,11 @@ fn earliest_exhausted_window_reset_ms(account: &AccountRow, scope: Option<&str>,
 /// § Antigravity). Set by an adapter on the response it hands back; no upstream ever sends it,
 /// so this cannot change what the other providers already do.
 pub const RATELIMIT_RESET_HINT_HEADER: &str = "x-kano-ratelimit-reset";
+
+/// Proxy-internal mark for a `403`/`429` that is about the model asked for and not about the
+/// account, set by an adapter whose one credential fronts models from many vendors
+/// (docs/providers.md § OpenCode Go "Refusals"). The walk reads and removes it.
+pub const MODEL_REFUSAL_HEADER: &str = "x-kano-model-refusal";
 
 fn reset_hint_header_ms(headers: &HeaderMap) -> Option<i64> {
     headers.get(RATELIMIT_RESET_HINT_HEADER)?.to_str().ok()?.trim().parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v as i64)

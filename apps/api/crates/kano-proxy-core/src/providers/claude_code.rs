@@ -16,7 +16,7 @@ use http::{header, HeaderMap, StatusCode};
 use serde_json::{json, Map, Value};
 
 use crate::pool::{AcquiredAccount, StoredCredential};
-use crate::providers::refresh::{refresh_oauth_credential, RefreshError};
+use crate::providers::refresh::{refresh_lead_ms, refresh_oauth_credential, RefreshError};
 use crate::providers::types::{
     AdapterError, CallExtras, ChatCompletionRequest, DynAdapter, FetchedUsage, ListedModels, ProviderAdapter, UpstreamModel,
     UsageWindow,
@@ -88,20 +88,6 @@ fn client_id(cx: &AppState) -> String {
 /// (`refresh_expires_at`).
 const REFRESH_LEAD_MS: i64 = 4 * 60 * 60 * 1000;
 
-/// The lead for one credential: [`REFRESH_LEAD_MS`], but never more than half the token's own
-/// life. A lead as long as the life would make every freshly granted token due at once, and
-/// every request would refresh. The life is only known for a token this build was granted
-/// (`issued_at`); one from before it gets the plain lead, and its replacement carries the stamp.
-fn refresh_lead_ms(credential: &StoredCredential, expires_ms: i64) -> i64 {
-    let life = credential
-        .issued_at
-        .as_deref()
-        .and_then(crate::db::accounts::parse_iso_ms)
-        .map(|issued| expires_ms - issued)
-        .filter(|life| *life > 0);
-    life.map_or(REFRESH_LEAD_MS, |life| REFRESH_LEAD_MS.min(life / 2))
-}
-
 /// `refreshOAuthCredential` with the Claude expiry rule: refresh within [`REFRESH_LEAD_MS`] of
 /// expiry, or when the stored expiry is missing/unparseable, and only when there is a refresh
 /// token at all.
@@ -120,7 +106,7 @@ async fn refresh_claude(cx: &AppState, account: AcquiredAccount) -> AcquiredAcco
                 .as_deref()
                 .and_then(crate::db::accounts::parse_iso_ms)
                 .unwrap_or(0);
-            exp == 0 || exp - refresh_lead_ms(credential, exp) <= now
+            exp == 0 || exp - refresh_lead_ms(credential, exp, REFRESH_LEAD_MS) <= now
         },
         move |credential: &StoredCredential| {
             let credential = credential.clone();
@@ -1437,18 +1423,18 @@ mod tests {
             expires_at: Some(iso(now - issued_ago_ms + 3_600_000)),
             ..granted.credential.clone()
         };
-        assert_eq!(refresh_lead_ms(&aged(0), now + 3_600_000), 1_800_000);
+        assert_eq!(refresh_lead_ms(&aged(0), now + 3_600_000, REFRESH_LEAD_MS), 1_800_000);
         let due = |credential: &StoredCredential| {
             let exp = crate::db::accounts::parse_iso_ms(credential.expires_at.as_deref().unwrap()).unwrap();
-            exp - refresh_lead_ms(credential, exp) <= now
+            exp - refresh_lead_ms(credential, exp, REFRESH_LEAD_MS) <= now
         };
         assert!(!due(&aged(20 * 60_000)));
         assert!(due(&aged(31 * 60_000)), "past the halfway point it is");
         // An eight-hour grant gets the whole lead, and a credential with no stamp the plain one.
         let eight_hours = StoredCredential { issued_at: Some(iso(now)), ..granted.credential.clone() };
-        assert_eq!(refresh_lead_ms(&eight_hours, now + 8 * 3_600_000), REFRESH_LEAD_MS);
+        assert_eq!(refresh_lead_ms(&eight_hours, now + 8 * 3_600_000, REFRESH_LEAD_MS), REFRESH_LEAD_MS);
         let unstamped = StoredCredential { issued_at: None, ..granted.credential.clone() };
-        assert_eq!(refresh_lead_ms(&unstamped, now + 3_600_000), REFRESH_LEAD_MS);
+        assert_eq!(refresh_lead_ms(&unstamped, now + 3_600_000, REFRESH_LEAD_MS), REFRESH_LEAD_MS);
     }
 
     /// The provider states when the sign-in itself ends (`refresh_token_expires_in`). A refresh

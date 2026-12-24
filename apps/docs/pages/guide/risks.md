@@ -13,7 +13,7 @@ The app shows the same points as a short usage notice the first time you sign in
 
 To use a subscription account, Kano Proxy signs in and sends requests the way that provider's own command-line tool does. The requests come from the server Kano Proxy runs on, not from the provider's app.
 
-This applies to Claude Code, Codex, Grok and Antigravity accounts. Custom endpoints and local models are different. You bring your own API key or your own model server, and requests go where you point them.
+This applies to Claude Code, Codex, Grok and Antigravity accounts. OpenCode Go is partly different: you sign in the way OpenCode's own client does, but its model endpoints are documented for other tools, and Kano Proxy names itself in every request. Custom endpoints and local models are different. You bring your own API key or your own model server, and requests go where you point them.
 
 ## The points in the notice
 
@@ -34,6 +34,7 @@ Each provider's own terms decide what you may do with your account. Read them be
 | Codex | OpenAI [Terms and policies](https://openai.com/policies/) and [Usage policies](https://openai.com/policies/usage-policies/) |
 | Grok | xAI [Terms of Service](https://x.ai/legal/terms-of-service) |
 | Antigravity | Google Antigravity [Terms of Service](https://antigravity.google/terms) |
+| OpenCode Go | OpenCode [Terms of Service](https://opencode.ai/legal/terms-of-service). They forbid making an account or its credentials available to a third party, which includes [sharing it with a team](/app/team) |
 
 ## A hosted instance
 

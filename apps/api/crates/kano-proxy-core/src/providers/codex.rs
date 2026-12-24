@@ -927,7 +927,7 @@ mod tests {
         AffinityIds {
             session_id: session.map(str::to_string),
             conv_id: conv.map(str::to_string),
-            turn_idx: None,
+            ..Default::default()
         }
     }
 

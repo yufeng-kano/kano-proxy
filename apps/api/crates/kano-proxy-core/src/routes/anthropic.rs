@@ -19,6 +19,7 @@ use crate::extensions::ApiKeyIdentity;
 use crate::http::errors::ApiError;
 use crate::logging::request_log::LogEntry;
 use crate::providers::codex_count::count_anthropic_tokens;
+use crate::providers::opencode_go::SESSION_HEADER;
 use crate::providers::ProviderId;
 use crate::proxy::dispatch::{
     canonical_model_id, dispatch_anthropic_messages, AnthropicDispatchOptions, AnthropicEndpoint,
@@ -39,7 +40,7 @@ use super::resolve_request::{resolve_request_model, ResolutionFailure};
 
 /// Builtins that expose `adapter.messages` but **convert** to a non-Anthropic upstream format
 /// rather than passing the body through: grok → xAI Responses, antigravity → Gemini
-/// `GenerateContent`. Everything else with a `messages()` (claude-code, custom
+/// `GenerateContent`. Everything else with a `messages()` (claude-code, opencode-go, custom
 /// anthropic-format) is a true native passthrough, which is what decides `cache_control`
 /// handling and whether the tool-loop guard runs (docs/api.md § Degenerate tool-call loop
 /// guard).
@@ -131,8 +132,8 @@ fn passthrough_headers(headers: &HeaderMap) -> HeaderMap {
     out
 }
 
-/// Headers forwarded to native Anthropic passthrough adapters (`claude-code`, custom
-/// `format=anthropic`): all `anthropic-*` headers (excluding any credential-like suffix) plus the
+/// Headers forwarded to native Anthropic passthrough adapters (`claude-code`, `opencode-go`,
+/// custom `format=anthropic`): all `anthropic-*` headers (excluding any credential-like suffix) plus the
 /// Claude Code CLI client fingerprint headers (docs/api.md § Auto mode server-side safeguards,
 /// docs/providers.md § Claude Code).
 fn native_anthropic_passthrough_headers(headers: &HeaderMap) -> HeaderMap {
@@ -253,10 +254,27 @@ async fn handle_messages(
         (body, headers)
     };
 
-    // claude-code / custom anthropic-format: native Messages passthrough. grok and antigravity
+    let native = is_native_anthropic_passthrough(&resolved.primary.provider, resolved.primary.adapter.has_messages());
+
+    // Standalone auto-mode subagent review (`max_tokens: 0` with a trailing assistant `tool_use`):
+    // non-native upstreams reject `max_tokens: 0` or trailing assistant turns, so classify the
+    // trailing tool uses directly using the resolved candidates. OpenCode Go takes Messages but
+    // converts them for most of its models, so it counts with those.
+    if let (Some(spec), Some(dispatch)) = (&safeguard_spec, &safeguard_dispatch) {
+        if (!native || resolved.primary.provider == ProviderId::OpencodeGo.as_str()) && is_subagent_review_request(&body) {
+            return handle_subagent_review(cx, dispatch, spec, &body).await;
+        }
+    }
+
+    // claude-code / opencode-go / custom anthropic-format: native Messages passthrough. grok and antigravity
     // also expose `messages`, but those paths convert to another wire format, so the loop guard
     // still applies below. Decided from the highest-priority resolved target only.
-    if is_native_anthropic_passthrough(&resolved.primary.provider, resolved.primary.adapter.has_messages()) {
+    if native {
+        let mut upstream_headers = native_anthropic_passthrough_headers(headers);
+        // Read by opencode-go alone: every other adapter picks the headers it sends by name.
+        if let Some(value) = &affinity.client_session {
+            set_header(&mut upstream_headers, SESSION_HEADER, value);
+        }
         // Only the model is normalized to the bare upstream id — strict cache_control
         // passthrough, no other body field is touched (dispatch does the model rewrite).
         let response = dispatch_anthropic_messages(
@@ -265,7 +283,7 @@ async fn handle_messages(
                 user_id: id.user_id.clone(),
                 api_key_id: Some(id.api_key_id.clone()),
                 body,
-                headers: native_anthropic_passthrough_headers(headers),
+                headers: upstream_headers,
                 model: target_model,
                 provider: resolved.primary.provider.clone(),
                 group_name: resolved.group_name.clone(),
@@ -279,15 +297,6 @@ async fn handle_messages(
             (Some(spec), Some(dispatch)) => wrap_safeguard_response(cx.clone(), dispatch, spec, response).await,
             _ => response,
         };
-    }
-
-    // Standalone auto-mode subagent review (`max_tokens: 0` with a trailing assistant `tool_use`):
-    // non-native upstreams reject `max_tokens: 0` or trailing assistant turns, so classify the
-    // trailing tool uses directly using the resolved candidates.
-    if let (Some(spec), Some(dispatch)) = (&safeguard_spec, &safeguard_dispatch) {
-        if is_subagent_review_request(&body) {
-            return handle_subagent_review(cx, dispatch, spec, &body).await;
-        }
     }
 
     // Conversion ingress (grok Responses / codex / custom-openai). The loop guard applies here
@@ -326,6 +335,9 @@ async fn handle_messages(
         }
         if let Some(value) = &affinity.turn_idx {
             set_header(&mut upstream_headers, "x-grok-turn-idx", value);
+        }
+        if let Some(value) = &affinity.client_session {
+            set_header(&mut upstream_headers, SESSION_HEADER, value);
         }
         set_header(&mut upstream_headers, "x-kano-raw-model", &resolved.raw);
 
@@ -376,7 +388,7 @@ async fn handle_messages(
 /// How count_tokens answers when the provider has no upstream counting endpoint.
 #[derive(Clone, Copy)]
 enum LocalCountMode {
-    /// The in-process `o200k_base` tokenizer (codex, providers/codex_count.rs).
+    /// The in-process `o200k_base` tokenizer (codex and opencode-go, providers/codex_count.rs).
     Local,
     /// The sentinel `{"input_tokens": 0}` (grok, url-less custom-openai).
     Stub,
@@ -386,7 +398,7 @@ enum LocalCountMode {
 /// it (claude-code forwards natively, antigravity calls `v1internal:countTokens`).
 fn count_tokens_local_mode(provider: ProviderId) -> Option<LocalCountMode> {
     match provider {
-        ProviderId::Codex => Some(LocalCountMode::Local),
+        ProviderId::Codex | ProviderId::OpencodeGo => Some(LocalCountMode::Local),
         ProviderId::Grok => Some(LocalCountMode::Stub),
         _ => None,
     }
@@ -847,6 +859,92 @@ mod tests {
         assert_eq!(body_json(response).await["model"], "claude-sonnet-5-5");
     }
 
+    // ---- opencode-go (docs/providers.md § OpenCode Go) ----
+
+    #[tokio::test]
+    async fn opencode_go_gets_the_client_session_natively_and_no_other_provider_does() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        f.account("opencode-go").await;
+        f.account("claude-code").await;
+        f.custom_provider("mygw", "anthropic", "https://upstream.example.com").await;
+        for model in ["opencode-go/kimi-k3", "claude-code/claude-opus-5", "mygw/local-model"] {
+            f.mock.respond_json(StatusCode::OK, anthropic_ok());
+            let mut request = f.post("/anthropic/v1/messages", json!({ "model": model, "max_tokens": 16, "messages": user_message() }));
+            request.headers_mut().insert("x-claude-code-session-id", HeaderValue::from_static("session-1"));
+            let response = f.router().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{model}");
+        }
+        let calls = f.mock.requests();
+        assert_eq!(calls[0].url, "https://opencode.ai/inference/go/anthropic/v1/messages");
+        assert_eq!(calls[0].json()["model"], "kimi-k3");
+        let sessions: Vec<_> = calls.iter().map(|call| call.header(SESSION_HEADER)).collect();
+        assert_eq!(sessions, [Some("session-1"), None, None]);
+    }
+
+    #[tokio::test]
+    async fn opencode_go_never_sees_a_zero_token_subagent_review() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        f.account("opencode-go").await;
+        f.mock.respond_json(
+            StatusCode::OK,
+            json!({ "choices": [{ "index": 0, "message": { "role": "assistant", "content": "{\"tool_uses\":{\"tu_1\":{\"outcome\":\"not_flagged\"}}}" }, "finish_reason": "stop" }] }),
+        );
+        let body = json!({
+            "model": "opencode-go/kimi-k3",
+            "max_tokens": 0,
+            "messages": [
+                { "role": "user", "content": "summarize" },
+                { "role": "assistant", "content": [{ "type": "tool_use", "id": "tu_1", "name": "Report", "input": {} }] }
+            ],
+            "safeguards": [{ "type": "dangerous_tool_use", "classifier_context": {} }]
+        });
+        let response = f.router().oneshot(f.post("/anthropic/v1/messages", body)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            body_json(response).await["safeguard_results"][0]["status"]["tool_uses"]["tu_1"],
+            json!({ "type": "evaluated", "outcome": "not_flagged" })
+        );
+        let calls = f.mock.requests();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].url.ends_with("/openai/v1/chat/completions"), "the proxy's own classifier call: {}", calls[0].url);
+    }
+
+    #[tokio::test]
+    async fn a_model_refusal_moves_on_without_benching_and_the_last_one_reaches_the_client() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        f.account("opencode-go").await;
+        f.group("team", "coder", &["opencode-go/deepseek-v4-pro", "opencode-go/kimi-k3"]).await;
+        let region = json!({ "type": "error", "error": { "type": "permission_error", "message": "Not available in your region." } });
+        let post = |model: &str, path: &str| f.post(path, json!({ "model": model, "max_tokens": 16, "messages": user_message() }));
+
+        // Both targets sit on the one account: a bench for the first would have lost the second.
+        f.mock.respond_json(StatusCode::FORBIDDEN, region.clone());
+        f.mock.respond_json(StatusCode::OK, anthropic_ok());
+        let response = f.router().oneshot(post("coder", "/g/team/anthropic/v1/messages")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-kano-upstream-model"], "kimi-k3");
+
+        f.mock.respond_json(StatusCode::FORBIDDEN, region.clone());
+        let response = f.router().oneshot(post("opencode-go/deepseek-v4-pro", "/anthropic/v1/messages")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "upstream's own refusal, not a 503");
+        assert!(!response.headers().contains_key(crate::routing::feedback::MODEL_REFUSAL_HEADER));
+        assert_eq!(body_json(response).await, region);
+
+        // A spent limit is the account's: it is benched until the time upstream states.
+        f.mock.expect(|_| {
+            let body = json!({ "type": "error", "error": { "type": "GoUsageLimitError", "message": "Go usage limit exceeded" } });
+            let mut response = crate::upstream::UpstreamResponse::json(StatusCode::TOO_MANY_REQUESTS, &body);
+            response.headers.insert("retry-after", HeaderValue::from_static("7200"));
+            Ok(response)
+        });
+        let before = now_ms();
+        let response = f.router().oneshot(post("opencode-go/kimi-k3", "/anthropic/v1/messages")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bench: String = sqlx::query_scalar("SELECT bench_until FROM upstream_accounts").fetch_one(f.state.pool()).await.unwrap();
+        let until = crate::db::accounts::parse_iso_ms(&bench).unwrap();
+        assert!((before + 7_200_000 - 1_000..=now_ms() + 7_200_000).contains(&until), "benched until {bench}");
+    }
+
     // ---- count_tokens (docs/api.md § count_tokens) ----
 
     fn count_body(model: &str) -> serde_json::Value {
@@ -874,19 +972,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn count_tokens_counts_codex_locally_without_touching_the_backend() {
+    async fn count_tokens_counts_codex_and_opencode_go_locally_without_touching_the_backend() {
         let Some(f) = fixture().await else { return skip_without_db() };
         f.account("codex").await;
+        f.account("opencode-go").await;
 
-        let response = f
-            .router()
-            .oneshot(f.post("/anthropic/v1/messages/count_tokens", count_body("codex/gpt-5.4")))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let tokens = body_json(response).await["input_tokens"].as_u64().expect("a count");
-        assert!(tokens > 0, "a real tokenizer count, not the sentinel");
-        assert_eq!(f.mock.requests().len(), 0, "no ChatGPT backend call, no account acquired");
+        for model in ["opencode-go/kimi-k3", "codex/gpt-5.4"] {
+            let response = f
+                .router()
+                .oneshot(f.post("/anthropic/v1/messages/count_tokens", count_body(model)))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let tokens = body_json(response).await["input_tokens"].as_u64().expect("a count");
+            assert!(tokens > 0, "a real tokenizer count, not the sentinel");
+        }
+        assert_eq!(f.mock.requests().len(), 0, "no upstream call, no account acquired");
 
         let rows = f.logs(1).await;
         assert_eq!(rows[0]["status_code"], 200);

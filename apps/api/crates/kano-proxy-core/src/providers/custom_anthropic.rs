@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 
 use super::custom_anthropic_tools::without_anthropic_defined_tools;
 use super::custom_openai::{
-    header_or, into_response, is_event_stream, list_models_with, non_empty_header, object_or_empty, rebuild,
+    header_or, into_response, is_event_stream, list_models_with, model_entry, non_empty_header, object_or_empty, rebuild,
     DEFAULT_ANTHROPIC_VERSION,
 };
 use super::types::{
@@ -77,59 +77,75 @@ impl CustomAnthropicAdapter {
         headers: &HeaderMap,
         extras: &CallExtras,
     ) -> Result<Response, AdapterError> {
-        let raw = object_or_empty(body);
-        // With "Hide Claude Code identity" on, the `claude-code-20250219` entry is dropped from
-        // the forwarded `anthropic-beta` (docs/providers.md § Request edits): it is one of the two
-        // markers Anthropic reads to bill Claude Code usage. Other client betas stay verbatim.
-        let beta = if extras.edits.strip_claude_code_line {
-            non_empty_header(headers, "anthropic-beta").and_then(|beta| {
-                let kept: Vec<&str> = beta.split(',').map(str::trim).filter(|b| !b.is_empty() && *b != CLAUDE_CODE_BETA).collect();
-                (!kept.is_empty()).then(|| kept.join(","))
-            })
-        } else {
-            non_empty_header(headers, "anthropic-beta").map(str::to_string)
-        };
-        let native_post = |body: &Map<String, Value>| {
-            let mut request = UpstreamRequest::post(url.as_str())
-                .header("x-api-key", &account.credential.access_token)
-                .json(body)
-                .header("anthropic-version", header_or(headers, "anthropic-version", DEFAULT_ANTHROPIC_VERSION));
-            if let Some(beta) = &beta {
-                request = request.header("anthropic-beta", beta);
-            }
-            for (name, value) in headers.iter() {
-                let key = name.as_str();
-                if key.starts_with("anthropic-")
-                    && key != "anthropic-beta"
-                    && key != "anthropic-version"
-                    && !key.ends_with("-key")
-                    && !key.ends_with("-token")
-                    && value.to_str().is_ok_and(|v| !v.trim().is_empty())
-                {
-                    request.headers.insert(name.clone(), value.clone());
-                }
-            }
-            if let Some(timeout) = extras.first_byte_timeout {
-                request = request.timeout(timeout);
-            }
-            request
-        };
-        let res = self.transport(cx).send(native_post(&raw)).await?;
-
-        if res.status != StatusCode::BAD_REQUEST || is_event_stream(&res) {
-            return Ok(into_response(res));
-        }
-
-        // The one retry: the endpoint refused an Anthropic-defined tool for having no
-        // `input_schema`, so it gets the request again without those tools.
-        let status = res.status;
-        let res_headers = res.headers.clone();
-        let refusal = res.bytes().await.map_err(|e| AdapterError::Other(e.into()))?;
-        let Some(retry_body) = without_anthropic_defined_tools(&raw, &String::from_utf8_lossy(&refusal)) else {
-            return Ok(rebuild(status, res_headers, refusal));
-        };
-        Ok(into_response(self.transport(cx).send(native_post(&retry_body)).await?))
+        forward_native_messages(self.transport(cx), &url, body, headers, extras, |request| {
+            request.header("x-api-key", &account.credential.access_token)
+        })
+        .await
     }
+}
+
+/// The native Messages passthrough of a non-Claude-Code upstream: the body as the client sent it,
+/// its `anthropic-*` headers, and whatever `authorize` adds for the upstream's own
+/// authentication. Shared with opencode_go.rs.
+pub(crate) async fn forward_native_messages(
+    transport: &Arc<dyn UpstreamTransport>,
+    url: &str,
+    body: &Value,
+    headers: &HeaderMap,
+    extras: &CallExtras,
+    authorize: impl Fn(UpstreamRequest) -> UpstreamRequest + Send + Sync,
+) -> Result<Response, AdapterError> {
+    let raw = object_or_empty(body);
+    // With "Hide Claude Code identity" on, the `claude-code-20250219` entry is dropped from
+    // the forwarded `anthropic-beta` (docs/providers.md § Request edits): it is one of the two
+    // markers Anthropic reads to bill Claude Code usage. Other client betas stay verbatim.
+    let beta = if extras.edits.strip_claude_code_line {
+        non_empty_header(headers, "anthropic-beta").and_then(|beta| {
+            let kept: Vec<&str> = beta.split(',').map(str::trim).filter(|b| !b.is_empty() && *b != CLAUDE_CODE_BETA).collect();
+            (!kept.is_empty()).then(|| kept.join(","))
+        })
+    } else {
+        non_empty_header(headers, "anthropic-beta").map(str::to_string)
+    };
+    let native_post = |body: &Map<String, Value>| {
+        let mut request = authorize(UpstreamRequest::post(url))
+            .json(body)
+            .header("anthropic-version", header_or(headers, "anthropic-version", DEFAULT_ANTHROPIC_VERSION));
+        if let Some(beta) = &beta {
+            request = request.header("anthropic-beta", beta);
+        }
+        for (name, value) in headers.iter() {
+            let key = name.as_str();
+            if key.starts_with("anthropic-")
+                && key != "anthropic-beta"
+                && key != "anthropic-version"
+                && !key.ends_with("-key")
+                && !key.ends_with("-token")
+                && value.to_str().is_ok_and(|v| !v.trim().is_empty())
+            {
+                request.headers.insert(name.clone(), value.clone());
+            }
+        }
+        if let Some(timeout) = extras.first_byte_timeout {
+            request = request.timeout(timeout);
+        }
+        request
+    };
+    let res = transport.send(native_post(&raw)).await?;
+
+    if res.status != StatusCode::BAD_REQUEST || is_event_stream(&res) {
+        return Ok(into_response(res));
+    }
+
+    // The one retry: the endpoint refused an Anthropic-defined tool for having no
+    // `input_schema`, so it gets the request again without those tools.
+    let status = res.status;
+    let res_headers = res.headers.clone();
+    let refusal = res.bytes().await.map_err(|e| AdapterError::Other(e.into()))?;
+    let Some(retry_body) = without_anthropic_defined_tools(&raw, &String::from_utf8_lossy(&refusal)) else {
+        return Ok(rebuild(status, res_headers, refusal));
+    };
+    Ok(into_response(transport.send(native_post(&retry_body)).await?))
 }
 
 pub fn custom_anthropic_adapter(row: CustomProviderRow) -> DynAdapter {
@@ -267,7 +283,7 @@ impl ProviderAdapter for CustomAnthropicAdapter {
         let request = UpstreamRequest::get(format!("{}/v1/models", self.base))
             .header("x-api-key", &account.credential.access_token)
             .header("anthropic-version", DEFAULT_ANTHROPIC_VERSION);
-        list_models_with(self.transport(cx), request, true).await
+        list_models_with(self.transport(cx), request, |entry| model_entry(entry, Some("display_name"))).await
     }
 }
 

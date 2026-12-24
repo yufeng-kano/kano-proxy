@@ -9,7 +9,7 @@ Providers is where you connect the accounts and endpoints that answer your reque
 
 There are three kinds:
 
-- **Subscription accounts.** Claude Code, Codex, Grok and Antigravity. You sign in to a subscription you already pay for.
+- **Subscription accounts.** Claude Code, Codex, Grok, Antigravity and OpenCode Go. You sign in to a subscription you already pay for.
 - **Custom endpoints.** Any OpenAI- or Anthropic-compatible API you hold a key for.
 - **CLI providers.** A model server on your own machine, connected through the `kano-proxy` CLI.
 
@@ -46,7 +46,7 @@ A row shows:
 - **Sign-in ends in …**, a badge beside the status on your own account, with **Sign in again** next to it. The account still works until the time shown; hover the badge for the exact time. Sign in again before then and nothing is interrupted. On Claude Code the badge appears seven days before the sign-in ends, because Claude states that date when you sign in. On every provider it also appears when the provider refuses to renew a sign-in that still works for now: at most four hours ahead on Claude Code, an hour on Grok, and five minutes or less on the others. A Claude Code account signed in before Kano Proxy recorded that date shows the seven-day notice only after you sign in to it again.
 - **Couldn't read usage**, a short note beside the status when the last usage check failed. Hover it to see the provider's error. The bars keep the last values that were read. The note is not shown on accounts shared with you, on **Sign-in expired** rows, or for check errors that leave requests working, such as a rate limit on the usage check itself.
 - **Usage bars**, one per usage window the provider reports, such as **5h** and **Week**, each with the percentage used and when it resets. A verified Claude Ultra account has no 5-hour limit, so it shows only its weekly bars. Antigravity shows **Gemini 5h** and **Gemini Week**, then **Argon Week** on Google AI Pro, where Gemini 4 Argon has its own weekly quota, then **Other 5h** and **Other Week**. Each of these bars covers one group of models. A full one blocks only the models in its group, so the account's status does not change. A bar without a group name, such as **Week**, covers every model: a full one turns the row **Limit reached**. A new account has no bars until it is used. On a **Sign-in expired** account the bars are dimmed: they show the last usage that was read.
-- **Today's pace**, a thin mark on a bar of a day or longer, such as **Week**. It shows how much of the window you would have used by the end of today if you spread it evenly: on the fourth day of a week it sits at 57%. The same number follows the reset time, as **Today's pace 57%**. A bar that runs past the mark is being used faster than that. The mark is only a guide: it never changes the bar's color, the status or which account takes requests. 5h bars and Grok's **Week** have no mark. Hover a bar, or tap it on a phone, to see the mark explained. Each account's days start at the time its own limit resets, so the mark reads 100% through the last 24 hours before a reset. In **Settings › General › Usage pace** you can hide the mark, spread the week over weekdays only (on a weekend the mark then stays where Friday left it), or start every day at a fixed hour instead of **Reset time**. Those choices are kept in this browser only.
+- **Today's pace**, a thin mark on a bar of a day or longer, such as **Week**. It shows how much of the window you would have used by the end of today if you spread it evenly: on the fourth day of a week it sits at 57%. The same number follows the reset time, as **Today's pace 57%**. A bar that runs past the mark is being used faster than that. The mark is only a guide: it never changes the bar's color, the status or which account takes requests. 5h bars, Grok's **Week** and OpenCode Go's **Month** have no mark. Hover a bar, or tap it on a phone, to see the mark explained. Each account's days start at the time its own limit resets, so the mark reads 100% through the last 24 hours before a reset. In **Settings › General › Usage pace** you can hide the mark, spread the week over weekdays only (on a weekend the mark then stays where Friday left it), or start every day at a fixed hour instead of **Reset time**. Those choices are kept in this browser only.
 - **Credits**, a row under the bars when Codex or Antigravity reports a credit balance, such as `1,500 left` or `Unlimited`. A Codex account that has credits without a balance shows `Available`. A balance has no total, so it has no bar.
 
 ### Custom endpoints
@@ -82,7 +82,7 @@ Request edits are up to three checkboxes per account that change what Kano Proxy
 Where the boxes are, in edit mode:
 
 - **Claude Code** accounts: all three boxes, under **Requests** in the account's **Edit account** dialog (the pencil on its row in edit mode).
-- **Codex** accounts: **Remove fast mode** and **Hide Claude Code identity**, in the same place.
+- **Codex** and **OpenCode Go** accounts: **Remove fast mode** and **Hide Claude Code identity**, in the same place.
 - **Grok** and **Antigravity** accounts: **Hide Claude Code identity** only, in the same place. Kano Proxy never sends fast mode to these providers.
 - Each custom endpoint: **Remove fast mode**, **Hide Claude Code identity**, **Keep prompt cache for 1 hour** (Anthropic format only), and **Custom request fields (JSON)** in the endpoint's **Edit** dialog, on its **Request** tab.
 - Each CLI provider: the same controls as a custom endpoint, in the provider's **Edit** dialog.
@@ -143,12 +143,14 @@ Disable a vendor's default injected system prompt alongside cache settings:
 2. Choose **Continue**. The provider's own sign-in page opens in a new tab. If your browser blocked it, choose **Open sign-in page**.
 3. Finish the sign-in the way the dialog describes for that provider:
    - **Claude Code.** Approve access, copy the authorization code you are given, paste it into the dialog, then choose **Finish**.
-   - **Codex** and **Grok.** Enter the code the dialog shows on the page that opened, then approve. The dialog notices on its own after a few seconds; **I've approved it** checks right away.
+   - **Codex**, **Grok** and **OpenCode Go.** Enter the code the dialog shows on the page that opened, then approve. The dialog notices on its own after a few seconds; **I've approved it** checks right away.
    - **Antigravity.** Approve access. Google then sends you to a `localhost` address that does not load. That is expected. Copy that address from the browser's address bar, paste it into the dialog, then choose **Finish**.
+
+OpenCode Go asks which workspace to use on its approval page: pick the one that holds the Go subscription. Some of its models, such as DeepSeek V4, also need the **Global** region turned on in OpenCode under **Settings › Privacy › Regions**. If OpenCode's **Use balance** setting is on, turn it off unless you want requests sent just as a limit is reached to be paid from your balance.
 
 The new account goes to the top of the pool and becomes **Primary**. You can connect several accounts of the same provider.
 
-If you already hold tokens for an account, **Enter tokens manually** takes an access token, an optional refresh token and an optional label instead.
+If you already hold tokens for an account, **Enter tokens manually** takes an access token, an optional refresh token and an optional label instead. For OpenCode Go, an API key from its console works as the access token.
 
 ### Fix an expired sign-in
 

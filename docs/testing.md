@@ -44,10 +44,10 @@ The CLI tunnel protocol ([cli.md](./cli.md)) is tested at protocol level: the mu
 
 A fresh database proves nothing about a deployed one. A migration is proven against the previously released schema holding existing rows in **both** histories ([database.md](./database.md) § Migrations), not only against an empty database. Use synthetic rows, never real user data.
 
-**The deployed-schema test.** `migrations::tests::upgrading_the_deployed_schema_keeps_existing_rows_and_relationships` in `apps/api/crates/kano-proxy-api/src/migrations.rs` builds a database at the deployed schema of both histories (core through `DEPLOYED_CORE`, the second history through `DEPLOYED_SERVER`; `test_support::pool_at`), seeds a row in every table of both, and asserts that none is empty before it upgrades. It then upgrades the way the binary does, core first, with the binary's runner (`kano_proxy_core::db::migrate`), and asserts:
+**The deployed-schema test.** `migrations::tests::upgrading_the_deployed_schema_keeps_existing_rows_and_relationships` in `apps/api/crates/kano-proxy-api/src/migrations.rs` builds a database at the deployed schema of both histories (core through `DEPLOYED_CORE`, the second history through `DEPLOYED_SERVER`; `test_support::pool_at`), seeds a row in every table of both that a release still writes, and asserts before it upgrades that only the four retired billing tables, which `cloud_0007` emptied, are empty. It then upgrades the way the binary does, core first, with the binary's runner (`kano_proxy_core::db::migrate`), and asserts:
 
 - exactly the pending migrations of each history apply;
-- every existing row reads as before outside the columns the pending migrations add, and no table is dropped;
+- every existing row reads as before outside the columns the pending migrations add and the rewrites declared below, and no table is dropped;
 - no constraint, index or trigger changes and no existing column changes or goes, except what the constants below declare;
 - every foreign key is still validated (`pg_constraint.convalidated`);
 - the behaviour that rides on the rows still holds: a member's pool walk gets the owner's lent row with the owner's per-account switches, a borrower's settings write reaches no lent row, a sign-in refusal on a lent row keeps it in the pool, an off share leaves the walk, and the team limit kinds stay what the CHECK admits;
@@ -58,7 +58,7 @@ Its constants describe the release under test:
 
 | Constant | Meaning |
 |---|---|
-| `DEPLOYED_CORE`, `DEPLOYED_SERVER` | How many migrations of each history the deployed schema has: for 5.0.0 the official instance's, core 0014 and `cloud_0006`. The ones after them are pending and are the upgrade under test |
+| `DEPLOYED_CORE`, `DEPLOYED_SERVER` | How many migrations of each history the deployed schema has: for 5.2.0 the official instance's, core 0014 and `cloud_0007`. The ones after them are pending and are the upgrade under test |
 | `ADDED_COLUMNS` | The `(table, column)` pairs the pending migrations add; rows are compared without them |
 | `ADDED_CONSTRAINTS` | Constraints the pending migrations add to existing tables |
 | `ADDED_TABLES` | Tables the pending migrations create; each must start empty |
@@ -70,7 +70,7 @@ A new migration fails the test until these declare what it does and the test ass
 
 **A database that has only run the core.** `migrations::tests::a_core_only_database_with_users_accepts_the_whole_second_history` starts from the full core schema with users and their rows and no second history at all, then applies all seven second-history migrations. It asserts that only `cloud_` tables are added, all empty, that no core row, constraint, index, trigger or column changes, that every foreign key is validated, that a restart applies nothing, and that a user can still be deleted.
 
-**The last public release.** v4.30.0 stops at core 0012 and has no second history, so the update to 5.0.0 crosses both. `migrations::tests::the_last_public_release_upgrades_through_both_histories` starts from that schema (`PUBLIC_RELEASE_CORE`) with users, an account, a session, a key and a group, and upgrades the way the binary does. It asserts that core 0013 and 0014 and then all seven second-history migrations apply, that every existing row reads as before outside the two columns the core adds (`PUBLIC_UPGRADE_COLUMNS`), that the only new tables are `mcp_connector_use` and the `cloud_` ones, all empty, that the one constraint added to an existing table is the group's MCP account (`PUBLIC_UPGRADE_CONSTRAINT`), that no existing index, trigger or column changes, that every foreign key is validated, that a restart applies nothing, and that the existing rows take the added columns' defaults and a user can still be deleted.
+**The last public release.** v4.30.0 stops at core 0012 and has no second history, so the update to 5.0.0 crosses both. `migrations::tests::the_last_public_release_upgrades_through_both_histories` starts from that schema (`PUBLIC_RELEASE_CORE`) with users, an account, a session, a key and a group, and upgrades the way the binary does. It asserts that core 0013 to 0015 and then all seven second-history migrations apply, that every existing row reads as before outside the two columns the core adds (`PUBLIC_UPGRADE_COLUMNS`), that the only new tables are `mcp_connector_use` and the `cloud_` ones, all empty, that the one constraint added to an existing table is the group's MCP account (`PUBLIC_UPGRADE_CONSTRAINT`), that no existing index, trigger or column changes, that every foreign key is validated, that a restart applies nothing, and that the existing rows take the added columns' defaults and a user can still be deleted.
 
 ## Coding-agent smoke (manual)
 

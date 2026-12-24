@@ -1,4 +1,4 @@
-export type ProviderId = "claude-code" | "codex" | "grok" | "antigravity"
+export type ProviderId = "claude-code" | "codex" | "grok" | "antigravity" | "opencode-go"
 
 /**
  * Where a request goes right now, not which row is first: `limited` is a
@@ -218,7 +218,7 @@ export type CreatedKey = ApiKey & {
 /**
  * Two disjoint shapes behind one response: `authorization_url` for the browser
  * redirect flow (Claude Code), the device-code fields for the poll flows
- * (Codex, Grok).
+ * (Codex, Grok, OpenCode Go).
  */
 export type LoginStart = {
   login_id: string
@@ -242,6 +242,7 @@ export const PROVIDERS: { id: ProviderId }[] = [
   { id: "codex" },
   { id: "grok" },
   { id: "antigravity" },
+  { id: "opencode-go" },
 ]
 
 export const PROVIDER_IDS: ProviderId[] = PROVIDERS.map((p) => p.id)

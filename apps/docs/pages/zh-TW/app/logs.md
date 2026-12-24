@@ -52,7 +52,7 @@ Proxy 不會儲存 prompt 或回應內容。每一列只有中繼資料：誰送
 - **Provider** 和 **Alias**：供應商，以及客戶端送出的 group 模型名稱（如果有）。
 - 帳號名稱下方的帳號 id。帳號刪除後，靠它還能認出是哪一個。
 - **Upstream status**：供應商最後回傳的 HTTP 狀態碼。串流一旦開始，**Status** 一律記為 `200`，供應商真正的錯誤要看這裡。
-- **Type**：訂閱帳號（Claude Code、Codex、Grok、Antigravity）顯示 **OAuth**，自訂端點或本機模型顯示 **API**。
+- **Type**：訂閱帳號（Claude Code、Codex、Grok、Antigravity、OpenCode Go）顯示 **OAuth**，自訂端點或本機模型顯示 **API**。
 - **Error**：錯誤代碼（如果有）。
 
 Key 的 id 和金鑰本身都不會顯示。

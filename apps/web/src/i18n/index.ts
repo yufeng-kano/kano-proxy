@@ -168,6 +168,7 @@ export const PROVIDER_NAME_KEY: Record<ProviderId, MessageKey> = {
   codex: "provider.codex.name",
   grok: "provider.grok.name",
   antigravity: "provider.antigravity.name",
+  "opencode-go": "provider.opencode-go.name",
 }
 
 export const PROVIDER_BLURB_KEY: Record<ProviderId, MessageKey> = {
@@ -175,6 +176,7 @@ export const PROVIDER_BLURB_KEY: Record<ProviderId, MessageKey> = {
   codex: "provider.codex.blurb",
   grok: "provider.grok.blurb",
   antigravity: "provider.antigravity.blurb",
+  "opencode-go": "provider.opencode-go.blurb",
 }
 
 /**

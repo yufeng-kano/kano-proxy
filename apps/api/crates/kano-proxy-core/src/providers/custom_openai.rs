@@ -101,27 +101,10 @@ impl ProviderAdapter for CustomOpenAiAdapter {
         if let Some(template) = extras.edits.request_body.as_deref() {
             apply_request_body_template(&mut upstream_body, template, req.prompt_cache_key.as_deref());
         }
-        let res = self
-            .transport(cx)
-            .send(post_json(&url, &account.credential.access_token, &upstream_body, extras))
-            .await?;
-
-        if res.status.is_success() || res.status != StatusCode::BAD_REQUEST || is_event_stream(&res) {
-            return Ok(into_response(res));
-        }
-
-        let status = res.status;
-        let headers = res.headers.clone();
-        let body = res.bytes().await.map_err(|e| AdapterError::Other(e.into()))?;
-        let text = String::from_utf8_lossy(&body).into_owned();
-        let Some(remapped) = remap_unsupported_effort_body(&upstream_body, &text) else {
-            return Ok(rebuild(status, headers, body));
-        };
-        let retry = self
-            .transport(cx)
-            .send(post_json(&url, &account.credential.access_token, &remapped, extras))
-            .await?;
-        Ok(into_response(retry))
+        send_with_effort_retry(self.transport(cx), &upstream_body, |body| {
+            post_json(&url, &account.credential.access_token, body, extras)
+        })
+        .await
     }
 
     fn has_audio_transcriptions(&self) -> bool {
@@ -156,7 +139,7 @@ impl ProviderAdapter for CustomOpenAiAdapter {
     async fn list_models(&self, cx: &AppState, account: &AcquiredAccount) -> ListedModels {
         let request = UpstreamRequest::get(format!("{}/models", self.base))
             .header("authorization", &format!("Bearer {}", account.credential.access_token));
-        list_models_with(self.transport(cx), request, false).await
+        list_models_with(self.transport(cx), request, |entry| model_entry(entry, None)).await
     }
 
     fn has_count_tokens(&self) -> bool {
@@ -199,9 +182,30 @@ impl ProviderAdapter for CustomOpenAiAdapter {
     }
 }
 
+/// Sends one chat body, built into a request by `post`. A `400` that names an effort the upstream
+/// does not take is answered once with the nearest one it does, on the same account
+/// (docs/api.md § `reasoning_effort` mapping). Shared with opencode_go.rs.
+pub(crate) async fn send_with_effort_retry(
+    transport: &Arc<dyn UpstreamTransport>,
+    body: &Map<String, Value>,
+    post: impl Fn(&Map<String, Value>) -> UpstreamRequest + Send + Sync,
+) -> Result<Response, AdapterError> {
+    let res = transport.send(post(body)).await?;
+    if res.status != StatusCode::BAD_REQUEST || is_event_stream(&res) {
+        return Ok(into_response(res));
+    }
+    let status = res.status;
+    let headers = res.headers.clone();
+    let refusal = res.bytes().await.map_err(|e| AdapterError::Other(e.into()))?;
+    let Some(remapped) = remap_unsupported_effort_body(body, &String::from_utf8_lossy(&refusal)) else {
+        return Ok(rebuild(status, headers, refusal));
+    };
+    Ok(into_response(transport.send(post(&remapped)).await?))
+}
+
 /// The client body with `model` replaced and `stream_options` merged; `serde_json`'s
 /// `preserve_order` keeps an existing key in place.
-fn outgoing_body(req: &ChatCompletionRequest) -> Map<String, Value> {
+pub(crate) fn outgoing_body(req: &ChatCompletionRequest) -> Map<String, Value> {
     let mut body = req.raw_body.clone();
     body.insert("model".into(), Value::String(req.upstream_model.clone()));
     // TabbyAPI reports usage only when this flag is set, for stream and non-stream alike.
@@ -245,12 +249,12 @@ pub(crate) fn is_event_stream(res: &UpstreamResponse) -> bool {
     res.content_type().unwrap_or("").contains("text/event-stream")
 }
 
-/// `GET …/models` answering `{ data: [{ id, display_name? }] }`, non-string/empty ids dropped.
+/// `GET …/models` answering `{ data: [entry] }`; `read` turns one entry into a model or drops it.
 /// Every failure is an `error` string with no models, never a propagated error.
 pub(crate) async fn list_models_with(
     transport: &Arc<dyn UpstreamTransport>,
     request: UpstreamRequest,
-    with_display_name: bool,
+    read: impl Fn(&Value) -> Option<UpstreamModel> + Send,
 ) -> ListedModels {
     let res = match transport.send(request).await {
         Ok(res) => res,
@@ -260,29 +264,19 @@ pub(crate) async fn list_models_with(
         return ListedModels { models: Vec::new(), error: Some(format!("models {}", res.status.as_u16())) };
     }
     match res.json_value().await {
-        Ok(json) => ListedModels { models: model_list(&json, with_display_name), error: None },
+        Ok(json) => {
+            let entries = json.get("data").and_then(Value::as_array);
+            ListedModels { models: entries.into_iter().flatten().filter_map(read).collect(), error: None }
+        }
         Err(e) => ListedModels { models: Vec::new(), error: Some(e.to_string()) },
     }
 }
 
-fn model_list(json: &Value, with_display_name: bool) -> Vec<UpstreamModel> {
-    json.get("data")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|m| {
-                    let id = m.get("id").and_then(Value::as_str).filter(|id| !id.is_empty())?;
-                    let display_name = if with_display_name {
-                        m.get("display_name").and_then(Value::as_str).map(str::to_string)
-                    } else {
-                        None
-                    };
-                    Some(UpstreamModel { id: id.to_string(), display_name })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+/// One catalog entry, its display name read from `name_key` where the format has one. An entry
+/// with a non-string or empty id is dropped.
+pub(crate) fn model_entry(entry: &Value, name_key: Option<&str>) -> Option<UpstreamModel> {
+    let text = |key: &str| entry.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    Some(UpstreamModel { id: text("id")?, display_name: name_key.and_then(text) })
 }
 
 /// The upstream response as the client's response: status, every header, and the body still

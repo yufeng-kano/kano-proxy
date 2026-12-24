@@ -36,7 +36,7 @@ A key's limit has three fields in the create and edit dialogs:
 
 - **Spend limit** is an amount in USD. Blank means no limit.
 - **Resets** sets the window: **Daily** (from 00:00 UTC), **Weekly** (from Monday 00:00 UTC), **Monthly** (from the 1st, 00:00 UTC) or **Never (all-time)**. The default is **Monthly**.
-- **Count subscription usage** decides whether requests answered by your connected subscriptions (Claude Code, Codex, Grok, Antigravity) count, at their list prices. It is on by default. Custom endpoints always count.
+- **Count subscription usage** decides whether requests answered by your connected subscriptions (Claude Code, Codex, Grok, Antigravity, OpenCode Go) count, at their list prices. It is on by default. Custom endpoints always count.
 
 When the key's estimated spend in the window reaches the limit, model requests with that key fail with `429` and the code `spend_limit_exceeded`, before anything is sent upstream. Listing models still works. The limit is checked before each request starts, so the last request that fits can take the total slightly past it. Spend is the proxy's estimate from public prices, not a bill. See [Errors](/reference/errors).
 
