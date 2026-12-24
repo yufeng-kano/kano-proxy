@@ -99,6 +99,17 @@ claude
 
 Gateway model discovery keeps only ids containing `claude` or `anthropic`. Claude ids appear in the picker; `codex/...` ids do not, so type those by hand. Model id rules are in [Endpoints and model ids](/reference/endpoints).
 
+## claude.ai skills
+
+Claude Code normally downloads the skills enabled on your claude.ai account, but stops once the proxy's key is in place. A session started with `kano-proxy agent launch claude-code` (CLI 2.11 or later) turns the download back on. It needs:
+
+- Claude Code signed in with your claude.ai account on that machine. If it is not, run `claude` once without the proxy and use `/login`. The skills are the ones of that account.
+- Claude Code 2.1.323 or later.
+
+Run `/skills` in the session to see them, under `claude.ai sync`. Claude Code downloads them from Anthropic directly, not through the proxy. Once loaded they are part of the conversation: their names and descriptions, and the text of a skill in use, go to whichever model answers.
+
+To start one session without them, run `CLAUDE_CODE_SYNC_SKILLS=0 kano-proxy agent launch claude-code`. To turn them off in every Claude Code session on the machine, set `"syncClaudeAiSkills": false` in `~/.claude/settings.json`.
+
 ## claude.ai connectors
 
 With the proxy's key in place, Claude Code does not load your claude.ai connectors (Gmail, Google Drive and the others you connected on claude.ai), and Remote Control is not available. The proxy can bring the connectors back for sessions started with `kano-proxy agent launch claude-code`:
@@ -124,4 +135,4 @@ The account's token stays on the server. Connector calls are not model requests:
 
 ## Checked against
 
-Claude Code documentation, 2026-09-04: [Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect), [Gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol), [Model configuration](https://code.claude.com/docs/en/model-config). 2026-11-08, for fast mode and the WebFetch check: [Fast mode](https://code.claude.com/docs/en/fast-mode), [Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect). Claude Code 2.1.322, 2026-11-13, for `kano-proxy agent launch` and for the `env` block taking precedence over the shell: with a `settings.json` that named another gateway, the launch's endpoint, key and model were the ones sent.
+Claude Code documentation, 2026-09-04: [Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect), [Gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol), [Model configuration](https://code.claude.com/docs/en/model-config). 2026-11-08, for fast mode and the WebFetch check: [Fast mode](https://code.claude.com/docs/en/fast-mode), [Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect). Claude Code 2.1.322, 2026-11-13, for `kano-proxy agent launch` and for the `env` block taking precedence over the shell: with a `settings.json` that named another gateway, the launch's endpoint, key and model were the ones sent. 2026-12-24, for claude.ai skills: [Skills synced from claude.ai](https://code.claude.com/docs/en/skills#skills-synced-from-claude-ai), and Claude Code 2.1.358 against a mocked Anthropic.

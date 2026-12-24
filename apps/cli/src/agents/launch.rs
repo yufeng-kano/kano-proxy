@@ -27,6 +27,9 @@ pub const CODEX_KEY_ENV: &str = "KANO_PROXY_API_KEY";
 /// The provider id a launch defines. Not `agent setup`'s `kano`: `-c` overrides merge into
 /// a table of the same id key by key, and a set-up machine's table carries a bearer token.
 const CODEX_PROVIDER: &str = "kano-launch";
+/// With the launch's key set, Claude Code skips the skills sync of its claude.ai sign-in
+/// unless this asks for it. The sync goes to Anthropic with that sign-in, not to the proxy.
+const SYNC_SKILLS_ENV: &str = "CLAUDE_CODE_SYNC_SKILLS";
 /// Set to the empty string — which Claude Code reads as unset — in the launch's settings
 /// file. A `--settings` file only overrides the keys it names, so everything in the user's
 /// own settings or shell that carries another credential, another endpoint, a provider
@@ -493,6 +496,8 @@ enum AgentPlan {
         slots: Vec<String>,
         /// The model to start on, when the user's saved one is a name the group cannot serve.
         model: Option<String>,
+        /// Ask for the claude.ai skills sync: unless the user set the variable themselves.
+        sync_skills: bool,
     },
     Codex {
         model: String,
@@ -529,7 +534,8 @@ impl Plan {
                         saved.unwrap_or_default()
                     ));
                 }
-                AgentPlan::ClaudeCode { slots, model }
+                let sync_skills = field(&format!("env.{SYNC_SKILLS_ENV}")).or_else(|| std::env::var(SYNC_SKILLS_ENV).ok()).is_none_or(|v| v.is_empty());
+                AgentPlan::ClaudeCode { slots, model, sync_skills }
             }
             AgentKind::Codex => {
                 let set_up_here = field("model_providers.kano.base_url").as_deref() == Some(kind.group_base(base_url).as_str());
@@ -551,7 +557,7 @@ impl Plan {
 
     fn claude_settings(&self, base_url: &str, key: &str) -> Value {
         match &self.agent {
-            AgentPlan::ClaudeCode { slots, model } => claude_settings(base_url, slots, model.as_deref(), key),
+            AgentPlan::ClaudeCode { slots, model, sync_skills } => claude_settings(base_url, slots, model.as_deref(), *sync_skills, key),
             AgentPlan::Codex { .. } => Value::Null,
         }
     }
@@ -623,14 +629,18 @@ fn start_model(saved: Option<&str>, group: &Group, slots: &[String]) -> Option<S
 }
 
 /// The settings file a launched Claude Code reads through `--settings`: the keys `agent
-/// setup` writes, a name for every slot, no way into the background (the key does not
-/// outlive this command), and everything that must not leak in set to "".
-pub fn claude_settings(base_url: &str, slots: &[String], model: Option<&str>, key: &str) -> Value {
+/// setup` writes, the claude.ai skills of the machine's own sign-in, a name for every slot,
+/// no way into the background (the key does not outlive this command), and everything that
+/// must not leak in set to "".
+pub fn claude_settings(base_url: &str, slots: &[String], model: Option<&str>, sync_skills: bool, key: &str) -> Value {
     let name = |field: &str| field.strip_prefix("env.").unwrap_or(field).to_string();
     let mut env = Map::new();
     env.insert("ANTHROPIC_BASE_URL".into(), json!(AgentKind::ClaudeCode.group_base(base_url)));
     env.insert(name(claude_code::KEY_FIELD), json!(key));
     env.insert(name(claude_code::DISCOVERY_FIELD), json!("1"));
+    if sync_skills {
+        env.insert(SYNC_SKILLS_ENV.into(), json!("1"));
+    }
     for ((_, _, field), slot) in claude_code::SLOTS.iter().zip(slots) {
         env.insert(name(field), json!(slot));
     }
@@ -1341,7 +1351,7 @@ mod tests {
     #[test]
     fn the_settings_file_holds_setups_keys_and_clears_what_would_leak_in() {
         let slots = strings(&["claude-fable-5-1", "claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5"]);
-        let settings = claude_settings("https://p.example", &slots, None, "sk-kano-proxy-abc");
+        let settings = claude_settings("https://p.example", &slots, None, true, "sk-kano-proxy-abc");
         assert_eq!(settings["disableClaudeAiConnectors"], true);
         assert_eq!(settings["disableAgentView"], true, "a backgrounded session would outlive its key");
         assert!(settings.get("model").is_none(), "the user's saved model is left alone when it can work");
@@ -1349,6 +1359,7 @@ mod tests {
         assert_eq!(env["ANTHROPIC_BASE_URL"], "https://p.example/g/claude-code/anthropic");
         assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "sk-kano-proxy-abc");
         assert_eq!(env["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"], "1");
+        assert_eq!(env["CLAUDE_CODE_SYNC_SKILLS"], "1", "the launch's key would otherwise stop the claude.ai skills sync");
         assert_eq!(env["ANTHROPIC_DEFAULT_FABLE_MODEL"], "claude-fable-5-1");
         assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "claude-haiku-4-5");
         // A --settings file only overrides the keys it names: another credential, another
@@ -1371,7 +1382,7 @@ mod tests {
         for name in cleared {
             assert_eq!(env[name], "", "{name}");
         }
-        assert_eq!(env.as_object().unwrap().len(), 3 + 4 + cleared.len(), "endpoint, key, discovery; four slots; and exactly these cleared");
+        assert_eq!(env.as_object().unwrap().len(), 4 + 4 + cleared.len(), "endpoint, key, discovery, skills; four slots; and exactly these cleared");
 
         // The model the user saved: an alias or a served name stays, another gateway's id
         // is replaced by the Opus slot for this session.
@@ -1381,7 +1392,9 @@ mod tests {
         assert_eq!(start_model(Some("default"), &g, &slots), None);
         assert_eq!(start_model(Some("claude-sonnet-5"), &g, &slots), None);
         assert_eq!(start_model(Some("us.anthropic.claude-opus-5-v1:0"), &g, &slots).as_deref(), Some("claude-opus-5"));
-        assert_eq!(claude_settings("https://p.example", &slots, Some("claude-opus-5"), "k")["model"], "claude-opus-5");
+        assert_eq!(claude_settings("https://p.example", &slots, Some("claude-opus-5"), true, "k")["model"], "claude-opus-5");
+        // A value of the user's own must not be named here: the file would override it.
+        assert!(claude_settings("https://p.example", &slots, None, false, "k")["env"].get("CLAUDE_CODE_SYNC_SKILLS").is_none());
     }
 
     #[test]
