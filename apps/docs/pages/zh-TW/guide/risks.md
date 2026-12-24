@@ -13,7 +13,7 @@ Kano Proxy 是非官方的獨立專案。透過它使用訂閱帳號，可能違
 
 為了使用訂閱帳號，Kano Proxy 會照該供應商官方命令列工具的方式登入和送出請求。這些請求從 Kano Proxy 所在的伺服器送出，不是從供應商的 app 送出。
 
-Claude Code、Codex、Grok 和 Antigravity 帳號都是這樣。自訂端點和本機模型不一樣：你用的是自己的 API 金鑰或自己的模型伺服器，請求會送到你指定的地方。
+Claude Code、Codex、Grok 和 Antigravity 帳號都是這樣。OpenCode Go 有一部分不同：登入方式和 OpenCode 自己的工具一樣，但它的模型端點有公開文件，允許其他工具使用，Kano Proxy 也會在每個請求裡表明自己的名稱。自訂端點和本機模型不一樣：你用的是自己的 API 金鑰或自己的模型伺服器，請求會送到你指定的地方。
 
 ## 使用說明的各點
 
@@ -34,6 +34,7 @@ Claude Code、Codex、Grok 和 Antigravity 帳號都是這樣。自訂端點和�
 | Codex | OpenAI [Terms and policies](https://openai.com/policies/) 與 [Usage policies](https://openai.com/policies/usage-policies/) |
 | Grok | xAI [Terms of Service](https://x.ai/legal/terms-of-service) |
 | Antigravity | Google Antigravity [Terms of Service](https://antigravity.google/terms) |
+| OpenCode Go | OpenCode [Terms of Service](https://opencode.ai/legal/terms-of-service)。條款禁止把帳號或憑證提供給第三方，[分享給團隊](/zh-TW/app/team)也算 |
 
 ## 由別人代管的站台
 

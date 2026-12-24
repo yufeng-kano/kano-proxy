@@ -19,6 +19,7 @@ pub mod grok_encrypted_content;
 pub mod grok_reasoning_cache;
 pub mod grok_reasoning_recovery;
 pub mod identity;
+pub mod opencode_go;
 pub mod refresh;
 pub mod registry;
 pub mod types;
@@ -37,9 +38,12 @@ pub enum ProviderId {
     Grok,
     #[serde(rename = "antigravity")]
     Antigravity,
+    #[serde(rename = "opencode-go")]
+    OpencodeGo,
 }
 
-pub const PROVIDERS: [ProviderId; 4] = [ProviderId::ClaudeCode, ProviderId::Codex, ProviderId::Grok, ProviderId::Antigravity];
+pub const PROVIDERS: [ProviderId; 5] =
+    [ProviderId::ClaudeCode, ProviderId::Codex, ProviderId::Grok, ProviderId::Antigravity, ProviderId::OpencodeGo];
 
 impl ProviderId {
     pub fn as_str(self) -> &'static str {
@@ -48,6 +52,7 @@ impl ProviderId {
             ProviderId::Codex => "codex",
             ProviderId::Grok => "grok",
             ProviderId::Antigravity => "antigravity",
+            ProviderId::OpencodeGo => "opencode-go",
         }
     }
     pub fn parse(s: &str) -> Option<ProviderId> {

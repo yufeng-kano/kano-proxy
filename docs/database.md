@@ -64,7 +64,7 @@ Primary key `(user_id, version)`. Added by `0006_usage_notice.sql`.
 |--------|------|-------|
 | id | TEXT PK | |
 | user_id | TEXT FK | `ON DELETE CASCADE` |
-| provider | TEXT | builtin `claude-code` \| `codex` \| `grok` \| `antigravity`, **or** a custom provider's `slug` (see `custom_providers` below), **or** a CLI provider's `slug` (its one internal state row — see `cli_providers` below) |
+| provider | TEXT | builtin `claude-code` \| `codex` \| `grok` \| `antigravity` \| `opencode-go`, **or** a custom provider's `slug` (see `custom_providers` below), **or** a CLI provider's `slug` (its one internal state row — see `cli_providers` below) |
 | external_account_id | TEXT | nullable; upstream account id when known (e.g. codex's ChatGPT account id) |
 | label | TEXT | nullable; email or display name, **synced from upstream** on every usage refresh (an accounts read past the usage TTL, or the background refresh) — not user-editable. A CLI provider's internal row carries the provider's display name instead, rewritten by its rename |
 | custom_label | TEXT | nullable; the operator's own name for this account. Wins over `label` for display and is **never** overwritten by the upstream sync |
@@ -124,7 +124,7 @@ User-defined custom upstream providers (BYO endpoint + API key — see [provider
 
 `UNIQUE(user_id, slug)`. No `status` column here either — same computed-from-bench convention as `upstream_accounts`, over that provider's account row(s).
 
-**Slug reservation vs. existing rows.** When a slug later becomes a builtin provider id, reserving it only blocks *new* creates — an already-stored custom provider under that slug would be shadowed by the builtin lookup and become unreachable. Reserving one therefore takes a data migration that renames the stored slug (as `antigravity` became `antigravity-custom` when Antigravity became builtin) and rewrites everything keyed by it in the same step: `upstream_accounts.provider`, `provider_settings.provider` and the group target prefixes in `model_group_models.targets_json`. A user who already owns the new slug falls through to `-2`, then `-3`, as static passes, because the targets rewrite is a string replace that must know the exact replacement. Each pass first deletes a `provider_settings` row already under its target name (it would collide with the `(user_id, provider)` primary key). `request_logs.provider` is left as history. The runtime slug rename (`db::custom_providers::rename_custom_provider_slug`) follows the same rewrite set, per user and in one transaction.
+**Slug reservation vs. existing rows.** When a slug later becomes a builtin provider id, reserving it only blocks *new* creates — an already-stored custom provider under that slug would be shadowed by the builtin lookup and become unreachable. Reserving one therefore takes a data migration that renames the stored slug and rewrites everything keyed by it in the same step: `upstream_accounts.provider`, `provider_settings.provider`, the group target prefixes in `model_group_models.targets_json`, and `request_logs.provider` / `model`: under the old name a log row would read as the builtin's traffic, and a spend limit that leaves subscriptions out, or a team's `model:` limit, would stop counting it. `0015_opencode_go_slug.sql` is the one in this history: a custom endpoint or CLI provider called `opencode-go` becomes `opencode-go-custom`, or `-custom-2`, `-custom-3` and so on when the user already has that name. It first deletes a `provider_settings` row already under the new name (it would collide with the `(user_id, provider)` primary key). A teammate the row is shared with keeps working too: their log rows on that account follow its new slug, and a target `opencode-go/<model>` in their own groups becomes `opencode-go-custom/<model>`, which is right unless the owner's row had to take a numbered name. Clients that call `opencode-go/<model>` reach the builtin from then on, so the release notes say so. The runtime slug rename (`db::custom_providers::rename_custom_provider_slug`) follows the same rewrite set per user and in one transaction, except that it leaves `request_logs` as history: the old name does not become anything else there.
 
 ### `cli_devices`
 
@@ -354,7 +354,7 @@ Migrations are plain SQL files embedded in the server binary, in two histories t
 
 | History | Files | List | History table | Owns |
 |---|---|---|---|---|
-| Core | `apps/api/crates/kano-proxy-core/migrations/0001_core_baseline.sql` … `0014_launch_keys_and_connector_use.sql` | `kano_proxy_core::db::CORE_MIGRATIONS` | `core_migrations` | § Tables |
+| Core | `apps/api/crates/kano-proxy-core/migrations/0001_core_baseline.sql` … `0015_opencode_go_slug.sql` | `kano_proxy_core::db::CORE_MIGRATIONS` | `core_migrations` | § Tables |
 | Teams and App connect | `apps/api/crates/kano-proxy-api/migrations/cloud_0001_baseline.sql` … `cloud_0007_retire_billing_data.sql` | `kano_proxy_api::migrations::SERVER_MIGRATIONS` | `cloud_migrations` | § Teams and App connect tables |
 
 The server binary (`apps/api/crates/kano-proxy-api/src/main.rs`) applies the core history first and the second history after it, because the `cloud_` tables reference core rows. The runner is `kano_proxy_core::db::migrate` (`apps/api/crates/kano-proxy-core/src/db/mod.rs`):

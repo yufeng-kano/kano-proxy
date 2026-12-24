@@ -56,6 +56,12 @@ it("offers Sign in again on an expired row while the section is not being edited
   expect(html).not.toContain("Remove owner@example.com")
 })
 
+it("tells two OpenCode Go workspaces of one login apart", async () => {
+  const signedIn = { email: "owner@example.com", org_name: "Side project" }
+  const html = await render(AccountCard, { account: account({ account: signedIn }), provider: "opencode-go" })
+  expect(html).toContain("owner@example.com (Side project)")
+})
+
 it("never prints the raw auth error on an expired row", async () => {
   const withBars = await render(AccountCard, { account: expired, provider: "claude-code" })
   expect(withBars).not.toContain("usage 401")

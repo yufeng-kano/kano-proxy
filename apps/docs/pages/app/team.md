@@ -47,7 +47,7 @@ The dialog opens with a warning: most providers' terms forbid sharing a subscrip
 
 The dialog lists only what is yours:
 
-- **Accounts** of the built-in providers: Claude Code, Codex, Grok and Antigravity.
+- **Accounts** of the built-in providers: Claude Code, Codex, Grok, Antigravity and OpenCode Go. OpenCode's terms forbid making an account available to anyone else, so read [Risks and terms](/guide/risks) before you share one.
 - **Custom endpoints**. Teammates call an endpoint by its prefix and see its name, format and models. They never see its URL or key.
 - **CLI** providers. Teammates call one by its prefix like an endpoint and see its name, format, the models you chose to expose and whether it is connected, never your device's name. They can call only those models. Their requests run on your machine through your `kano-proxy` tunnel, and your local server sees them. It works only while your machine is on and the tunnel is connected.
 

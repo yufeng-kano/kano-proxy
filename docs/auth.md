@@ -84,7 +84,7 @@ A signed-in user accepts the usage notice before any other session route answers
 
 ## Upstream OAuth (account binding)
 
-The public OAuth client ids default to the well-known CLI ones (`CLAUDE_CODE_OAUTH_CLIENT_ID`, `CODEX_OAUTH_CLIENT_ID`, `GROK_OAUTH_CLIENT_ID` override them; Antigravity has no default, below). Credentials are encrypted at rest with `TOKEN_ENCRYPTION_KEY` (§ Encryption).
+The public OAuth client ids default to the well-known CLI ones (`CLAUDE_CODE_OAUTH_CLIENT_ID`, `CODEX_OAUTH_CLIENT_ID`, `GROK_OAUTH_CLIENT_ID`, `OPENCODE_OAUTH_CLIENT_ID` override them; Antigravity has no default, below). Credentials are encrypted at rest with `TOKEN_ENCRYPTION_KEY` (§ Encryption).
 
 ### Claude Code
 
@@ -114,6 +114,20 @@ The public OAuth client ids default to the well-known CLI ones (`CLAUDE_CODE_OAU
 - Device-code flow in admin UI (poll until complete).
 - Multi-account store (extend beyond single-token local tools).
 
+### OpenCode Go
+
+Device-code flow against OpenCode Console, the one OpenCode's own client uses (`anomalyco/opencode`, `packages/core/src/plugin/provider/opencode.ts`, read 2026-12-25). Every body is JSON, not form-encoded.
+
+- Start: `POST https://opencode.ai/console/auth/device/code` with `{client_id, supports_org_scope: true}`. The answer carries `device_code`, `user_code`, `verification_uri_complete`, `expires_in` and `interval`. `supports_org_scope` lets the user pick a workspace on the approval page.
+- `verification_uri_complete` may be relative, so it is resolved against `https://opencode.ai/console/`. The browser is sent there, so a result that is not `https` on `opencode.ai` fails the start with `502`.
+- Poll: `POST https://opencode.ai/console/auth/device/token` with `{grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code, client_id}`. While the user has not approved it answers `authorization_pending`, or `slow_down`, which asks for five more seconds between polls. `access_denied` and `expired_token` are final: the pending login row is dropped and the dialog stops polling.
+- Tokens: `access_token` is the Bearer token for the models, with `refresh_token`, `expires_in` and, when a workspace was picked, `org_id`.
+- Refresh: the same token endpoint with `{grant_type: "refresh_token", refresh_token, client_id}`. **The refresh token rotates**, so the new one is stored in the same write as the access token. `400 invalid_grant` means the sign-in is over.
+- Identity: `GET https://opencode.ai/console/api/user` (`{id, email}`) for the label, `GET https://opencode.ai/console/api/orgs` (`[{id, name}]`) for the workspace. The workspace is the one `org_id` names; without an `org_id`, the first by name, as OpenCode's client picks it. Its id is stored as the account id, its name in `account_meta_json.org_name`. A failure of either read does not lose the tokens the user just approved: the account is bound without that fact. A reconnect is the exception: when no workspace can be named, it answers `502` and leaves the row as it was, since the guard below has nothing to compare and the row's requests would stop naming their workspace.
+- Two workspaces of one login are two subscriptions, so the row is labelled `<email> (<workspace>)` when both are known, here and wherever accounts are listed, and a reconnect must come back to the same workspace (the identity guard compares the account id, § Management routes).
+
+The client id defaults to the one OpenCode's client sends (`opencode-cli`), like the other well-known CLI ids. `OPENCODE_OAUTH_CLIENT_ID` replaces it, for an operator who has an id of their own from OpenCode. A workspace API key works too, pasted through the manual step (`accounts/import` below): it is stored without a refresh token and never refreshed.
+
 ### Antigravity
 
 Plain Google OAuth 2.0 authorization code flow with a **confidential** client. No PKCE — the client secret is required on the code exchange *and* on every refresh.
@@ -130,7 +144,7 @@ So the flow is authorize-then-paste, like Claude Code: the user approves, the br
 
 After the exchange, login resolves the account's CloudCode project once (`v1internal:loadCodeAssist`, falling back to `v1internal:onboardUser`) and stores the project id **inside the encrypted credential payload** (the tier is recorded as the account's `plan_type` meta) — no new column, and nothing on the dispatch path pays for that lookup. A bootstrap failure does not lose the tokens the user just approved: the account is bound anyway and the adapter retries the bootstrap on first use.
 
-**The credential pair is not in this repo, and the provider is off until an operator supplies one.** `ANTIGRAVITY_OAUTH_CLIENT_ID` and `ANTIGRAVITY_OAUTH_CLIENT_SECRET` have **no built-in default** — with either unset, `POST /api/providers/antigravity/login` answers `400` naming the two variables instead of starting a flow that cannot finish, and the refresh path declines rather than burning a refresh token on a call that must fail. This differs from the other three providers, whose well-known CLI client ids are plain public identifiers with no secret attached.
+**The credential pair is not in this repo, and the provider is off until an operator supplies one.** `ANTIGRAVITY_OAUTH_CLIENT_ID` and `ANTIGRAVITY_OAUTH_CLIENT_SECRET` have **no built-in default** — with either unset, `POST /api/providers/antigravity/login` answers `400` naming the two variables instead of starting a flow that cannot finish, and the refresh path declines rather than burning a refresh token on a call that must fail. This differs from the other providers, whose well-known CLI client ids are plain public identifiers with no secret attached.
 
 Two reasons, and the second is the load-bearing one:
 
@@ -153,7 +167,7 @@ The endpoints themselves are undocumented and may change or be closed without no
 | DELETE | `/api/providers/:provider/accounts/:id` |
 | POST | `/api/providers/:provider/accounts/import` |
 
-`:provider` ∈ `claude-code` | `codex` | `grok` | `antigravity` (anything else is `400 invalid provider`; the one exception is the account write below). `accounts/import` is a manual credential-ingest route (bootstrapping / tests) — same shape as a completed OAuth login, but the caller supplies `access_token` (and optional `refresh_token` / `expires_at` / `account_id` / `email` / `label` / `client_id` / `token_endpoint`) directly instead of running the OAuth dance; it answers `{ok: true, id}`.
+`:provider` ∈ `claude-code` | `codex` | `grok` | `antigravity` | `opencode-go` (anything else is `400 invalid provider`; the one exception is the account write below). `accounts/import` is a manual credential-ingest route (bootstrapping / tests) — same shape as a completed OAuth login, but the caller supplies `access_token` (and optional `refresh_token` / `expires_at` / `account_id` / `email` / `label` / `client_id` / `token_endpoint`) directly instead of running the OAuth dance; it answers `{ok: true, id}`.
 
 `POST /api/providers/:provider/login` takes an optional JSON body `{account_id}`. Without it (empty body, or no `account_id`) the flow binds a **new** account. With it, the same OAuth flow **reconnects an existing row** — the fix for a row whose refresh token died (`status: "reauth"`, [providers.md](./providers.md) § Usage cache):
 
@@ -161,7 +175,7 @@ The endpoints themselves are undocumented and may change or be closed without no
 - Complete: after the token exchange, the row is reloaded by `(user_id, id)`. Gone (or its provider changed) → `404 {"error":"account was removed; add it again"}`.
 - **Identity guard.** When the row has a stored `external_account_id` and the login returned one, they must match. When the stored `account_meta_json.email` and the login's email are both known, they must match case-insensitively. Either mismatch → `409 {"error":"Signed in as <new>, but this row is <old>. Sign in with <old>, or use Add account for a different account."}` and the row is untouched. Neither identity known → allowed.
 - On success one `UPDATE … WHERE user_id = ? AND id = ?` replaces, in place: `encrypted_payload`, `label`, `external_account_id` (`COALESCE(new, old)`), and `account_meta_json` (the stored object with the login's non-null keys merged over it, so plan facts the login does not return survive). It nulls the bench (`bench_until`, `bench_reason`, `bench_scopes_json`), the usage cache (`usage_snapshot_json`, `usage_fetched_at`, `usage_fetching_at`, so the next list read fetches fresh usage and recomputes the status), `refreshing_at` (an in-flight refresh then fails its compare-and-release instead of overwriting the new credential, or recording its failure against it) and the recorded sign-in state (`refresh_failure_json`, `sign_in_rejected_at`, [providers.md](./providers.md) § Sign-in state). `id`, `priority`, `custom_label` and `created_at` are kept, so group pins on `model_group_models.account_id` keep working. Response `{ok: true, token_id: <same id>, label, reconnected: true}`.
-- The pending login row is consumed on success **and** on the 404/409 outcomes above: the upstream code it carried has already been exchanged, so the user starts again either way.
+- The pending login row is consumed on success **and** on the 404/409 outcomes above, and on OpenCode Go's `502` for a sign-in with no workspace: the upstream code it carried has already been exchanged, so the user starts again either way.
 
 `PUT /api/providers/:provider/accounts/order` rewrites the pool's order: body `{ids: string[]}` listing **every** row `GET …/accounts` returned for that provider — the caller's own and the ones teammates share with them ([teams.md](./teams.md)) — exactly once, first routed first. Anything else (a missing, duplicate, unknown or foreign id) is `400` and writes nothing. Priorities are renumbered `n..1`: own rows on `upstream_accounts.priority` in one transaction, then shared rows one by one through the pool extension's `set_shared_priority`, in the caller's pool only. `409 {"error":"the pool changed; reload and try again"}` when a share was withdrawn between the read and the write; the own rows already hold the order just sent, so reload and retry. This is the only route that orders a pool.
 

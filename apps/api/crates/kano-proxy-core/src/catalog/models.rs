@@ -676,7 +676,7 @@ mod tests {
         let out = list_models_for_user(&state, &user, ListModelsOptions::default()).await;
         let mut provider_ids: Vec<String> = out.providers.iter().map(|s| s.provider.clone()).collect();
         provider_ids.sort();
-        assert_eq!(provider_ids, ["antigravity", "claude-code", "codex", "grok"]);
+        assert_eq!(provider_ids, ["antigravity", "claude-code", "codex", "grok", "opencode-go"]);
         assert!(out.models.is_empty(), "nothing bound means nothing listed, never an invented catalog");
     }
 

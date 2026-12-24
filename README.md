@@ -25,7 +25,7 @@
 
 ---
 
-**Kano Proxy** puts the AI accounts you already have behind one endpoint. Connect your subscriptions (Claude, ChatGPT Codex, SuperGrok, Google AI Pro/Ultra), your own OpenAI- or Anthropic-compatible endpoints, or a model running on your laptop. Then use any of them from a coding agent or from your own code, through the standard OpenAI and Anthropic APIs.
+**Kano Proxy** puts the AI accounts you already have behind one endpoint. Connect your subscriptions (Claude, ChatGPT Codex, SuperGrok, Google AI Pro/Ultra, OpenCode Go), your own OpenAI- or Anthropic-compatible endpoints, or a model running on your laptop. Then use any of them from a coding agent or from your own code, through the standard OpenAI and Anthropic APIs.
 
 It is one Rust server and a PostgreSQL database, run with docker compose on a machine you control. Your provider credentials stay on the server. Your tools only ever hold a Kano API key.
 
@@ -135,6 +135,7 @@ Example ids (your own list is on **Models**):
 | ChatGPT Codex | `codex/gpt-5.6-sol` |
 | xAI Grok | `grok/grok-4.5` |
 | Google Antigravity | `antigravity/gemini-3-flash` |
+| OpenCode Go | `opencode-go/kimi-k3` |
 | A custom endpoint or local model | `<slug>/<model>`, with the slug you gave it |
 
 Any tool or SDK that takes a base URL and an API key works the same way, including Aider and the OpenAI and Anthropic SDKs. Setup pages: [Cursor](./apps/docs/pages/agents/cursor.md) · [Cline](./apps/docs/pages/agents/cline.md) · [OpenCode](./apps/docs/pages/agents/opencode.md)
@@ -163,6 +164,7 @@ More: [Endpoints and model ids](./apps/docs/pages/reference/endpoints.md) · [Ro
 | ChatGPT Codex | A ChatGPT Plus, Team or Pro subscription |
 | xAI Grok | A SuperGrok subscription |
 | Google Antigravity | Google AI Pro or Ultra |
+| OpenCode Go | An OpenCode Go subscription |
 | Custom endpoints | Any OpenAI- or Anthropic-compatible API: a base URL and a key |
 | Local models | Ollama, LM Studio, vLLM or llama.cpp on your machine, through the CLI |
 

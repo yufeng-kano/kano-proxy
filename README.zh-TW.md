@@ -25,7 +25,7 @@
 
 ---
 
-**Kano Proxy** 把你已經有的 AI 帳號集中到一個端點後面。連接你的訂閱（Claude、ChatGPT Codex、SuperGrok、Google AI Pro/Ultra）、你自己的 OpenAI 或 Anthropic 相容端點，或是你電腦上跑的模型，之後就能透過標準的 OpenAI 與 Anthropic API，在 coding agent 或自己的程式裡使用其中任何一個。
+**Kano Proxy** 把你已經有的 AI 帳號集中到一個端點後面。連接你的訂閱（Claude、ChatGPT Codex、SuperGrok、Google AI Pro/Ultra、OpenCode Go）、你自己的 OpenAI 或 Anthropic 相容端點，或是你電腦上跑的模型，之後就能透過標準的 OpenAI 與 Anthropic API，在 coding agent 或自己的程式裡使用其中任何一個。
 
 它是一個 Rust 伺服器加一個 PostgreSQL 資料庫，用 docker compose 跑在你自己掌控的機器上。供應商的憑證只留在伺服器上，你的工具手上只有一把 Kano API key。
 
@@ -135,6 +135,7 @@ id 範例（你實際能用的清單在 **Models**）：
 | ChatGPT Codex | `codex/gpt-5.6-sol` |
 | xAI Grok | `grok/grok-4.5` |
 | Google Antigravity | `antigravity/gemini-3-flash` |
+| OpenCode Go | `opencode-go/kimi-k3` |
 | 自訂端點或本機模型 | `<slug>/<model>`，slug 是你取的名稱 |
 
 只要工具或 SDK 能填 base URL 和 API key，用法都一樣，包括 Aider 以及 OpenAI 與 Anthropic 的 SDK。設定頁：[Cursor](./apps/docs/pages/zh-TW/agents/cursor.md) · [Cline](./apps/docs/pages/zh-TW/agents/cline.md) · [OpenCode](./apps/docs/pages/zh-TW/agents/opencode.md)
@@ -163,6 +164,7 @@ id 範例（你實際能用的清單在 **Models**）：
 | ChatGPT Codex | ChatGPT Plus、Team 或 Pro 訂閱 |
 | xAI Grok | SuperGrok 訂閱 |
 | Google Antigravity | Google AI Pro 或 Ultra |
+| OpenCode Go | OpenCode Go 訂閱 |
 | 自訂端點 | 任何相容 OpenAI 或 Anthropic 的 API：一個 base URL 加一把 key |
 | 本機模型 | 透過 CLI 接上你電腦上的 Ollama、LM Studio、vLLM 或 llama.cpp |
 

@@ -27,6 +27,7 @@ const byProvider = reactive<Record<ProviderId, ProviderState>>({
   codex: emptyState(),
   grok: emptyState(),
   antigravity: emptyState(),
+  "opencode-go": emptyState(),
 })
 
 export function useAccounts() {

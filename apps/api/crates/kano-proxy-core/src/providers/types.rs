@@ -41,12 +41,15 @@ pub struct AccountUsage {
     pub show_credits: bool,
 }
 
-/// Opaque client-supplied affinity ids forwarded verbatim upstream; never generated here.
+/// Opaque client-supplied ids; never generated here. The first three are Grok's stickiness
+/// headers, forwarded to it verbatim. `client_session` is the conversation id a coding agent
+/// sends in a header of its own, read by OpenCode Go alone (docs/providers.md § OpenCode Go).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AffinityIds {
     pub conv_id: Option<String>,
     pub session_id: Option<String>,
     pub turn_idx: Option<String>,
+    pub client_session: Option<String>,
 }
 
 /// The normalized chat request every adapter receives.

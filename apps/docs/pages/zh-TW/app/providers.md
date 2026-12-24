@@ -9,7 +9,7 @@ Providers 是連接帳號和端點的地方，負責回應你的請求。你能�
 
 可以接三種：
 
-- **訂閱帳號**：Claude Code、Codex、Grok、Antigravity。登入你已經在付費的訂閱。
+- **訂閱帳號**：Claude Code、Codex、Grok、Antigravity、OpenCode Go。登入你已經在付費的訂閱。
 - **自訂端點**：任何你有金鑰的 OpenAI 或 Anthropic 相容 API。
 - **CLI 供應商**：跑在你自己電腦上的模型伺服器，透過 `kano-proxy` CLI 接進來。
 
@@ -46,7 +46,7 @@ Providers 是連接帳號和端點的地方，負責回應你的請求。你能�
 - **Sign-in ends in …**：你自己的帳號狀態旁的標記，旁邊附 **Sign in again**。帳號在標記顯示的時間之前還能用；滑鼠移到標記上可以看到確切時間。在那之前重新登入，請求就不會中斷。Claude Code 的帳號會在登入到期前七天出現這個標記，因為 Claude 在你登入時就會告知到期日。另外，不管哪個供應商，只要供應商拒絕更新一個目前還能用的登入，也會出現：Claude Code 最多提早四小時，Grok 一小時，其他最多五分鐘。在 Kano Proxy 開始記錄這個日期之前登入的 Claude Code 帳號，要重新登入一次之後才會有七天的提示。
 - **Couldn't read usage**：上一次讀取用量失敗時，狀態旁會出現這段簡短提示。滑鼠移到上面可以看到供應商回傳的錯誤。用量條保留最後一次讀到的數值。分享給你的帳號、**Sign-in expired** 的帳號，以及不影響請求的讀取錯誤（例如讀取用量本身被限流），都不會顯示這段提示。
 - **用量條**：供應商回報幾個用量區間就有幾條，例如 **5h** 和 **Week**，各自顯示已用百分比和重置時間。通過驗證的 Claude Ultra 帳號沒有 5 小時限制，所以只有週額度的用量條。Antigravity 依序是 **Gemini 5h**、**Gemini Week**，Google AI Pro 方案接著是 Gemini 4 Argon 專屬的週額度 **Argon Week**，最後是 **Other 5h**、**Other Week**。這幾條各對應一組模型。某一條滿了，只會擋下那一組的模型，帳號狀態不會改變。沒有組名的用量條（例如 **Week**）涵蓋所有模型，滿了會讓這一列變成 **Limit reached**。剛加入的帳號在用過之前沒有用量條。**Sign-in expired** 的帳號，用量條會變淡，顯示的是最後一次讀到的用量。
-- **Today's pace**：一天以上的用量條（例如 **Week**）上會有一條細線，標出這段區間平均分著用，到今天結束時該用到哪裡。例如一週的第 4 天，線在 57%。重置時間後面也會寫出同一個數字，例如 **Today's pace 57%**。用量條超過那條線，就是用得比平均快。這條線只是參考，不會改變用量條的顏色、帳號狀態，也不影響請求由哪個帳號處理。5h 用量條和 Grok 的 **Week** 沒有這條線。滑鼠移到用量條上（手機上點一下）會出現說明。每個帳號的一天從它自己的用量重置時間開始算，所以重置前最後 24 小時，線會在 100%。在 **Settings › General › Usage pace** 可以關掉這條線、改成只把一週分給平日（週末時線會停在週五的位置），或不用 **Reset time**，改成每天固定從某個整點開始。這些設定只存在這個瀏覽器。
+- **Today's pace**：一天以上的用量條（例如 **Week**）上會有一條細線，標出這段區間平均分著用，到今天結束時該用到哪裡。例如一週的第 4 天，線在 57%。重置時間後面也會寫出同一個數字，例如 **Today's pace 57%**。用量條超過那條線，就是用得比平均快。這條線只是參考，不會改變用量條的顏色、帳號狀態，也不影響請求由哪個帳號處理。5h 用量條、Grok 的 **Week** 和 OpenCode Go 的 **Month** 沒有這條線。滑鼠移到用量條上（手機上點一下）會出現說明。每個帳號的一天從它自己的用量重置時間開始算，所以重置前最後 24 小時，線會在 100%。在 **Settings › General › Usage pace** 可以關掉這條線、改成只把一週分給平日（週末時線會停在週五的位置），或不用 **Reset time**，改成每天固定從某個整點開始。這些設定只存在這個瀏覽器。
 - **Credits**：Codex 或 Antigravity 回報點數餘額時，用量條下方會多一列，例如 `1,500 left` 或 `Unlimited`。Codex 帳號有點數但沒有回報餘額時，顯示 `Available`。餘額沒有總量，所以不畫成用量條。
 
 ### Custom endpoints
@@ -82,7 +82,7 @@ Providers 是連接帳號和端點的地方，負責回應你的請求。你能�
 勾選項在編輯模式下的位置：
 
 - **Claude Code** 帳號：三個都有，在該帳號 **Edit account** 對話框的 **Requests**（編輯模式下按該列的鉛筆）。
-- **Codex** 帳號：**Remove fast mode** 和 **Hide Claude Code identity**，位置一樣。
+- **Codex** 和 **OpenCode Go** 帳號：**Remove fast mode** 和 **Hide Claude Code identity**，位置一樣。
 - **Grok** 和 **Antigravity** 帳號：只有 **Hide Claude Code identity**，位置一樣。Kano Proxy 本來就不會把 fast mode 送給這兩個供應商。
 - 每個自訂端點：**Remove fast mode**、**Hide Claude Code identity**、**Keep prompt cache for 1 hour**（僅 Anthropic 格式），以及 **Custom request fields (JSON)**，在端點的 **Edit** 對話框 **Request** 分頁。
 - 每個 CLI 供應商：跟自訂端點一樣，在該供應商的 **Edit** 對話框。
@@ -143,12 +143,14 @@ JSON 物件裡任何位置的字串——獨立值、內嵌在較長字串裡、
 2. 按 **Continue**。供應商自己的登入頁會在新分頁打開。如果被瀏覽器擋下，按 **Open sign-in page**。
 3. 依對話框對該供應商的說明完成登入：
    - **Claude Code**：同意授權，複製拿到的授權碼，貼回對話框，再按 **Finish**。
-   - **Codex** 和 **Grok**：在打開的頁面輸入對話框顯示的代碼，然後同意。對話框過幾秒會自己偵測到；按 **I've approved it** 可以立刻檢查。
+   - **Codex**、**Grok** 和 **OpenCode Go**：在打開的頁面輸入對話框顯示的代碼，然後同意。對話框過幾秒會自己偵測到；按 **I've approved it** 可以立刻檢查。
    - **Antigravity**：同意授權。Google 接著會把你導到一個打不開的 `localhost` 網址，這是正常的。從瀏覽器網址列複製這個網址，貼回對話框，再按 **Finish**。
+
+OpenCode Go 的同意頁會問你要用哪個 workspace，請選有 Go 訂閱的那一個。部分模型（例如 DeepSeek V4）還要在 OpenCode 的 **Settings › Privacy › Regions** 開啟 **Global** 地區。如果 OpenCode 的 **Use balance** 是開的，額度剛用完時送出的請求可能從餘額扣款，不想要就把它關掉。
 
 新帳號會排到帳號池最上面，成為 **Primary**。同一個供應商可以接好幾個帳號。
 
-如果你手上已經有某個帳號的 token，可以改用 **Enter tokens manually**，填入 access token，refresh token 和名稱可以不填。
+如果你手上已經有某個帳號的 token，可以改用 **Enter tokens manually**，填入 access token，refresh token 和名稱可以不填。OpenCode Go 可以直接把它主控台的 API key 當作 access token。
 
 ### 處理登入失效的帳號
 

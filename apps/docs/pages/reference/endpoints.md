@@ -46,6 +46,7 @@ A model id has two parts, split at the first slash:
 | `codex` | `codex/gpt-5.6-sol` |
 | `grok` | `grok/grok-4.5` |
 | `antigravity` | `antigravity/gemini-3-flash` |
+| `opencode-go` | `opencode-go/kimi-k3` |
 | a custom endpoint with slug `mygw` | `mygw/<model the endpoint knows>` |
 | a local model with slug `my-mac` | `my-mac/<model the local server reports>` |
 
@@ -96,13 +97,14 @@ none  low  medium  high  xhigh  max
 | `codex` | `xhigh` |
 | `grok` | `xhigh` |
 | `antigravity` | `high` |
+| `opencode-go` | sent as is, never lowered; each model has its own list |
 | custom endpoint, OpenAI format | sent as is, never lowered |
 | custom endpoint, Anthropic format | not sent from the OpenAI base; on the Anthropic base your `thinking` settings pass through unchanged |
 
 ## Audio
 
 - **Transcription.** `POST /openai/v1/audio/transcriptions` works only with custom endpoints in OpenAI format. Other providers answer `400 unsupported_modality`.
-- **Audio input in chat.** An `input_audio` part in a `/chat/completions` message reaches `antigravity`, `grok`, and OpenAI-format custom endpoints. `claude-code`, `codex`, and Anthropic-format custom endpoints reject it with `400 unsupported_modality`. The Anthropic base has no audio input.
+- **Audio input in chat.** An `input_audio` part in a `/chat/completions` message reaches `antigravity`, `grok`, `opencode-go`, and OpenAI-format custom endpoints. `claude-code`, `codex`, and Anthropic-format custom endpoints reject it with `400 unsupported_modality`. The Anthropic base has no audio input.
 
 ## Which account answered
 

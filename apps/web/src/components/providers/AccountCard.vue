@@ -67,7 +67,7 @@ const { providerRowAccessory } = useWebExtensions()
  * upstream returns them as a placeholder for "no profile", where the account
  * id at least distinguishes two accounts from each other.
  */
-const GENERIC_LABELS = new Set(["claude", "codex", "grok", "antigravity"])
+const GENERIC_LABELS = new Set(["claude", "codex", "grok", "antigravity", "opencode-go"])
 
 /**
  * The real account behind the row — the email/username upstream reports.
@@ -88,7 +88,8 @@ const identity = computed(() => {
     (typeof meta.plan_type === "string" && meta.plan_type) ||
     null
   const label = a.label && a.label !== a.custom_label ? a.label : null
-  if (email) return email
+  // One OpenCode login can hold several workspaces, each its own subscription.
+  if (email) return typeof meta.org_name === "string" && meta.org_name ? `${email} (${meta.org_name})` : email
   if (username && !GENERIC_LABELS.has(username)) return username
   if (label && !GENERIC_LABELS.has(label)) return label
   return username || label || a.id.slice(0, 12)

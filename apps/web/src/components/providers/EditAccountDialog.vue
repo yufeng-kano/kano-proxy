@@ -56,7 +56,7 @@ const switches = reactive({
  * Antigravity never forward fast mode, and only Claude Code reads Anthropic
  * cache markers. A switch that is not offered is never sent.
  */
-const offerFastMode = computed(() => props.provider === "claude-code" || props.provider === "codex")
+const offerFastMode = computed(() => ["claude-code", "codex", "opencode-go"].includes(props.provider))
 const offerCache = computed(() => props.provider === "claude-code")
 
 /**

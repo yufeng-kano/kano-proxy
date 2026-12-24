@@ -19,6 +19,7 @@ use crate::catalog::models::{list_models_for_user, ListModelsOptions};
 use crate::extensions::ApiKeyIdentity;
 use crate::http::errors::ApiError;
 use crate::logging::request_log::{log_request, LogEntry};
+use crate::providers::opencode_go::SESSION_HEADER;
 use crate::providers::types::{AffinityIds, AudioForm, ChatCompletionRequest};
 use crate::proxy::dispatch::{canonical_model_id, dispatch_chat_completions, ChatDispatchOptions};
 use crate::proxy::dispatch_audio::{dispatch_audio_transcriptions, AudioDispatchOptions};
@@ -143,10 +144,24 @@ pub(crate) fn invalid_model_message(group_slug: Option<&str>, shared_base: &str)
     }
 }
 
-/// The three optional grok stickiness headers, forwarded only when the client sent them.
+/// Where coding agents put their own conversation id, in the order they are read
+/// (docs/providers.md § OpenCode Go "Conversation id").
+const CLIENT_SESSION_HEADERS: [&str; 4] = [SESSION_HEADER, "x-claude-code-session-id", "session-id", "session_id"];
+
+/// The ids the client sent in its headers: Grok's three stickiness ones as they are, and the
+/// first conversation id short and plain enough to send on.
 pub(crate) fn affinity_from(headers: &HeaderMap) -> AffinityIds {
     let read = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
-    AffinityIds { conv_id: read("x-grok-conv-id"), session_id: read("x-grok-session-id"), turn_idx: read("x-grok-turn-idx") }
+    let client_session = CLIENT_SESSION_HEADERS.into_iter().find_map(|name| {
+        let id = read(name)?.trim().to_string();
+        (!id.is_empty() && id.len() <= 256 && id.bytes().all(|b| (b' '..=b'~').contains(&b))).then_some(id)
+    });
+    AffinityIds {
+        conv_id: read("x-grok-conv-id"),
+        session_id: read("x-grok-session-id"),
+        turn_idx: read("x-grok-turn-idx"),
+        client_session,
+    }
 }
 
 /// A finite, non-negative JSON number as a whole count (fractions truncate).
@@ -533,9 +548,10 @@ pub fn llm_routes(state: &AppState) -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::super::resolve_request::test_support::{body_json, body_text, drain_sse, fixture, sse_events, Fixture};
+    use super::{affinity_from, SESSION_HEADER};
     use crate::db::test_support::skip_without_db;
     use crate::upstream::{UpstreamResponse, UpstreamTransport};
-    use axum::http::StatusCode;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
     use axum::response::IntoResponse;
     use serde_json::json;
     use tower::ServiceExt;
@@ -568,6 +584,44 @@ mod tests {
 
     async fn custom_gateway(f: &Fixture) {
         f.custom_provider("mygw", "openai", BASE_URL).await;
+    }
+
+    #[test]
+    fn the_client_session_is_the_first_header_fit_to_send_on() {
+        let session = |pairs: &[(&'static str, &str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                headers.insert(*name, HeaderValue::from_bytes(value.as_bytes()).unwrap());
+            }
+            affinity_from(&headers).client_session
+        };
+        assert_eq!(session(&[("session_id", "d"), ("x-claude-code-session-id", "b"), ("x-opencode-session", "a")]).as_deref(), Some("a"));
+        assert_eq!(session(&[("session_id", "d"), ("session-id", " c ")]).as_deref(), Some("c"));
+        let long = "x".repeat(257);
+        assert_eq!(session(&[("x-opencode-session", long.as_str()), ("x-claude-code-session-id", "對話"), ("session-id", "c")]).as_deref(), Some("c"));
+        assert_eq!(session(&[("x-opencode-session", "a\tb")]), None);
+        assert_eq!(session(&[("x-grok-session-id", "g")]), None);
+    }
+
+    #[tokio::test]
+    async fn opencode_go_takes_chat_and_responses_under_the_clients_session() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        f.account("opencode-go").await;
+        for (path, body) in [
+            ("/openai/v1/chat/completions", json!({ "model": "opencode-go/kimi-k3", "messages": [{ "role": "user", "content": "hi" }] })),
+            ("/openai/v1/responses", json!({ "model": "opencode-go/kimi-k3", "input": "hi" })),
+        ] {
+            f.mock.respond_json(StatusCode::OK, chat_ok());
+            let mut request = f.post(path, body);
+            request.headers_mut().insert("session_id", HeaderValue::from_static("codex-session"));
+            let response = f.router().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+        }
+        for call in f.mock.requests() {
+            assert_eq!(call.url, "https://opencode.ai/inference/go/openai/v1/chat/completions");
+            assert_eq!(call.json()["model"], "kimi-k3");
+            assert_eq!(call.header(SESSION_HEADER), Some("codex-session"));
+        }
     }
 
     #[tokio::test]

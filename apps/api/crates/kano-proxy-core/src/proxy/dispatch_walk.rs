@@ -28,6 +28,7 @@ use crate::proxy::request_edits::parse_request_body_json;
 use crate::routing::facts::{candidate_facts_list, earliest_unusable_until};
 use crate::routing::feedback::{
     agent_fault_verdict, is_edge_timeout_status, is_overloaded_status, penalty_for_outcome, EDGE_TIMEOUT_COOLDOWN_MS,
+    MODEL_REFUSAL_HEADER,
 };
 use crate::routing::strategy::order_candidates;
 use crate::routing::types::RoutingCandidate;
@@ -476,6 +477,8 @@ pub async fn walk_candidates(cx: &AppState, opts: WalkOpts<'_>) -> WalkOutcome {
     };
     // The candidate whose bench-type response ended the list, if one did.
     let mut last_benched: Option<RoutingCandidate> = None;
+    // The last answer the walk moved on from without a penalty (a 529, a refusal about the model).
+    let mut passed_over: Option<(RoutingCandidate, Response)> = None;
     let mut idx = 0usize;
     let mut attempts = 0usize;
     let mut ran_out_of_candidates = false;
@@ -538,7 +541,7 @@ pub async fn walk_candidates(cx: &AppState, opts: WalkOpts<'_>) -> WalkOutcome {
         opts.progress.lock().unwrap_or_else(|e| e.into_inner()).candidate = Some(candidate.clone());
 
         let (acquired, fetched) = fetch_with_stored_credential(cx, opts.caller, &candidate, acquired, &extras, opts.cancelled.as_ref()).await;
-        let response = match fetched {
+        let mut response = match fetched {
             Fetched::Failed => {
                 // Terminal for this request and logged as `upstream_error` with no output, so
                 // the attempt is released, not consumed.
@@ -564,14 +567,20 @@ pub async fn walk_candidates(cx: &AppState, opts: WalkOpts<'_>) -> WalkOutcome {
         }
 
         let status = response.status().as_u16();
-        // A 529 that survived the same-account retry says nothing about this account, so it is
-        // never benched — but another candidate may sit on a different fleet entirely, so the
-        // walk moves on while it has somewhere to go. The last candidate's 529 passes through
-        // so a one-account pool keeps the honest upstream status.
-        if is_overloaded_status(status) && ordered[idx..].iter().any(|later| opts.caller.supports(later)) {
+        // A 529 that survived the same-account retry says nothing about this account, and neither
+        // does a refusal its adapter marked as being about the model, so neither is ever benched —
+        // but another candidate may sit on a different fleet entirely, so the walk moves on while
+        // it has somewhere to go. The last candidate's answer passes through so a one-account pool
+        // keeps the honest upstream status, and so does one kept here when no later candidate could
+        // be tried after all.
+        let model_refusal = response.headers_mut().remove(MODEL_REFUSAL_HEADER).is_some();
+        if (model_refusal || is_overloaded_status(status)) && ordered[idx..].iter().any(|later| opts.caller.supports(later)) {
             settle_lease(lease.as_deref(), LeaseOutcome::Released).await;
-            drop(response);
+            passed_over = Some((candidate, response));
             continue;
+        }
+        if model_refusal {
+            return WalkOutcome::Response { candidate, response, lease };
         }
         if should_fail_over_for_response(cx, &candidate, status, response.headers()).await {
             // Benched / edge-timed-out / retried: this attempt produced nothing.
@@ -587,6 +596,10 @@ pub async fn walk_candidates(cx: &AppState, opts: WalkOpts<'_>) -> WalkOutcome {
         return WalkOutcome::Response { candidate, response, lease };
     }
 
+    // With nothing benched there is no wait to announce, so upstream's own answer says more than a 503.
+    if let (None, Some((candidate, response))) = (&last_benched, passed_over) {
+        return WalkOutcome::Response { candidate, response, lease: None };
+    }
     WalkOutcome::Exhausted {
         tried: ordered.into_iter().take(idx).collect(),
         last_benched: if ran_out_of_candidates { last_benched } else { None },

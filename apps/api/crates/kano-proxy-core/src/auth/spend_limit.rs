@@ -203,7 +203,7 @@ mod tests {
         let (row, _) = insert_api_key_with_limit(&pool, &user.id, limits).await;
         let now = crate::db::accounts::parse_iso_ms("2026-08-04T15:30:00.000Z").unwrap();
         let inside = "2026-08-04T00:00:01.000Z";
-        for provider in ["claude-code", "codex", "grok", "antigravity"] {
+        for provider in ["claude-code", "codex", "grok", "antigravity", "opencode-go"] {
             seed_spend(&pool, &user.id, &row.id, Some(10.0), provider, inside).await;
         }
         seed_spend(&pool, &user.id, &row.id, Some(2.5), "my-endpoint", inside).await;
@@ -211,7 +211,7 @@ mod tests {
         assert!((spend - 2.5).abs() < 1e-9, "got {spend}");
         // The same rows with include_oauth = 1 count in full.
         let all = SpendKey { spend_limit_include_oauth: 1, ..SpendKey::from(&row) };
-        assert!((key_window_spend(&pool, &all, now).await.unwrap() - 42.5).abs() < 1e-9);
+        assert!((key_window_spend(&pool, &all, now).await.unwrap() - 52.5).abs() < 1e-9);
     }
 
     #[tokio::test]

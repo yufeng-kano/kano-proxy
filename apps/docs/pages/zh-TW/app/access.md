@@ -36,7 +36,7 @@ Access 頁放的是你的憑證：工具送出請求時帶的 API key、用 `kan
 
 - **Spend limit**：美元金額。留空代表沒有上限。
 - **Resets**：重新計算的週期。**Daily**（每天 00:00 UTC）、**Weekly**（每週一 00:00 UTC）、**Monthly**（每月 1 日 00:00 UTC）或 **Never (all-time)**。預設是 **Monthly**。
-- **Count subscription usage**：由你連接的訂閱（Claude Code、Codex、Grok、Antigravity）回應的請求要不要算進去，以官方定價計。預設開啟。custom endpoint 一律計入。
+- **Count subscription usage**：由你連接的訂閱（Claude Code、Codex、Grok、Antigravity、OpenCode Go）回應的請求要不要算進去，以官方定價計。預設開啟。custom endpoint 一律計入。
 
 這把 key 在週期內的估算花費達到上限後，用它送出的模型請求會直接回 `429`，錯誤碼 `spend_limit_exceeded`，不會轉送到上游。查詢模型清單仍然可以用。上限是在每個請求開始前檢查，所以最後一個通過檢查的請求可能讓總額稍微超過上限。花費是 proxy 依公開定價算出的估計值，不是帳單。錯誤說明見 [錯誤訊息](/zh-TW/reference/errors)。
 

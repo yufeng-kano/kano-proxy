@@ -46,6 +46,7 @@ x-api-key: <your-api-key>
 | `codex` | `codex/gpt-5.6-sol` |
 | `grok` | `grok/grok-4.5` |
 | `antigravity` | `antigravity/gemini-3-flash` |
+| `opencode-go` | `opencode-go/kimi-k3` |
 | slug 為 `mygw` 的自訂端點 | `mygw/<該端點認得的模型>` |
 | slug 為 `my-mac` 的本機模型 | `my-mac/<本機伺服器回報的模型>` |
 
@@ -96,13 +97,14 @@ none  low  medium  high  xhigh  max
 | `codex` | `xhigh` |
 | `grok` | `xhigh` |
 | `antigravity` | `high` |
+| `opencode-go` | 原樣送出，不會調降；每個模型支援的等級不同 |
 | 自訂端點，OpenAI 格式 | 原樣送出，不會調降 |
 | 自訂端點，Anthropic 格式 | 從 OpenAI base 呼叫時不送；從 Anthropic base 呼叫時，你的 `thinking` 設定原樣轉送 |
 
 ## 音訊
 
 - **語音轉文字。** `POST /openai/v1/audio/transcriptions` 只支援 OpenAI 格式的自訂端點，其他供應商回 `400 unsupported_modality`。
-- **對話中的音訊輸入。** `/chat/completions` 訊息裡的 `input_audio` 會送到 `antigravity`、`grok` 和 OpenAI 格式的自訂端點。`claude-code`、`codex` 和 Anthropic 格式的自訂端點會回 `400 unsupported_modality`。Anthropic base 不接受音訊輸入。
+- **對話中的音訊輸入。** `/chat/completions` 訊息裡的 `input_audio` 會送到 `antigravity`、`grok`、`opencode-go` 和 OpenAI 格式的自訂端點。`claude-code`、`codex` 和 Anthropic 格式的自訂端點會回 `400 unsupported_modality`。Anthropic base 不接受音訊輸入。
 
 ## 是哪個帳號回應的
 

@@ -107,6 +107,8 @@ pub fn reasoning_ceiling(provider: ProviderId) -> ReasoningEffort {
         ProviderId::Grok => ReasoningEffort::XHigh,
         ProviderId::Codex => ReasoningEffort::XHigh,
         ProviderId::ClaudeCode => ReasoningEffort::Max,
+        // Its models come from many vendors, each with its own list, so nothing is clamped.
+        ProviderId::OpencodeGo => ReasoningEffort::Max,
         ProviderId::Antigravity => ReasoningEffort::High,
     }
 }
@@ -124,7 +126,7 @@ pub fn map_reasoning(provider: ProviderId, effort: Option<ReasoningEffort>) -> M
     let capped = clamp_to_ceiling(provider, effort);
 
     match provider {
-        ProviderId::Grok => {
+        ProviderId::Grok | ProviderId::OpencodeGo => {
             out.insert("reasoning_effort".into(), json!(capped.as_str()));
         }
         ProviderId::Codex => {

@@ -4,7 +4,7 @@
 
 1. **OpenAI-compatible surface** (`/openai/v1`) for coding agents (CC Switch, OpenAI SDKs) — Chat Completions plus the **Responses API** (`/responses`), which is what the Codex CLI speaks, so Codex can drive any bound provider through the proxy.
 2. **Anthropic Messages surface** (`/anthropic`) for Claude Code and Anthropic-shaped clients.
-3. **Every bound subscription provider** (`claude-code`, `codex`, `grok`, `antigravity`) is available on **both** surfaces via format adapters — not “one API format per provider.”
+3. **Every bound subscription provider** (`claude-code`, `codex`, `grok`, `antigravity`, `opencode-go`) is available on **both** surfaces via format adapters — not “one API format per provider.”
 4. **Per-user subscription account pools** (not shared Platform API keys as the product).
 5. **User-defined custom upstream providers:** bring your own OpenAI- or Anthropic-compatible endpoint (base URL + API key) and it behaves like a built-in provider — a slug, model ids `slug/upstream`, both surfaces, pool/bench inherited (see [providers.md](./providers.md)).
 6. **Model groups:** per-user virtual endpoints (`/g/<slug>/openai/v1`, `/g/<slug>/anthropic`) whose configured model names each expand to an ordered list of `provider/model` targets — one mechanism for both per-client model mapping (a client's hard-coded names get their own endpoint) and joining the same model across different accounts/prefixes, with cross-provider failover by target order (see [providers.md](./providers.md)).
@@ -48,6 +48,7 @@ Every user accepts a short usage notice before the web app does anything else, a
 | `codex` | ChatGPT Codex backend | Browser OAuth (public redirect or paste) | Multi-account |
 | `grok` | xAI Chat Completions via SuperGrok OAuth | Device code (and future ingest methods) | Multi-account |
 | `antigravity` | Gemini via the Google Antigravity CloudCode API (Google AI Pro / Ultra) | Browser OAuth + paste the localhost callback | Multi-account |
+| `opencode-go` | Coding models from many vendors via the OpenCode Go subscription | Device code, or a pasted workspace API key | Multi-account |
 
 Token **acquisition methods may differ**; once stored, pool semantics are the same: priority, acquire, bench on 401/402/403/429, reorder, remove.
 
@@ -69,6 +70,7 @@ Examples:
 - `codex/gpt-5.6-sol`
 - `grok/grok-4.5`
 - `antigravity/gemini-3-flash`
+- `opencode-go/kimi-k3`
 - `<your-slug>/<upstream_model_id>` — a user-defined custom endpoint. Only the *first* `/` splits the id, so an upstream id that itself contains `/` (e.g. an OpenRouter-style `org/model`) still routes: `openrouter/anthropic/claude-3.7-sonnet` is slug `openrouter`, upstream id `anthropic/claude-3.7-sonnet`.
 
 On the shared bases every id must carry a prefix — bare ids are rejected. **Model groups** are called through their own endpoints instead: on `/g/<slug>/…` only that group's configured model names resolve, each expanding to its first usable `provider/model` target before dispatch ([providers.md](./providers.md) § Model groups). The path prefix is what keeps the two namespaces from ever colliding.
@@ -87,7 +89,7 @@ Must work for coding agents:
 - `max_tokens` / Anthropic `max_tokens`
 - `reasoning_effort` (see [api.md](./api.md))
 - `stop` / Anthropic `stop_sequences`
-- `temperature` / `top_p`: forwarded to `grok` and `claude-code` (temperature clamped/defaulted per provider), **ignored** for `codex`; a **custom openai-format** provider forwards both verbatim (see [api.md](./api.md))
+- `temperature` / `top_p`: forwarded to `grok` and `claude-code` (temperature clamped/defaulted per provider), **ignored** for `codex`; `opencode-go` and a **custom openai-format** provider forward both verbatim (see [api.md](./api.md))
 
 ## Usage UI
 
@@ -97,6 +99,7 @@ Must work for coding agents:
 | Codex | Dynamic windows from upstream (5h and/or Week; omit missing) |
 | Grok | Weekly % from subscription billing surface (unofficial; stale on failure) |
 | Antigravity | Per-group quota windows from `retrieveUserQuotaSummary` |
+| OpenCode Go | 5h %, Week %, Month % (the billing cycle) |
 | Custom endpoints | None — static API keys have no usage/billing surface to poll; the admin UI shows only a status dot (active/benched) |
 
 ## Success criteria

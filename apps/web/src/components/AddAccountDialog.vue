@@ -6,8 +6,8 @@
  * sign-in page and the user pastes back what the provider hands them — a code
  * for Claude, the dead localhost callback address for Antigravity, whose
  * client will not accept a redirect this proxy could host (docs/auth.md).
- * Codex and Grok are device flows the app polls until the user approves
- * elsewhere. The manual-token step is the escape hatch for credentials the
+ * Codex, Grok and OpenCode Go are device flows the app polls until the user
+ * approves elsewhere. The manual-token step is the escape hatch for credentials the
  * user already holds.
  *
  * `reconnect` turns the same flow into Sign in again for one existing row
@@ -55,6 +55,7 @@ const importRefresh = ref("")
 const importLabel = ref("")
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let pollIntervalMs = 0
 
 const title = computed(() => {
   if (props.reconnect) return t("addAccount.reconnect.title", { name: props.reconnect.name })
@@ -88,6 +89,14 @@ function clearPoll() {
 
 onUnmounted(clearPoll)
 
+function startPoll(intervalMs: number) {
+  clearPoll()
+  pollIntervalMs = intervalMs
+  pollTimer = setInterval(() => {
+    void pollDevice()
+  }, intervalMs)
+}
+
 /**
  * A re-bind the server refused for a reason it can name: `409` when the user
  * signed in as a different account (the message names both), `404` when the
@@ -113,18 +122,15 @@ async function beginOAuth() {
       authUrl.value = res.authorization_url ?? null
       if (authUrl.value) window.open(authUrl.value, "_blank", "noopener")
     } else {
-      // Codex and Grok are the same device flow, start to finish: show a code,
-      // open the verification page, poll the same endpoint until approval.
+      // Every device flow is the same, start to finish: show a code, open the
+      // verification page, poll the same endpoint until approval.
       step.value = "device"
       userCode.value = res.user_code ?? null
       verificationUri.value = res.verification_uri_complete || res.verification_uri || null
       if (verificationUri.value) {
         window.open(verificationUri.value, "_blank", "noopener")
       }
-      const intervalMs = Math.max(3, res.interval ?? 5) * 1000
-      pollTimer = setInterval(() => {
-        void pollDevice()
-      }, intervalMs)
+      startPoll(Math.max(3, res.interval ?? 5) * 1000)
     }
   } catch (e) {
     // A 400 here is the server refusing on a precondition it can name — today,
@@ -178,6 +184,16 @@ async function pollDevice() {
       return
     }
     const msg = e instanceof Error ? e.message : ""
+    if (/access_denied|expired_token|login expired/i.test(msg)) {
+      // This code can never be approved now, so the dialog goes back to where
+      // a new one is asked for.
+      clearPoll()
+      step.value = "idle"
+      error.value = t(/access_denied/i.test(msg) ? "addAccount.error.denied" : "addAccount.error.expired")
+      return
+    }
+    // RFC 8628: each `slow_down` asks for five more seconds between polls.
+    if (msg === "slow_down" && pollTimer) startPoll(pollIntervalMs + 5000)
     // Not-yet-approved is the expected answer on every tick until the user
     // acts on the other page — the step already says it is waiting, so a
     // banner repeating it as an error would be the app crying wolf.

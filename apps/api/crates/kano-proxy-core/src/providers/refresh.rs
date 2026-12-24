@@ -58,6 +58,21 @@ impl RefreshError {
     }
 }
 
+/// The refresh lead for one credential: the adapter's own `lead_ms`, but never more than half the
+/// token's life. A lead as long as the life would make every freshly granted token due at once,
+/// and every request would refresh. The life is only known for a token whose grant was stamped
+/// (`issued_at`); one without the stamp gets the plain lead, and its replacement carries it
+/// (docs/providers.md § Sign-in state "Refresh lead").
+pub fn refresh_lead_ms(credential: &StoredCredential, expires_ms: i64, lead_ms: i64) -> i64 {
+    let life = credential
+        .issued_at
+        .as_deref()
+        .and_then(crate::db::accounts::parse_iso_ms)
+        .map(|issued| expires_ms - issued)
+        .filter(|life| *life > 0);
+    life.map_or(lead_ms, |life| lead_ms.min(life / 2))
+}
+
 pub async fn refresh_oauth_credential<N, R, Fut>(
     cx: &AppState,
     account: AcquiredAccount,

@@ -364,6 +364,8 @@ export const en = {
   "provider.grok.blurb": "Your xAI subscription",
   "provider.antigravity.name": "Antigravity",
   "provider.antigravity.blurb": "Your Google AI subscription",
+  "provider.opencode-go.name": "OpenCode Go",
+  "provider.opencode-go.blurb": "Your OpenCode Go subscription",
   "provider.custom.name": "Custom endpoints",
 
   // --- Add account dialog -------------------------------------------------
@@ -386,7 +388,7 @@ export const en = {
     "Google sends you to a localhost address that won't load. That's expected.",
   "addAccount.antigravity.step3": "Copy that address from the browser and paste it below.",
   "addAccount.antigravity.label": "Callback address",
-  // Shared by every device-code provider (Codex, Grok) — the copy describes
+  // Shared by every device-code provider (Codex, Grok, OpenCode Go) — the copy describes
   // the flow, not the brand, so it must stay provider-neutral.
   "addAccount.device.intro": "Enter this code on the page that opened.",
   "addAccount.device.waiting": "Waiting for you to approve…",
@@ -400,6 +402,8 @@ export const en = {
   "addAccount.manual.submit": "Add account",
   "addAccount.error.start": "Couldn't start sign-in",
   "addAccount.error.complete": "Couldn't finish sign-in",
+  "addAccount.error.denied": "Sign-in was declined. Start again to get a new code.",
+  "addAccount.error.expired": "The sign-in code expired. Start again to get a new one.",
   "addAccount.error.token": "Enter an access token",
 
   // --- Custom endpoints ---------------------------------------------------

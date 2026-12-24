@@ -4,6 +4,7 @@
 use base64::Engine;
 use serde_json::Value;
 
+use crate::providers::opencode_go::{CONSOLE_BASE, USER_AGENT};
 use crate::upstream::UpstreamRequest;
 use crate::AppState;
 
@@ -71,6 +72,44 @@ pub async fn fetch_antigravity_identity(cx: &AppState, access_token: &str) -> Id
         .header("accept", "application/json");
     let Some(json) = get_json(cx, req).await else { return Identity::default() };
     Identity { email: non_empty(json.get("email")), display_name: non_empty(json.get("name")) }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpencodeIdentity {
+    pub email: Option<String>,
+    pub org_id: Option<String>,
+    pub org_name: Option<String>,
+}
+
+/// Who signed in to OpenCode Console and which workspace the sign-in is for: the one the token
+/// answer named, else the first by name, as OpenCode's own client picks it.
+pub async fn fetch_opencode_identity(cx: &AppState, access_token: &str, org_id: Option<String>) -> OpencodeIdentity {
+    let get = |path: &str| {
+        let request = UpstreamRequest::get(format!("{CONSOLE_BASE}{path}"))
+            .header("authorization", &format!("Bearer {access_token}"))
+            .header("accept", "application/json")
+            .header("user-agent", USER_AGENT);
+        get_json(cx, request)
+    };
+    let (user, orgs) = tokio::join!(get("api/user"), get("api/orgs"));
+    let mut orgs: Vec<(String, String)> = orgs
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|org| Some((non_empty(org.get("name")).unwrap_or_default(), non_empty(org.get("id"))?)))
+        .collect();
+    orgs.sort();
+    let org = match &org_id {
+        Some(id) => orgs.into_iter().find(|(_, listed)| listed == id),
+        None => orgs.into_iter().next(),
+    };
+    let (org_name, listed_id) = org.unzip();
+    OpencodeIdentity {
+        email: user.and_then(|u| non_empty(u.get("email"))),
+        org_id: org_id.or(listed_id),
+        org_name: org_name.filter(|name| !name.is_empty()),
+    }
 }
 
 fn email_from_jwt(access_token: &str) -> Option<String> {

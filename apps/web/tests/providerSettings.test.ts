@@ -193,7 +193,7 @@ it("offers the cache switch only on Claude Code accounts and Anthropic-format en
   expect(claude).toContain("Keep prompt cache for 1 hour")
   expect(claude.match(/checked/g)).toHaveLength(1)
   // Their conversion drops cache markers, so the switch would change nothing.
-  for (const provider of ["codex", "grok", "antigravity"]) {
+  for (const provider of ["codex", "grok", "antigravity", "opencode-go"]) {
     const html = await render(EditAccountDialog, { account: account(), provider, identity: "x" })
     expect(html).not.toContain("Keep prompt cache for 1 hour")
   }
@@ -225,6 +225,12 @@ it("offers only the line on grok and antigravity accounts", async () => {
     expect(html).toContain("Hide Claude Code identity")
     expect(html).not.toContain("Remove fast mode")
   }
+})
+
+it("offers fast mode and the line on OpenCode Go accounts, which forward both", async () => {
+  const html = await render(EditAccountDialog, { account: account(), provider: "opencode-go", identity: "x" })
+  expect(html).toContain("Hide Claude Code identity")
+  expect(html).toContain("Remove fast mode")
 })
 
 it("shows a shared row the owner's switches as tags and gives it no pencil", async () => {

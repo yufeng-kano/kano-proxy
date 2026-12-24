@@ -36,6 +36,7 @@ pub const RESERVED_SLUGS: &[&str] = &[
     "codex",
     "grok",
     "antigravity",
+    "opencode-go",
     "openai",
     "anthropic",
     "claude",
@@ -191,7 +192,7 @@ mod tests {
 
     #[test]
     fn slug_rejects_builtins_and_route_shaped_segments() {
-        for slug in ["claude-code", "codex", "grok", "antigravity", "api", "admin", "models", "kano-proxy"] {
+        for slug in ["claude-code", "codex", "grok", "antigravity", "opencode-go", "api", "admin", "models", "kano-proxy"] {
             assert_eq!(validate_slug(slug), Some(format!("slug \"{slug}\" is reserved")));
         }
     }
