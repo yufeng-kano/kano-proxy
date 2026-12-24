@@ -989,16 +989,17 @@ pub fn anthropic_to_openai_response(message: &Map<String, Value>, model: &str) -
         let prompt = input + cache_read + cache_creation;
         // Attach the upstream cache numbers instead of discarding them (docs/api.md § Usage
         // cache details on converted responses). 0 is a valid, meaningful value here.
-        out.insert(
-            "usage".into(),
-            json!({
-                "prompt_tokens": prompt,
-                "completion_tokens": output,
-                "total_tokens": prompt + output,
-                "prompt_tokens_details": { "cached_tokens": cache_read },
-                "cache_creation_input_tokens": cache_creation,
-            }),
-        );
+        let mut converted = json!({
+            "prompt_tokens": prompt,
+            "completion_tokens": output,
+            "total_tokens": prompt + output,
+            "prompt_tokens_details": { "cached_tokens": cache_read },
+            "cache_creation_input_tokens": cache_creation,
+        });
+        if let Some(opencode) = usage.get("opencode") {
+            converted["opencode"] = opencode.clone();
+        }
+        out.insert("usage".into(), converted);
     }
     out
 }
@@ -1615,6 +1616,8 @@ struct AnthropicToOpenAi {
     /// then always a number (Anthropic usage always defines these fields).
     cache_read_input_tokens: Option<i64>,
     cache_creation_input_tokens: Option<i64>,
+    /// OpenCode's billing details, carried over so the log row still gets its list price.
+    opencode: Option<Value>,
     /// Set once the message has concluded — normally or via a mid-stream `event: error`.
     stopped: bool,
 }
@@ -1635,6 +1638,7 @@ impl AnthropicToOpenAi {
             saw_usage: false,
             cache_read_input_tokens: None,
             cache_creation_input_tokens: None,
+            opencode: None,
             stopped: false,
         }
     }
@@ -1745,6 +1749,9 @@ impl AnthropicToOpenAi {
                         self.finish_reason = Some(openai_finish_reason(Some(reason)));
                     }
                     if let Some(usage) = json.get("usage").filter(|u| truthy(Some(u))) {
+                        if let Some(opencode) = usage.get("opencode") {
+                            self.opencode = Some(opencode.clone());
+                        }
                         if let Some(output) = as_i64(usage.get("output_tokens")) {
                             self.completion_tokens = Some(output);
                             self.saw_usage = true;
@@ -1786,6 +1793,9 @@ impl AnthropicToOpenAi {
                                 "cache_creation_input_tokens".into(),
                                 json!(self.cache_creation_input_tokens.unwrap_or(0)),
                             );
+                        }
+                        if let Some(opencode) = self.opencode.take() {
+                            usage.insert("opencode".into(), opencode);
                         }
                         payload["usage"] = Value::Object(usage);
                     }

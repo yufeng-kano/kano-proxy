@@ -11,12 +11,14 @@ use regex::Regex;
 use serde_json::{Map, Value};
 
 /// `request_logs` token columns. `prompt_tokens` is the cache-inclusive total.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct NormalizedUsage {
     pub prompt_tokens: Option<i64>,
     pub completion_tokens: Option<i64>,
     pub cache_read_input_tokens: Option<i64>,
     pub cache_creation_input_tokens: Option<i64>,
+    /// The request's USD cost at list price, when upstream states it ([`list_cost`]).
+    pub list_cost: Option<f64>,
 }
 
 /// Nothing was reported.
@@ -25,7 +27,16 @@ pub const NULL_USAGE: NormalizedUsage = NormalizedUsage {
     completion_tokens: None,
     cache_read_input_tokens: None,
     cache_creation_input_tokens: None,
+    list_cost: None,
 };
+
+/// OpenCode reports what a request comes to at the model's price beside the token counts, peak
+/// hours and long-context rates included (docs/pricing.md § Cost formula). Its own `cost` is what
+/// was charged, `0` on a subscription, so it is not read. Any upstream can write this field and
+/// spend limits add it up, so a figure no single request reaches is dropped.
+fn list_cost(usage: &Value) -> Option<f64> {
+    usage.get("opencode")?.get("list_cost")?.as_f64().filter(|cost| (0.0..=1_000.0).contains(cost))
+}
 
 /// A JSON number, or `None` for anything else (including a missing key).
 fn num(v: Option<&Value>) -> Option<i64> {
@@ -60,6 +71,7 @@ pub fn from_openai_usage(usage: Option<&Value>) -> NormalizedUsage {
             .or_else(|| num(field(input_details, "cached_tokens"))),
         cache_creation_input_tokens: num(field(details, "cache_write_tokens"))
             .or_else(|| num(u.get("cache_creation_input_tokens"))),
+        list_cost: list_cost(u),
     }
 }
 
@@ -76,6 +88,7 @@ pub fn from_anthropic_usage(usage: Option<&Value>) -> NormalizedUsage {
         completion_tokens: num(u.get("output_tokens")),
         cache_read_input_tokens: Some(cache_read),
         cache_creation_input_tokens: Some(cache_creation),
+        list_cost: list_cost(u),
     }
 }
 
@@ -426,6 +439,7 @@ struct AnthropicSseUsageSniffer {
     output_tokens: Option<i64>,
     cache_read_input_tokens: Option<i64>,
     cache_creation_input_tokens: Option<i64>,
+    list_cost: Option<f64>,
 }
 
 pub fn create_anthropic_sse_usage_sniffer() -> Box<dyn UsageSniffer> {
@@ -448,6 +462,7 @@ impl AnthropicSseUsageSniffer {
         if let Some(v) = num(partial.get("cache_creation_input_tokens")) {
             self.cache_creation_input_tokens = Some(v);
         }
+        self.list_cost = list_cost(partial).or(self.list_cost);
     }
 
     fn process_line(&mut self, line: &str) {
@@ -529,7 +544,7 @@ impl UsageSniffer for AnthropicSseUsageSniffer {
                 usage.insert(key.to_string(), Value::from(value));
             }
         }
-        Some(from_anthropic_usage(Some(&Value::Object(usage))))
+        Some(NormalizedUsage { list_cost: self.list_cost, ..from_anthropic_usage(Some(&Value::Object(usage))) })
     }
 
     fn complete(&self) -> bool {
@@ -548,6 +563,7 @@ mod tests {
             completion_tokens: completion,
             cache_read_input_tokens: read,
             cache_creation_input_tokens: creation,
+            list_cost: None,
         }
     }
 
@@ -557,6 +573,32 @@ mod tests {
 
     fn d(value: Value) -> String {
         format!("data: {value}")
+    }
+
+    // ---- list_cost ----
+
+    #[test]
+    fn reads_opencodes_list_cost_on_every_shape_and_never_its_charge() {
+        let billing = json!({ "billing_source": "go", "list_cost": 0.0041, "allowance": 0.01 });
+        let chat = json!({ "prompt_tokens": 10, "completion_tokens": 5, "cost": 0, "opencode": billing });
+        let messages = json!({ "input_tokens": 10, "output_tokens": 5, "cost": 0, "opencode": billing });
+        assert_eq!(from_openai_usage(Some(&chat)).list_cost, Some(0.0041));
+        assert_eq!(from_anthropic_usage(Some(&messages)).list_cost, Some(0.0041));
+        assert_eq!(from_openai_usage(Some(&json!({ "prompt_tokens": 10, "cost": 0.5 }))).list_cost, None);
+        for bogus in [json!(-1), json!(1e308), json!("0.5")] {
+            assert_eq!(from_openai_usage(Some(&json!({ "opencode": { "list_cost": bogus } }))).list_cost, None);
+        }
+
+        let mut sniffer = create_openai_sse_usage_sniffer();
+        sniffer.feed(format!("{}\n\n", d(json!({ "choices": [], "usage": chat }))).as_bytes());
+        assert_eq!(sniffer.finish().unwrap().list_cost, Some(0.0041));
+
+        let mut sniffer = create_anthropic_sse_usage_sniffer();
+        let start = d(json!({ "type": "message_start", "message": { "usage": { "input_tokens": 10 } } }));
+        let delta = d(json!({ "type": "message_delta", "usage": messages }));
+        sniffer.feed(format!("event: message_start\n{start}\n\nevent: message_delta\n{delta}\n\n").as_bytes());
+        let out = sniffer.finish().unwrap();
+        assert_eq!((out.prompt_tokens, out.completion_tokens, out.list_cost), (Some(10), Some(5), Some(0.0041)));
     }
 
     // ---- from_openai_usage ----

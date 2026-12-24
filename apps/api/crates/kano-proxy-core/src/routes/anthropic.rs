@@ -868,7 +868,9 @@ mod tests {
         f.account("claude-code").await;
         f.custom_provider("mygw", "anthropic", "https://upstream.example.com").await;
         for model in ["opencode-go/kimi-k3", "claude-code/claude-opus-5", "mygw/local-model"] {
-            f.mock.respond_json(StatusCode::OK, anthropic_ok());
+            let mut answer = anthropic_ok();
+            answer["usage"]["opencode"] = json!({ "list_cost": 0.0041 });
+            f.mock.respond_json(StatusCode::OK, answer);
             let mut request = f.post("/anthropic/v1/messages", json!({ "model": model, "max_tokens": 16, "messages": user_message() }));
             request.headers_mut().insert("x-claude-code-session-id", HeaderValue::from_static("session-1"));
             let response = f.router().oneshot(request).await.unwrap();
@@ -879,6 +881,7 @@ mod tests {
         assert_eq!(calls[0].json()["model"], "kimi-k3");
         let sessions: Vec<_> = calls.iter().map(|call| call.header(SESSION_HEADER)).collect();
         assert_eq!(sessions, [Some("session-1"), None, None]);
+        assert!(f.logs(3).await.iter().any(|row| row["provider"] == "opencode-go" && row["cost"] == json!(0.0041)));
     }
 
     #[tokio::test]

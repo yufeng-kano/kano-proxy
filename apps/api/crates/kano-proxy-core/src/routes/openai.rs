@@ -607,11 +607,14 @@ mod tests {
     async fn opencode_go_takes_chat_and_responses_under_the_clients_session() {
         let Some(f) = fixture().await else { return skip_without_db() };
         f.account("opencode-go").await;
+        let mut answer = chat_ok();
+        answer["usage"]["cost"] = json!(0);
+        answer["usage"]["opencode"] = json!({ "list_cost": 0.0041 });
         for (path, body) in [
             ("/openai/v1/chat/completions", json!({ "model": "opencode-go/kimi-k3", "messages": [{ "role": "user", "content": "hi" }] })),
             ("/openai/v1/responses", json!({ "model": "opencode-go/kimi-k3", "input": "hi" })),
         ] {
-            f.mock.respond_json(StatusCode::OK, chat_ok());
+            f.mock.respond_json(StatusCode::OK, answer.clone());
             let mut request = f.post(path, body);
             request.headers_mut().insert("session_id", HeaderValue::from_static("codex-session"));
             let response = f.router().oneshot(request).await.unwrap();
@@ -621,6 +624,9 @@ mod tests {
             assert_eq!(call.url, "https://opencode.ai/inference/go/openai/v1/chat/completions");
             assert_eq!(call.json()["model"], "kimi-k3");
             assert_eq!(call.header(SESSION_HEADER), Some("codex-session"));
+        }
+        for row in f.logs(2).await {
+            assert_eq!(row["cost"], json!(0.0041), "the list price, not the charge");
         }
     }
 

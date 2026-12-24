@@ -36,7 +36,7 @@ pub fn annotate_usage_cost(json: &mut Value, price: Option<&ModelPrice>) -> bool
     if usage.get("cost").is_some_and(Value::is_number) {
         return false;
     }
-    let cost = price.and_then(|price| {
+    let estimate = price.and_then(|price| {
         compute_cost(
             price,
             &CostUsage {
@@ -47,6 +47,8 @@ pub fn annotate_usage_cost(json: &mut Value, price: Option<&ModelPrice>) -> bool
             },
         )
     });
+    // The same choice the log row makes.
+    let cost = tokens.list_cost.or(estimate);
     usage.insert("cost".into(), cost.map_or(Value::Null, Value::from));
     true
 }
@@ -269,6 +271,15 @@ mod tests {
             let before = body.clone();
             assert!(!annotate_usage_cost(&mut body, Some(&price())));
             assert_eq!(body, before);
+        }
+    }
+
+    #[test]
+    fn a_stated_list_cost_beats_the_estimate_and_needs_no_price() {
+        for price in [Some(price()), None] {
+            let mut body = json!({ "usage": { "prompt_tokens": 10, "opencode": { "list_cost": 0.5 } } });
+            assert!(annotate_usage_cost(&mut body, price.as_ref()));
+            assert_eq!(body["usage"]["cost"], json!(0.5));
         }
     }
 

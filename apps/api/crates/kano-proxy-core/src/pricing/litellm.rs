@@ -382,6 +382,13 @@ fn resolve_model_price(table: &PriceTable, raw_model: &str) -> Option<ModelPrice
         return if hit.source == Some(PriceSource::Openrouter) { Some(hit.clone()) } else { None };
     }
 
+    // LiteLLM lists OpenCode Go's own rates under this prefix, and they differ from a vendor's.
+    if provider == "opencode-go" {
+        if let Some(hit) = usable(table, &format!("opencode_go/{upstream}")) {
+            return Some(hit);
+        }
+    }
+
     let mut base_candidates: Vec<String> = vec![upstream.clone()];
     let mut rest = upstream.clone();
     while let Some(i) = rest.find('/') {
@@ -684,6 +691,18 @@ mod tests {
     fn progressively_strips_the_upstream_ids_own_path_segments() {
         let table = trim_litellm_table(&litellm_json());
         assert!(resolve_model_price(&table, "byok/openai/gpt-4o-mini").is_some());
+    }
+
+    #[test]
+    fn opencode_go_rows_take_its_own_litellm_entry_first() {
+        let table = trim_litellm_table(&json!({
+            "kimi-k3": { "input_cost_per_token": 9.0, "output_cost_per_token": 9.0 },
+            "opencode_go/kimi-k3": { "input_cost_per_token": 3.0, "output_cost_per_token": 15.0 },
+            "claude-haiku-5-5": { "input_cost_per_token": 1.0, "output_cost_per_token": 5.0 },
+        }));
+        assert_eq!(resolve_model_price(&table, "opencode-go/kimi-k3"), Some(price(3.0, 15.0, None, None)));
+        assert_eq!(resolve_model_price(&table, "opencode-go/claude-haiku-5-5"), Some(price(1.0, 5.0, None, None)));
+        assert_eq!(resolve_model_price(&table, "my-gateway/kimi-k3"), Some(price(9.0, 9.0, None, None)));
     }
 
     #[test]
