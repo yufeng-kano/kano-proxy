@@ -106,7 +106,9 @@ Claude Code normally downloads the skills enabled on your claude.ai account, but
 - Claude Code signed in with your claude.ai account on that machine. If it is not, run `claude` once without the proxy and use `/login`. The skills are the ones of that account.
 - Claude Code 2.1.323 or later.
 
-Run `/skills` in the session to see them, under `claude.ai sync`. Claude Code downloads them from Anthropic directly; the proxy is not involved. To keep them out, set `"syncClaudeAiSkills": false` in `~/.claude/settings.json`.
+Run `/skills` in the session to see them, under `claude.ai sync`. Claude Code downloads them from Anthropic directly, not through the proxy. Once loaded they are part of the conversation: their names and descriptions, and the text of a skill in use, go to whichever model answers.
+
+To start one session without them, run `CLAUDE_CODE_SYNC_SKILLS=0 kano-proxy agent launch claude-code`. To turn them off in every Claude Code session on the machine, set `"syncClaudeAiSkills": false` in `~/.claude/settings.json`.
 
 ## claude.ai connectors
 

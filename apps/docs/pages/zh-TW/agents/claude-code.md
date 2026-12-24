@@ -106,7 +106,9 @@ Claude Code 平常會下載你在 claude.ai 帳號啟用的 skills，但設定�
 - 這台機器的 Claude Code 已經用 claude.ai 帳號登入。還沒登入的話，先不透過 proxy 執行一次 `claude`，再用 `/login` 登入。載入的是這個帳號的 skills。
 - Claude Code 2.1.323 以上。
 
-在 session 裡執行 `/skills`，就能在 `claude.ai sync` 底下看到它們。Claude Code 直接向 Anthropic 下載，不經過 proxy。不想載入的話，在 `~/.claude/settings.json` 設定 `"syncClaudeAiSkills": false`。
+在 session 裡執行 `/skills`，就能在 `claude.ai sync` 底下看到它們。Claude Code 直接向 Anthropic 下載，不經過 proxy。載入之後，skills 就是對話內容的一部分：名稱、說明，以及使用中 skill 的內文，都會送給負責回答的模型。
+
+只想在某次 session 不載入，執行 `CLAUDE_CODE_SYNC_SKILLS=0 kano-proxy agent launch claude-code`。想在這台機器的所有 Claude Code session 都關掉，在 `~/.claude/settings.json` 設定 `"syncClaudeAiSkills": false`。
 
 ## claude.ai connectors
 
