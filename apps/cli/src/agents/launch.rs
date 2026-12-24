@@ -623,14 +623,18 @@ fn start_model(saved: Option<&str>, group: &Group, slots: &[String]) -> Option<S
 }
 
 /// The settings file a launched Claude Code reads through `--settings`: the keys `agent
-/// setup` writes, a name for every slot, no way into the background (the key does not
-/// outlive this command), and everything that must not leak in set to "".
+/// setup` writes, the claude.ai skills of the machine's own sign-in, a name for every slot,
+/// no way into the background (the key does not outlive this command), and everything that
+/// must not leak in set to "".
 pub fn claude_settings(base_url: &str, slots: &[String], model: Option<&str>, key: &str) -> Value {
     let name = |field: &str| field.strip_prefix("env.").unwrap_or(field).to_string();
     let mut env = Map::new();
     env.insert("ANTHROPIC_BASE_URL".into(), json!(AgentKind::ClaudeCode.group_base(base_url)));
     env.insert(name(claude_code::KEY_FIELD), json!(key));
     env.insert(name(claude_code::DISCOVERY_FIELD), json!("1"));
+    // With the key above set, Claude Code skips the skills sync of its claude.ai sign-in
+    // unless asked for it. The sync goes to Anthropic with that sign-in, never to the proxy.
+    env.insert("CLAUDE_CODE_SYNC_SKILLS".into(), json!("1"));
     for ((_, _, field), slot) in claude_code::SLOTS.iter().zip(slots) {
         env.insert(name(field), json!(slot));
     }
@@ -1349,6 +1353,7 @@ mod tests {
         assert_eq!(env["ANTHROPIC_BASE_URL"], "https://p.example/g/claude-code/anthropic");
         assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "sk-kano-proxy-abc");
         assert_eq!(env["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"], "1");
+        assert_eq!(env["CLAUDE_CODE_SYNC_SKILLS"], "1", "the launch's key would otherwise stop the claude.ai skills sync");
         assert_eq!(env["ANTHROPIC_DEFAULT_FABLE_MODEL"], "claude-fable-5-1");
         assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "claude-haiku-4-5");
         // A --settings file only overrides the keys it names: another credential, another
@@ -1371,7 +1376,7 @@ mod tests {
         for name in cleared {
             assert_eq!(env[name], "", "{name}");
         }
-        assert_eq!(env.as_object().unwrap().len(), 3 + 4 + cleared.len(), "endpoint, key, discovery; four slots; and exactly these cleared");
+        assert_eq!(env.as_object().unwrap().len(), 4 + 4 + cleared.len(), "endpoint, key, discovery, skills; four slots; and exactly these cleared");
 
         // The model the user saved: an alias or a served name stays, another gateway's id
         // is replaced by the Opus slot for this session.

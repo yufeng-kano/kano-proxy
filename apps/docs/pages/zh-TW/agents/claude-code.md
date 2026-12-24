@@ -99,6 +99,15 @@ claude
 
 Gateway model discovery 只保留含 `claude` 或 `anthropic` 的 id。Claude 的 id 會出現在選單裡，`codex/...` 不會，要自己輸入。模型 id 的規則見[端點與模型 id](/zh-TW/reference/endpoints)。
 
+## claude.ai skills
+
+Claude Code 平常會下載你在 claude.ai 帳號啟用的 skills，但設定了 proxy 的 key 之後就不會下載。用 `kano-proxy agent launch claude-code`（CLI 2.11 以上）啟動的 session 會重新開啟下載。需要：
+
+- 這台機器的 Claude Code 已經用 claude.ai 帳號登入。還沒登入的話，先不透過 proxy 執行一次 `claude`，再用 `/login` 登入。載入的是這個帳號的 skills。
+- Claude Code 2.1.323 以上。
+
+在 session 裡執行 `/skills`，就能在 `claude.ai sync` 底下看到它們。Claude Code 直接向 Anthropic 下載，不經過 proxy。不想載入的話，在 `~/.claude/settings.json` 設定 `"syncClaudeAiSkills": false`。
+
 ## claude.ai connectors
 
 設定了 proxy 的 key 之後，Claude Code 不會載入你的 claude.ai connectors（Gmail、Google Drive，以及你在 claude.ai 連接的其他服務），也不能用 Remote Control。用 `kano-proxy agent launch claude-code` 啟動的 session 可以由 proxy 把 connectors 補回來：
@@ -124,4 +133,4 @@ Gateway model discovery 只保留含 `claude` 或 `anthropic` 的 id。Claude �
 
 ## 查證來源
 
-Claude Code 文件，2026-09-04：[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)、[Gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol)、[Model configuration](https://code.claude.com/docs/en/model-config)。2026-11-08，fast mode 與 WebFetch 檢查：[Fast mode](https://code.claude.com/docs/en/fast-mode)、[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)。2026-11-13 以 Claude Code 2.1.322 驗證 `kano-proxy agent launch`，以及 `env` 區塊優先於 shell：在 `settings.json` 指向別的 gateway 的情況下，實際送出的是 launch 的端點、key 和模型。
+Claude Code 文件，2026-09-04：[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)、[Gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol)、[Model configuration](https://code.claude.com/docs/en/model-config)。2026-11-08，fast mode 與 WebFetch 檢查：[Fast mode](https://code.claude.com/docs/en/fast-mode)、[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)。2026-11-13 以 Claude Code 2.1.322 驗證 `kano-proxy agent launch`，以及 `env` 區塊優先於 shell：在 `settings.json` 指向別的 gateway 的情況下，實際送出的是 launch 的端點、key 和模型。2026-12-24，claude.ai skills：[Skills synced from claude.ai](https://code.claude.com/docs/en/skills#skills-synced-from-claude-ai)，並以 Claude Code 2.1.358 對模擬的 Anthropic 伺服器驗證。
