@@ -125,6 +125,8 @@ $ kano-proxy agent launch claude-code --chrome
 
 在 session 裡執行 `/mcp` 可以看到它，名稱是 `kano-chrome`。`/chrome` 管不到它。Claude 操作的是你平常用的瀏覽器，包含已登入的網站，讀到的內容會送給負責回答的模型。
 
+如果你的帳號在好幾台電腦上都連著 Chrome，Claude 會沿用上次選的那一台。不是你要的那台時，請 Claude 列出已連線的瀏覽器再切換。
+
 ::: warning Anthropic 不支援這種用法
 Anthropic 的文件說明，Claude Code 使用 API key 時不能用 Chrome 整合。這個選項靠的是 Claude Code 沒有公開的功能，更新後可能失效。瀏覽器工具不能用時，請不透過 proxy 執行 `claude --chrome`。
 :::

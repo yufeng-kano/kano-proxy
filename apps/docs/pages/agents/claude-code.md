@@ -125,6 +125,8 @@ $ kano-proxy agent launch claude-code --chrome
 
 Run `/mcp` in the session: the server is called `kano-chrome`. `/chrome` does not manage it. Claude works in your real browser with the sites you are signed in to, and what it reads there goes to whichever model answers.
 
+If your account has Chrome connected on more than one computer, Claude uses the one picked last. Ask it to list the connected browsers and switch when that is the wrong one.
+
 ::: warning Not supported by Anthropic
 Anthropic lists Chrome integration as unavailable when Claude Code uses an API key. This option relies on an undocumented part of Claude Code, and an update can break it. If the browser tools stop working, run `claude --chrome` without the proxy.
 :::
