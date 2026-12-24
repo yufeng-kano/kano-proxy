@@ -17,11 +17,12 @@ Estimated USD cost per request, computed from logged token counts and a public p
 
 1. Normalize: lowercase, strip a trailing bracket variant (`claude-opus-5[1m]` → `claude-opus-5`).
 2. For an `openrouter/...` row, exact match only on a source-tagged OpenRouter catalog entry for `openrouter/<full upstream id>`. This preserves the OpenRouter provider-specific rate and prevents a LiteLLM, bare/provider, or unrelated provider price from pricing an OpenRouter request.
-3. For every other provider, exact match on the upstream id (everything after the first `/`).
-4. The upstream id with its own leading path segments progressively stripped (`openai/gpt-4o-mini` → `gpt-4o-mini`).
-5. Common LiteLLM prefix forms of each candidate from 3–4 (`anthropic/<id>`, `openai/<id>`, `xai/<id>`, `gemini/<id>`, `vertex_ai/<id>`, `openrouter/<id>`), never an OpenRouter catalog entry. Every bare candidate is tried before any prefixed one.
-6. Effort/thinking tier suffix fallback: for Antigravity or Gemini-family models, strip a trailing `-high`, `-medium`, `-low` or `-tiered` (optionally preceded by `-thinking`), then a trailing `-thinking` or `-thought`, on the segment (`gemini-3.7-flash-high` → `gemini-3.7-flash`).
-7. Preview suffix fallback: for Antigravity or Gemini-family models, try candidate with `-preview` appended (`gemini-3-flash` → `gemini-3-flash-preview`) or stripped.
+3. For an `opencode-go/...` row, LiteLLM's own entry for that subscription, `opencode_go/<id>`, before anything below. It carries one rate per model: where OpenCode charges less off-peak (DeepSeek), the table's rate is the peak one, so this fallback can read high.
+4. For every other provider, and an `opencode-go` id without such an entry, exact match on the upstream id (everything after the first `/`).
+5. The upstream id with its own leading path segments progressively stripped (`openai/gpt-4o-mini` → `gpt-4o-mini`).
+6. Common LiteLLM prefix forms of each candidate from 4–5 (`anthropic/<id>`, `openai/<id>`, `xai/<id>`, `gemini/<id>`, `vertex_ai/<id>`, `openrouter/<id>`), never an OpenRouter catalog entry. Every bare candidate is tried before any prefixed one.
+7. Effort/thinking tier suffix fallback: for Antigravity or Gemini-family models, strip a trailing `-high`, `-medium`, `-low` or `-tiered` (optionally preceded by `-thinking`), then a trailing `-thinking` or `-thought`, on the segment (`gemini-3.7-flash-high` → `gemini-3.7-flash`).
+8. Preview suffix fallback: for Antigravity or Gemini-family models, try candidate with `-preview` appended (`gemini-3-flash` → `gemini-3-flash-preview`) or stripped.
 
 No match → `cost` stays `NULL` and the row is reported as unpriced. **Never fabricate a rate.**
 
@@ -39,6 +40,8 @@ cost = uncached_input × input_rate
 
 A table entry missing a cache-read or cache-creation rate falls back to the plain input rate for that component (an upstream without cache pricing bills cached input as normal input). `NULL` token fields count as 0 in the formula; a row whose token fields are **all** `NULL` (no usage reported) has `cost = NULL`.
 
+**A list price the upstream states wins.** OpenCode puts `usage.opencode.list_cost` on every answer: what the request comes to at the model's price, with peak hours and long-context rates applied, which this table cannot do. The log row stores that number instead of the formula's, for `opencode-go` and for a custom endpoint pointed at OpenCode. It is still a list price, so it means the same as every other `cost` here. OpenCode's `usage.cost` beside it is the amount charged, `0` within a Go subscription, and is not used for the row. When a Messages-format answer is converted for a Chat Completions client, the `opencode` object is carried over. A negative figure, or one above 1,000 USD for a single request, is ignored, because spend limits add these numbers up. Without a usable `list_cost` the matching and formula above apply.
+
 ## Storage & backfill
 
 - `request_logs.cost` (`DOUBLE PRECISION`, USD, nullable) is computed **at write time** inside `log_request` — one choke point for every logging call site. A pricing failure degrades to `NULL` cost; it never fails the log write or the request. When the Chat Completions transport already resolved the served model's price for the response's `usage.cost` (§ Cost in the response), it hands that resolved price to the log row, and `log_request` applies the formula with it instead of resolving again — so the row and the response cannot disagree across a table refresh.
@@ -51,7 +54,7 @@ A table entry missing a cache-read or cache-creation rate falls back to the plai
 - **Same inputs.** The price is resolved once per request, for the served candidate's canonical `provider/upstream` id (the expanded target, never a group alias), through the model matching chain above. The formula is § Cost formula. The token numbers are the ones logging captures from that same `usage` object. The transport passes the resolved price to the log row, so the response's `cost` and the row's `cost` are one computation over the same numbers.
 - **An estimate, not a charge.** Subscription (OAuth) traffic is priced at the same list rates as everywhere else on this page. The number says what the request would have cost through the provider's API. It is not money the operator paid, and it is not an invoice line.
 - **`null` means unknown.** No price table loaded yet, no match for the model, or a `usage` object with no token counts gives `"cost": null`. It is never `0` as a guess. A response with no `usage` object at all gets none added; the proxy never fabricates a usage object to carry the field.
-- **An upstream's own figure wins.** When the upstream already put a numeric `usage.cost` in the object (a custom provider pointed at OpenRouter, for example), the proxy leaves it untouched: it is the upstream's real charge, and replacing it with a list-price estimate would be less accurate. `request_logs.cost` keeps the proxy's estimate, so the dashboard and spend limits stay on one consistent basis. For these requests the response and the row may differ, by design.
+- **An upstream's own figure wins.** When the upstream already put a numeric `usage.cost` in the object (a custom provider pointed at OpenRouter, for example), the proxy leaves it untouched: it is the upstream's real charge, and replacing it with a list-price estimate would be less accurate. `request_logs.cost` keeps the list-price figure (§ Cost formula), so the dashboard and spend limits stay on one consistent basis. On OpenCode Go the response therefore reads `0`, the amount charged, while the row holds the list price. For these requests the response and the row may differ, by design.
 - **Never on the critical path.** The price comes from the in-process memo / in-process cache only, the same read `log_request` does. No network fetch, no database read. Any failure there yields `null`, and the response is otherwise unchanged.
 
 Out of scope: the `/anthropic` surface, `/openai/v1/responses` (both its native and conversion paths) and `/models` carry no cost field. Their requests are still priced into `request_logs.cost`.

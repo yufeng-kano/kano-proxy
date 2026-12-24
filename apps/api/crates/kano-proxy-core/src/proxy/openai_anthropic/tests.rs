@@ -272,6 +272,24 @@ fn attaches_cached_tokens_and_cache_creation_from_upstream_usage() {
     assert_eq!(out["usage"]["cache_creation_input_tokens"], json!(6));
 }
 
+#[tokio::test]
+async fn carries_opencodes_billing_details_over() {
+    let billing = json!({ "billing_source": "balance", "list_cost": 0.0041 });
+    let usage = json!({ "input_tokens": 10, "output_tokens": 5, "cost": 0.0041, "opencode": billing });
+    let out = anthropic_to_openai_response(&map(json!({ "content": [], "usage": usage })), "m");
+    assert_eq!(out["usage"]["opencode"], billing);
+
+    let start = json!({ "type": "message_start", "message": { "usage": { "input_tokens": 10 } } });
+    let delta = json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": usage });
+    let sse = format!(
+        "event: message_start\ndata: {start}\n\nevent: message_delta\ndata: {delta}\n\nevent: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
+    );
+    let out = collect(anthropic_sse_to_openai_stream(chunked_bytes(&sse, 7), "m")).await;
+    let chunk = out.lines().find(|line| line.contains("\"usage\"")).expect("usage chunk");
+    let chunk: Value = serde_json::from_str(chunk.trim_start_matches("data: ")).expect("json");
+    assert_eq!(chunk["usage"]["opencode"], billing);
+}
+
 #[test]
 fn attaches_cache_fields_as_zero_when_usage_was_present_without_them() {
     let out = anthropic_to_openai_response(

@@ -27,6 +27,8 @@ pub struct LogEntry {
     pub completion_tokens: Option<i64>,
     pub cache_read_input_tokens: Option<i64>,
     pub cache_creation_input_tokens: Option<i64>,
+    /// The cost at list price as upstream stated it; the row takes it over our own estimate.
+    pub list_cost: Option<f64>,
     pub error_code: Option<String>,
     /// Last upstream HTTP response status observed; `None` means no upstream response headers
     /// arrived.
@@ -77,7 +79,7 @@ async fn write_request_log(cx: &AppState, entry: LogEntry) -> anyhow::Result<()>
         Some(price) => price,
         None => model_price(cx, &entry.model).await,
     };
-    let cost = price.and_then(|price| {
+    let estimate = price.and_then(|price| {
         compute_cost(
             &price,
             &CostUsage {
@@ -88,6 +90,7 @@ async fn write_request_log(cx: &AppState, entry: LogEntry) -> anyhow::Result<()>
             },
         )
     });
+    let cost = entry.list_cost.or(estimate);
 
     insert_request_log(
         cx.pool(),
@@ -182,6 +185,7 @@ mod tests {
                 completion_tokens: Some(100),
                 cache_read_input_tokens: Some(0),
                 cache_creation_input_tokens: Some(0),
+                list_cost: None,
                 error_code: None,
                 upstream_status: Some(200),
                 group_name: Some("team/opus".into()),
@@ -226,6 +230,30 @@ mod tests {
             }
             None => assert_eq!(row.cost, None),
         }
+    }
+
+    #[tokio::test]
+    async fn a_list_cost_upstream_states_beats_the_estimate_and_needs_no_price() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let state = test_state(pool, MockTransport::new());
+        let user = insert_user(state.pool(), "listcost@example.com").await;
+        seed_price_table(&state).await;
+        for model in ["opencode-go/some-model", "opencode-go/never-priced"] {
+            log_request(
+                &state,
+                LogEntry {
+                    user_id: user.id.clone(),
+                    provider: "opencode-go".into(),
+                    model: model.into(),
+                    status_code: 200,
+                    prompt_tokens: Some(1_000),
+                    list_cost: Some(0.5),
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        assert!(rows(&state).await.iter().all(|row| row.cost == Some(0.5)));
     }
 
     #[tokio::test]

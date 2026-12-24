@@ -220,6 +220,7 @@ pub(crate) fn apply_usage(entry: &mut LogEntry, usage: Option<NormalizedUsage>) 
     entry.completion_tokens = usage.completion_tokens;
     entry.cache_read_input_tokens = usage.cache_read_input_tokens;
     entry.cache_creation_input_tokens = usage.cache_creation_input_tokens;
+    entry.list_cost = usage.list_cost;
 }
 
 /// What a transport needs beyond the candidates it walks: where to log, which protocol, and how
