@@ -112,7 +112,7 @@ Claude Code 平常會下載你在 claude.ai 帳號啟用的 skills，但設定�
 
 ## 啟動設定
 
-CLI 2.14 起，`kano-proxy agent launch claude-code` 不加參數就會開啟 Chrome 和 Remote Control。由 `claude-code` group 的三個設定決定，帳號底下每臺機器都適用：
+CLI 2.15 起，`kano-proxy agent launch claude-code` 不加參數就會開啟 Chrome 和 Remote Control。由 `claude-code` group 的三個設定決定，帳號底下每臺機器都適用：
 
 - **Chrome**：等同下面的 `--chrome`。這臺機器的 Claude Code 沒有登入 claude.ai 時會略過。預設開啟。
 - **Remote Control**：等同下面的 `--remote-control`。接續舊的 session 時會略過。預設開啟。

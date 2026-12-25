@@ -9,7 +9,7 @@ with the launch's key, and nothing is stored by the server beyond the live proce
 
 ## CLI
 
-- **Switch:** `--remote-control` on `agent launch claude-code` only, or the group's launch setting, on by default since CLI 2.14 ([cli.md](./cli.md) § Command surface, `agent config`); `--no-remote-control` turns it off for one run. Codex is refused. A dry run
+- **Switch:** `--remote-control` on `agent launch claude-code` only, or the group's launch setting, on by default since CLI 2.15 ([cli.md](./cli.md) § Command surface, `agent config`); `--no-remote-control` turns it off for one run. Codex is refused. A dry run
   shows the planned relay session without connecting.
 - **PTY:** Claude Code runs under a pseudo-terminal the CLI owns. The local terminal receives
   the same raw bytes as before (raw mode, shortcuts, paste, resize, slash commands, permission

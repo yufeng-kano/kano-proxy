@@ -1463,6 +1463,7 @@ mod tests {
             targets: targets.iter().map(|t| GroupTarget { model: t.to_string(), account_id: None }).collect(),
         };
         let before = Group {
+            launch: None,
             id: "mgrp_1".into(),
             slug: "claude-code".into(),
             models: vec![

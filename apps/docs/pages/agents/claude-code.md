@@ -112,7 +112,7 @@ To start one session without them, run `CLAUDE_CODE_SYNC_SKILLS=0 kano-proxy age
 
 ## Launch settings
 
-From CLI 2.14, `kano-proxy agent launch claude-code` turns on Chrome and Remote Control without flags. Three settings of the `claude-code` group decide it, for every machine on your account:
+From CLI 2.15, `kano-proxy agent launch claude-code` turns on Chrome and Remote Control without flags. Three settings of the `claude-code` group decide it, for every machine on your account:
 
 - **Chrome**: as `--chrome`, below. Left out when Claude Code on the machine is not signed in to claude.ai. On by default.
 - **Remote Control**: as `--remote-control`, below. Left out when you resume a session. On by default.
