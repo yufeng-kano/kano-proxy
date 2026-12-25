@@ -11,6 +11,8 @@ pub mod claude_code;
 pub mod codex;
 mod doc;
 pub mod launch;
+pub mod launch_config;
+pub mod picks;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -1054,7 +1056,7 @@ mod tests {
                     }
                     ("PUT", "/cli/v1/model-groups/mgrp_1") => {
                         let sent: Value = serde_json::from_str(&body).unwrap();
-                        (200, json!({ "id": "mgrp_1", "name": "Claude Code", "slug": "claude-code", "models": sent["models"] }).to_string())
+                        (200, json!({ "id": "mgrp_1", "name": "Claude Code", "slug": "claude-code", "models": sent.get("models").cloned().unwrap_or(json!([])) }).to_string())
                     }
                     ("POST", "/cli/v1/keys") if *refusing_mint.lock().unwrap() => (500, json!({ "error": "internal_error" }).to_string()),
                     ("POST", "/cli/v1/keys") => {

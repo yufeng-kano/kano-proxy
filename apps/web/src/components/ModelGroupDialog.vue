@@ -5,7 +5,7 @@
  * list (docs/admin-ui.md § Groups page).
  *
  * Three columns, one surface: ① identity (name, slug + live endpoint URL
- * preview, MCP account), ② the picker, ③ the group's models. Column ③ is a stack
+ * preview, MCP account, launch settings), ② the picker, ③ the group's models. Column ③ is a stack
  * of model sections; exactly one is **active**, and the picker feeds it —
  * clicking a catalog model adds it as a target of the active model, pinned to
  * the selected account. The picker is an inverted L of provider tabs, account
@@ -44,6 +44,7 @@ import {
   PROVIDERS,
   PROVIDER_IDS,
   type CatalogModel,
+  type LaunchSettings,
   type ModelGroup,
   type ModelGroupTarget,
   type ProviderAccount,
@@ -120,6 +121,12 @@ const modelDraft = ref("")
 const strategy: RoutingStrategy = props.group?.strategy ?? DEFAULT_ROUTING_STRATEGY
 /** The group's MCP account: "" for none (a select's value), else an own Claude Code account id. */
 const mcpAccountId = ref<string>(props.group?.mcp_account_id ?? "")
+/** What the CLI's launches do without flags; a new group starts on the server's defaults. */
+const launch = ref<LaunchSettings>({
+  ...(props.group?.launch ?? { chrome: true, remote_control: true, separate_model: false }),
+})
+/** Only the group the CLI launches Claude Code on reads them. */
+const showLaunch = computed(() => slug.value.trim() === "claude-code")
 
 /**
  * The accounts the MCP select offers: the viewer's own Claude Code rows only. A row shared
@@ -736,6 +743,7 @@ async function submit() {
       })),
       strategy,
       mcp_account_id: mcpAccountId.value || null,
+      ...(showLaunch.value ? { launch: launch.value } : {}),
     }
     if (props.group) await updateModelGroup(props.group.id, body)
     else await createModelGroup(body)
@@ -852,6 +860,22 @@ async function remove() {
             </option>
           </select>
         </FormField>
+
+        <fieldset v-if="showLaunch" class="launch" :disabled="saving || deleting">
+          <legend>{{ t("groups.dialog.launchLabel") }}</legend>
+          <label class="check">
+            <input v-model="launch.chrome" type="checkbox" />
+            <span>{{ t("groups.dialog.launchChrome") }}</span>
+          </label>
+          <label class="check">
+            <input v-model="launch.remote_control" type="checkbox" />
+            <span>{{ t("groups.dialog.launchRemoteControl") }}</span>
+          </label>
+          <label class="check">
+            <input v-model="launch.separate_model" type="checkbox" />
+            <span>{{ t("groups.dialog.launchSeparateModel") }}</span>
+          </label>
+        </fieldset>
       </section>
 
       <!-- ② Where targets come from: provider, then account, then model. -->
@@ -1571,6 +1595,43 @@ async function remove() {
   gap: var(--space-1);
   grid-column: 3;
   grid-row: 1;
+}
+
+/* A field like the ones above it: the legend is its label. */
+.launch {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.launch legend {
+  padding: 0 0 var(--space-3);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.check input {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.launch:disabled .check {
+  cursor: progress;
 }
 
 .target-facts {

@@ -494,7 +494,16 @@ export type ModelGroup = {
   mcp_account_id: string | null
   /** Its read-time label (custom label, else the upstream one). */
   mcp_account_label: string | null
+  launch: LaunchSettings
   updated_at: string
+}
+
+/** What `kano-proxy agent launch claude-code` does without flags (docs/cli.md § Command surface). */
+export type LaunchSettings = {
+  chrome: boolean
+  remote_control: boolean
+  /** Launched sessions keep a model and effort choice of their own. */
+  separate_model: boolean
 }
 
 /** What a write sends per target: the label is read-only, so it never goes back up. */

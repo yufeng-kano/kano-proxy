@@ -190,9 +190,15 @@ enum AgentCommand {
         /// claude-code: let it use your own Chrome (needs the Claude in Chrome extension and Claude Code signed in to the same claude.ai account)
         #[arg(long)]
         chrome: bool,
+        /// claude-code: start without Chrome, whatever the launch settings say
+        #[arg(long, conflicts_with = "chrome")]
+        no_chrome: bool,
         /// claude-code: keep this session reachable from the web app's Remote Control page
         #[arg(long)]
         remote_control: bool,
+        /// claude-code: start without Remote Control, whatever the launch settings say
+        #[arg(long, conflicts_with = "remote_control")]
+        no_remote_control: bool,
         /// codex: the model it starts with, a name the group serves (default: the one setup wrote here, else your first codex model)
         #[arg(long)]
         model: Option<String>,
@@ -203,6 +209,26 @@ enum AgentCommand {
         #[arg(last = true, value_name = "AGENT ARGS")]
         args: Vec<std::ffi::OsString>,
     },
+    /// What `agent launch claude-code` does without flags: Chrome, Remote Control, a model and effort of its own
+    Config {
+        /// claude-code
+        agent: AgentKind,
+        /// Follow the account's settings on the server, or this machine's own; the flags below change the ones followed
+        #[arg(long)]
+        source: Option<agents::launch_config::Source>,
+        /// Claude in Chrome in every launched session
+        #[arg(long, value_name = "on|off", value_parser = clap::builder::BoolishValueParser::new())]
+        chrome: Option<bool>,
+        /// Remote Control for every launched session
+        #[arg(long, value_name = "on|off", value_parser = clap::builder::BoolishValueParser::new())]
+        remote_control: Option<bool>,
+        /// Keep the model and effort picked in launched sessions apart from those of a plain `claude`
+        #[arg(long, value_name = "on|off", value_parser = clap::builder::BoolishValueParser::new())]
+        separate_model: Option<bool>,
+    },
+    /// Claude Code's SessionStart hook in a launch with a model and effort of its own
+    #[command(hide = true)]
+    SessionHook { sessions: PathBuf },
 }
 
 #[tokio::main]
@@ -244,7 +270,21 @@ async fn main() {
                 .await
             }
             AgentCommand::List => agents::cmd_list(&file),
-            AgentCommand::Launch { agent, dry_run, chrome, remote_control, model, effort, args } => {
+            AgentCommand::Config { agent, source, chrome, remote_control, separate_model } => {
+                agents::launch_config::cmd_config(
+                    &file,
+                    agent,
+                    agents::launch_config::ConfigArgs { no_tui: cli.no_tui, source, chrome, remote_control, separate_model },
+                )
+                .await
+            }
+            AgentCommand::SessionHook { sessions } => {
+                agents::picks::session_hook(&sessions);
+                Ok(())
+            }
+            AgentCommand::Launch { agent, dry_run, chrome, no_chrome, remote_control, no_remote_control, model, effort, args } => {
+                let choice = |on: bool, off: bool| if on || off { Some(on) } else { None };
+                let (chrome, remote_control) = (choice(chrome, no_chrome), choice(remote_control, no_remote_control));
                 agents::launch::cmd_launch(&file, agent, agents::launch::LaunchArgs { dry_run, chrome, remote_control, model, effort, args }).await
             }
         },

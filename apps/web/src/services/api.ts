@@ -18,6 +18,7 @@ import type {
   LogFacets,
   LogModelFilter,
   LogsResponse,
+  LaunchSettings,
   ModelGroup,
   ModelGroupModelInput,
   ModelsResponse,
@@ -511,6 +512,7 @@ export async function createModelGroup(body: {
   strategy?: RoutingStrategy
   /** An own Claude Code account id, or null for none (docs/mcp-connectors.md). */
   mcp_account_id?: string | null
+  launch?: LaunchSettings
 }): Promise<ModelGroup> {
   return request<ModelGroup>("/api/model-groups", {
     method: "POST",
@@ -533,6 +535,7 @@ export async function updateModelGroup(
     strategy?: RoutingStrategy
     /** `null` clears the MCP account. */
     mcp_account_id?: string | null
+    launch?: LaunchSettings
   },
 ): Promise<ModelGroup> {
   return request<ModelGroup>(`/api/model-groups/${encodeURIComponent(id)}`, {

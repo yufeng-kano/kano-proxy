@@ -65,6 +65,7 @@ pub const CORE_MIGRATIONS: &[Migration] = &[
         sql: include_str!("../../migrations/0014_launch_keys_and_connector_use.sql"),
     },
     Migration { name: "0015_opencode_go_slug", sql: include_str!("../../migrations/0015_opencode_go_slug.sql") },
+    Migration { name: "0016_group_launch_settings", sql: include_str!("../../migrations/0016_group_launch_settings.sql") },
 ];
 
 pub async fn connect(database_url: &str) -> Result<PgPool, sqlx::Error> {
@@ -161,6 +162,7 @@ mod tests {
                 "0013_group_mcp_account",
                 "0014_launch_keys_and_connector_use",
                 "0015_opencode_go_slug",
+                "0016_group_launch_settings",
             ]
         );
         let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM cli_devices").fetch_all(&pool).await.unwrap();
@@ -217,6 +219,7 @@ mod tests {
                 "0013_group_mcp_account",
                 "0014_launch_keys_and_connector_use",
                 "0015_opencode_go_slug",
+                "0016_group_launch_settings",
             ]
         );
         let old = crate::db::keys::list_keys(&pool, &user.id).await.unwrap();
@@ -270,6 +273,7 @@ mod tests {
                 "0013_group_mcp_account",
                 "0014_launch_keys_and_connector_use",
                 "0015_opencode_go_slug",
+                "0016_group_launch_settings",
             ]
         );
         let row = crate::db::accounts::get_account(&pool, &user.id, "acc_old").await.unwrap().expect("the row type reads");
@@ -308,7 +312,7 @@ mod tests {
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
         assert_eq!(
             applied,
-            ["0005_account_allow_credits", "0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug"]
+            ["0005_account_allow_credits", "0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug", "0016_group_launch_settings"]
         );
         let row = crate::db::accounts::get_account(&pool, &user.id, "acc_old").await.unwrap().expect("the row type reads");
         assert!(!row.allow_credits, "existing accounts never start spending credits");
@@ -337,7 +341,7 @@ mod tests {
         let session = crate::db::sessions::insert_session(&pool, &user.id, "2030-01-01T00:00:00.000Z").await.expect("existing session");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug"]);
+        assert_eq!(applied, ["0006_usage_notice", "0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug", "0016_group_launch_settings"]);
         let row = crate::db::users::find_user_by_id(&pool, &user.id).await.unwrap().expect("the row type reads");
         assert_eq!((row.email.as_str(), row.created_at.as_str()), ("upgrade6@example.com", user.created_at.as_str()));
         assert_eq!((row.notice_version, row.notice_accepted_at), (None, None), "nobody has accepted yet");
@@ -369,7 +373,7 @@ mod tests {
         .expect("existing settings");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug"]);
+        assert_eq!(applied, ["0007_provider_request_edits", "0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug", "0016_group_launch_settings"]);
         let rows: Vec<(String, String, bool, bool)> = sqlx::query_as(
             "SELECT provider, strategy, strip_fast_mode, strip_claude_code_line FROM provider_settings
              WHERE user_id = $1 ORDER BY provider",
@@ -424,7 +428,7 @@ mod tests {
         .expect("existing switches");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug"]);
+        assert_eq!(applied, ["0008_account_request_edits", "0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug", "0016_group_launch_settings"]);
         let switches = |row: &crate::db::AccountRow| (row.id.clone(), row.strip_fast_mode, row.strip_claude_code_line);
         let mut mine = Vec::new();
         for provider in ["claude-code", "codex", "my-endpoint"] {
@@ -479,7 +483,7 @@ mod tests {
         .expect("existing accounts");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug"]);
+        assert_eq!(applied, ["0009_sign_in_state", "0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug", "0016_group_launch_settings"]);
         let benched = crate::db::accounts::get_account(&pool, &user.id, "acc_benched").await.unwrap().expect("the row type reads");
         assert_eq!(
             (benched.bench_until.as_deref(), benched.bench_reason.as_deref(), benched.refreshing_at.as_deref()),
@@ -518,7 +522,7 @@ mod tests {
         .expect("existing accounts");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug"]);
+        assert_eq!(applied, ["0010_account_cache_ttl", "0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug", "0016_group_launch_settings"]);
         let cc = crate::db::accounts::get_account(&pool, &user.id, "acc_cc").await.unwrap().expect("the row type reads");
         assert!(!cc.force_cache_ttl_1h);
         assert_eq!(
@@ -555,7 +559,7 @@ mod tests {
         .expect("existing account");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug"]);
+        assert_eq!(applied, ["0011_account_request_body", "0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug", "0016_group_launch_settings"]);
         let gw = crate::db::accounts::get_account(&pool, &user.id, "acc_gw").await.unwrap().expect("the row type reads");
         assert_eq!(gw.request_body_json, None);
         assert_eq!((gw.strip_fast_mode, gw.strip_claude_code_line, gw.force_cache_ttl_1h), (true, false, true));
@@ -607,7 +611,7 @@ mod tests {
         .expect("existing custom providers");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug"]);
+        assert_eq!(applied, ["0012_custom_count_tokens_mode", "0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug", "0016_group_launch_settings"]);
 
         let est = crate::db::custom_providers::get_custom_provider_by_id(&pool, &user.id, "cprov_est")
             .await
@@ -651,7 +655,7 @@ mod tests {
         .expect("existing group");
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug"]);
+        assert_eq!(applied, ["0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug", "0016_group_launch_settings"]);
 
         let group = crate::db::model_groups::get_model_group_by_id(&pool, &user.id, "mgrp_cc").await.unwrap().expect("the row type reads");
         assert_eq!((group.slug.as_str(), group.created_at.as_str(), group.mcp_account_id.as_deref()), ("claude-code", "c", None));
@@ -697,7 +701,7 @@ mod tests {
         }
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0014_launch_keys_and_connector_use", "0015_opencode_go_slug"]);
+        assert_eq!(applied, ["0014_launch_keys_and_connector_use", "0015_opencode_go_slug", "0016_group_launch_settings"]);
 
         let launch = |id: &'static str| {
             let pool = pool.clone();
@@ -847,7 +851,7 @@ mod tests {
         }
 
         let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
-        assert_eq!(applied, ["0015_opencode_go_slug"]);
+        assert_eq!(applied, ["0015_opencode_go_slug", "0016_group_launch_settings"]);
 
         let pairs = |sql: &'static str| {
             let pool = pool.clone();
@@ -901,6 +905,42 @@ mod tests {
                 ("opencode-go-eu", "opencode-go-eu/kimi-k3"),
             ])
         );
+
+        assert!(migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.unwrap().is_empty(), "a restart applies nothing");
+    }
+
+    /// Upgrading a deployed 0015 schema: an existing group starts with Chrome and Remote Control
+    /// on and a shared model choice, and a write reaches that group only.
+    #[tokio::test]
+    async fn upgrading_to_0016_gives_existing_groups_the_launch_defaults() {
+        use crate::db::model_groups::{get_model_group_by_id, set_group_launch, LaunchSettings};
+        let Some(pool) = test_pool_at(&CORE_MIGRATIONS[..15]).await else { return skip_without_db() };
+        let user = insert_user_without_notice(&pool, "upgrade16@example.com").await;
+        for (id, slug) in [("mgrp_cc", "claude-code"), ("mgrp_x", "other")] {
+            sqlx::query(
+                "INSERT INTO model_groups (id, user_id, name, slug, strategy, created_at, updated_at)
+                 VALUES ($1, $2, $3, $3, 'ordered', 'c', 'u')",
+            )
+            .bind(id)
+            .bind(&user.id)
+            .bind(slug)
+            .execute(&pool)
+            .await
+            .expect("existing group");
+        }
+
+        let applied = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("upgrade");
+        assert_eq!(applied, ["0016_group_launch_settings"]);
+        let defaults = LaunchSettings { chrome: true, remote_control: true, separate_model: false };
+        for id in ["mgrp_cc", "mgrp_x"] {
+            let group = get_model_group_by_id(&pool, &user.id, id).await.unwrap().expect("the row type reads");
+            assert_eq!((group.launch, group.updated_at.as_str()), (defaults, "u"));
+        }
+
+        let off = LaunchSettings { chrome: false, remote_control: false, separate_model: true };
+        set_group_launch(&pool, "mgrp_cc", off).await.unwrap();
+        assert_eq!(get_model_group_by_id(&pool, &user.id, "mgrp_cc").await.unwrap().unwrap().launch, off);
+        assert_eq!(get_model_group_by_id(&pool, &user.id, "mgrp_x").await.unwrap().unwrap().launch, defaults);
 
         assert!(migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.unwrap().is_empty(), "a restart applies nothing");
     }

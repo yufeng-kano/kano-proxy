@@ -1386,6 +1386,7 @@ mod tests {
             id: String::new(),
             slug: "claude-code".into(),
             models: vec![model("mine", &["claude-code/big", "claude-code/small"]), model("big", &["claude-code/big", "other/big-2"]), model("empty", &[])],
+            launch: None,
         };
         let limits: Vec<_> = models_with_windows(&group, &windows).into_iter().map(|m| (m.name, m.context_window)).collect();
         assert_eq!(limits, [("mine".into(), Some(200_000)), ("big".into(), None), ("empty".into(), None)]);

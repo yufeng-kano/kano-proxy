@@ -191,6 +191,7 @@ User-defined **virtual endpoints** (full contract in [providers.md](./providers.
 | name | TEXT | **display name**: trimmed, 1–64 chars, free text, a label only. Unique per user. Mutable |
 | slug | TEXT | the endpoint's URL id (`/g/<slug>/…`): custom-provider slug shape (`^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$`), unique per user, **mutable** (renaming moves the endpoint URL — nothing else references it) |
 | mcp_account_id | TEXT FK NULL | → `upstream_accounts.id`, `ON DELETE SET NULL` (migration `0013`): the group's MCP account, a `claude-code` row of the same user ([mcp-connectors.md](./mcp-connectors.md)). Ownership is checked on write and again on read |
+| launch_chrome, launch_remote_control, launch_separate_model | BOOLEAN | `NOT NULL`, defaults `TRUE`, `TRUE`, `FALSE` (migration `0016`): what `kano-proxy agent launch claude-code` does without flags ([cli.md](./cli.md) § Command surface, `agent config`). Read for the `claude-code` group only |
 | strategy | TEXT | `NOT NULL DEFAULT 'ordered'`; how the group orders its candidates ([providers.md](./providers.md) § Routing module). `ordered` is the only accepted value today — unknown values are rejected at write time. Reads return the stored value; dispatch does not read it, because `ordered` is the only value that can be written |
 | created_at | TEXT | |
 | updated_at | TEXT | |
@@ -354,7 +355,7 @@ Migrations are plain SQL files embedded in the server binary, in two histories t
 
 | History | Files | List | History table | Owns |
 |---|---|---|---|---|
-| Core | `apps/api/crates/kano-proxy-core/migrations/0001_core_baseline.sql` … `0015_opencode_go_slug.sql` | `kano_proxy_core::db::CORE_MIGRATIONS` | `core_migrations` | § Tables |
+| Core | `apps/api/crates/kano-proxy-core/migrations/0001_core_baseline.sql` … `0016_group_launch_settings.sql` | `kano_proxy_core::db::CORE_MIGRATIONS` | `core_migrations` | § Tables |
 | Teams and App connect | `apps/api/crates/kano-proxy-api/migrations/cloud_0001_baseline.sql` … `cloud_0007_retire_billing_data.sql` | `kano_proxy_api::migrations::SERVER_MIGRATIONS` | `cloud_migrations` | § Teams and App connect tables |
 
 The server binary (`apps/api/crates/kano-proxy-api/src/main.rs`) applies the core history first and the second history after it, because the `cloud_` tables reference core rows. The runner is `kano_proxy_core::db::migrate` (`apps/api/crates/kano-proxy-core/src/db/mod.rs`):

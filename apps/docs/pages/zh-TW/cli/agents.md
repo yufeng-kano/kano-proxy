@@ -98,6 +98,7 @@ Claude Code 會透過 `--settings` 拿到 launch 自己的設定檔，優先順�
 這些選項要放在 `--` 之前：
 
 - `--dry-run`：印出會使用或建立的 group、key 名稱和指令列，然後結束，不建立 group 或 key，也不啟動任何東西。key 會顯示成 `<new key>`。
+- `--chrome`、`--no-chrome`、`--remote-control` 和 `--no-remote-control`，僅限 Claude Code：只影響這次 session，蓋過[啟動設定](/zh-TW/agents/claude-code#啟動設定)。
 - `--model <名稱>`，僅限 Codex：Codex 啟動時用的模型，必須是 group 提供的名稱。
 - `--effort <low|medium|high|xhigh>`，僅限 Codex：這次使用的 reasoning effort。沒有指定時，沿用 Codex 自己的設定。
 
@@ -176,6 +177,8 @@ kano-proxy agent restore claude-code
 | Codex CLI 設定 | `~/.codex/config.toml` 與 `~/.codex/kano-models.json` | `%USERPROFILE%\.codex\` |
 | 備份 | `~/.config/kano-proxy/backups/<agent>/` | `%APPDATA%\kano-proxy\backups\` |
 | 執行中 launch 的檔案 | `~/.config/kano-proxy/launch/` | `%APPDATA%\kano-proxy\launch\` |
+| 這臺機器的啟動設定 | `~/.config/kano-proxy/claude-code-launch.json` | `%APPDATA%\kano-proxy\claude-code-launch.json` |
+| launch 的模型與 effort | `~/.config/kano-proxy/claude-code-picks.json` | `%APPDATA%\kano-proxy\claude-code-picks.json` |
 
 CLI 只會寫入 Claude Code 的使用者設定檔，不會碰專案裡的 `.claude/settings.json`，因為那個檔案可能會被 commit。備份檔只有你自己能讀，CLI 也不會刪除它們。launch 的檔案同樣只有你自己能讀，這次使用結束時就會刪除。
 
