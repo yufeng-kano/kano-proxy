@@ -194,8 +194,8 @@ async fn bars(db: &PgPool, state: &MemberState, accounts: &[&AccountRow], allowa
     Ok(result)
 }
 
-/// The upstream windows (5h, Week, …) of an account the viewer holds an unlimited grant on,
-/// from the snapshot the core already stores on the row. Read-only: a borrower's page never asks upstream about the
+/// The upstream windows (5h, Week, …) of a borrowed account, from the snapshot the core
+/// already stores on the row. Read-only: a borrower's page never asks upstream about the
 /// owner's account, so these are as fresh as the owner's page or the router last made them.
 /// The snapshot's error text and identity blob stay with the owner.
 fn stored_usage_windows(account: &AccountRow) -> Vec<UsageWindow> {
@@ -204,53 +204,43 @@ fn stored_usage_windows(account: &AccountRow) -> Vec<UsageWindow> {
         .unwrap_or_default()
 }
 
-/// Whether the viewer may borrow this account, and whether an `unlimited` row of theirs covers
-/// it (so they see its stored upstream windows). A Restricted share needs a covering row in its
+/// Whether the viewer may borrow this account. A Restricted share needs a covering row in its
 /// sharer's pool, the team owner's included; a Public one needs none (docs/teams.md § Limits
 /// "Access").
-fn grant(state: &MemberState, sharer_user_id: &str, provider: &str, account_id: &str, public: bool) -> Option<bool> {
-    let covering = covering_limits(&state.limits, sharer_user_id, provider, account_id);
-    if covering.is_empty() && !public {
-        return None;
-    }
-    Some(covering.iter().any(|limit| limit.kind == LimitKind::Unlimited))
+fn grant(state: &MemberState, sharer_user_id: &str, provider: &str, account_id: &str, public: bool) -> bool {
+    public || !covering_limits(&state.limits, sharer_user_id, provider, account_id).is_empty()
 }
 
-/// A borrowed row's usage for the Providers page: the viewer's allowance and `Cap` bars, then,
-/// under an `unlimited` grant, the account's own stored windows and credits.
+/// A borrowed row's usage for the Providers page: the viewer's allowance and `Cap` bars, then
+/// the account's own stored windows and credits.
 async fn borrowed_usage(
     db: &PgPool,
     state: &MemberState,
-    accounts: &[(&AccountRow, bool)],
+    accounts: &[&AccountRow],
     now: i64,
 ) -> anyhow::Result<HashMap<String, AccountUsage>> {
-    let rows: Vec<&AccountRow> = accounts.iter().map(|(account, _)| *account).collect();
-    let bars = bars(db, state, &rows, true, now).await?;
+    let bars = bars(db, state, accounts, true, now).await?;
     let mut usage = HashMap::new();
-    for (account, usage_visible) in accounts {
+    for account in accounts {
         let mut windows = bars.get(&account.id).cloned().unwrap_or_default();
-        // Whoever sees the account's own windows also sees its credits and whether it routes
-        // on them (docs/teams.md § Scope); the core reads both off the row itself.
-        if *usage_visible {
-            windows.extend(stored_usage_windows(account));
-        }
-        if !windows.is_empty() || *usage_visible {
-            usage.insert(account.id.clone(), AccountUsage { windows, show_credits: *usage_visible });
-        }
+        // Whoever may borrow the account sees its stored windows and credits (docs/teams.md
+        // § Scope); the core reads the credits off the row itself.
+        windows.extend(stored_usage_windows(account));
+        usage.insert(account.id.clone(), AccountUsage { windows, show_credits: true });
     }
     Ok(usage)
 }
 
 /// Other members' slug-holding shares of one kind (endpoints, or CLI providers with `cli`) the
-/// viewer may borrow, each with whether they see its stored windows: on, not the viewer's own,
-/// not tied with another share on its slug, and Public or covered by one of the viewer's rows.
-fn lendable<'a>(state: &'a MemberState, viewer_user_id: &str, cli: bool) -> Vec<(&'a ShareRow, bool)> {
+/// viewer may borrow: not the viewer's own, not tied with another share on its slug, and Public
+/// or covered by one of the viewer's rows.
+fn lendable<'a>(state: &'a MemberState, viewer_user_id: &str, cli: bool) -> Vec<&'a ShareRow> {
     state
         .shares
         .iter()
         .filter(|share| share.endpoint.as_ref().is_some_and(|endpoint| endpoint.cli == cli))
         .filter(|share| !share.prefix_taken && share.off_since.is_none() && share.sharer_user_id != viewer_user_id)
-        .filter_map(|share| grant(state, &share.sharer_user_id, &share.provider, &share.account_id, share.public).map(|visible| (share, visible)))
+        .filter(|share| grant(state, &share.sharer_user_id, &share.provider, &share.account_id, share.public))
         .collect()
 }
 
@@ -284,17 +274,19 @@ impl PoolExtension for TeamPoolExtension {
         .bind(provider.as_str())
         .fetch_all(db)
         .await?;
-        let mut covered: Vec<(AccountRow, ShareInfo, Option<i32>, bool)> = Vec::new();
+        let mut covered: Vec<(AccountRow, ShareInfo, Option<i32>)> = Vec::new();
         for row in &rows {
             let account = AccountRow::from_row(row)?;
             let public = row.get::<String, _>("share_access") == "public";
-            let Some(usage_visible) = grant(&state, &account.user_id, &account.provider, &account.id, public) else { continue };
+            if !grant(&state, &account.user_id, &account.provider, &account.id, public) {
+                continue;
+            }
             let share = ShareInfo {
                 team_id: state.team_id.clone(),
                 team_name: state.team_name.clone(),
                 owner_label: user_label(row.get("sharer_name"), &row.get::<String, _>("sharer_email")),
             };
-            covered.push((account, share, row.get("viewer_priority"), usage_visible));
+            covered.push((account, share, row.get("viewer_priority")));
         }
         if covered.is_empty() {
             return Ok(Vec::new());
@@ -314,13 +306,13 @@ impl PoolExtension for TeamPoolExtension {
         let mut unordered = lowest.unwrap_or(0).min(0) - 1;
 
         let usage = if options.usage {
-            let accounts: Vec<(&AccountRow, bool)> = covered.iter().map(|(account, _, _, visible)| (account, *visible)).collect();
+            let accounts: Vec<&AccountRow> = covered.iter().map(|(account, _, _)| account).collect();
             borrowed_usage(db, &state, &accounts, cx.now_ms()).await?
         } else {
             HashMap::new()
         };
         let mut shared: Vec<SharedAccount> = Vec::with_capacity(covered.len());
-        for (account, share, viewer_priority, _) in covered {
+        for (account, share, viewer_priority) in covered {
             let priority = viewer_priority.unwrap_or_else(|| {
                 let value = unordered;
                 unordered -= 1;
@@ -345,7 +337,7 @@ impl PoolExtension for TeamPoolExtension {
             return Ok(Vec::new());
         }
         // The share list already decided who and what; one read fetches the full rows.
-        let ids: Vec<String> = granted.iter().map(|(share, _)| share.account_id.clone()).collect();
+        let ids: Vec<String> = granted.iter().map(|share| share.account_id.clone()).collect();
         let rows = sqlx::query(
             "SELECT a.*, cp.id AS cp_id, cp.slug AS cp_slug, cp.name AS cp_name, cp.format AS cp_format, cp.base_url AS cp_base_url,
                     cp.count_tokens_mode AS cp_count_tokens_mode, cp.count_tokens_url AS cp_count_tokens_url, cp.models_mode AS cp_models_mode, cp.manual_models_json AS cp_manual_models_json,
@@ -356,8 +348,8 @@ impl PoolExtension for TeamPoolExtension {
         .bind(&ids)
         .fetch_all(db)
         .await?;
-        let mut found: Vec<(AccountRow, CustomProviderRow, ShareInfo, bool)> = Vec::new();
-        for (share, usage_visible) in &granted {
+        let mut found: Vec<(AccountRow, CustomProviderRow, ShareInfo)> = Vec::new();
+        for share in &granted {
             let Some(row) = rows.iter().find(|row| row.get::<String, _>("id") == share.account_id) else { continue };
             let account = AccountRow::from_row(row)?;
             let provider = CustomProviderRow {
@@ -376,17 +368,17 @@ impl PoolExtension for TeamPoolExtension {
                 updated_at: row.get("cp_updated_at"),
             };
             let info = ShareInfo { team_id: state.team_id.clone(), team_name: state.team_name.clone(), owner_label: share.sharer_label() };
-            found.push((account, provider, info, *usage_visible));
+            found.push((account, provider, info));
         }
         let usage = if options.usage {
-            let accounts: Vec<(&AccountRow, bool)> = found.iter().map(|(account, _, _, visible)| (account, *visible)).collect();
+            let accounts: Vec<&AccountRow> = found.iter().map(|(account, _, _)| account).collect();
             borrowed_usage(db, &state, &accounts, cx.now_ms()).await?
         } else {
             HashMap::new()
         };
         Ok(found
             .into_iter()
-            .map(|(account, provider, share, _)| {
+            .map(|(account, provider, share)| {
                 let usage = usage.get(&account.id).cloned();
                 SharedCustomProvider { provider, account, share, usage }
             })
@@ -404,7 +396,7 @@ impl PoolExtension for TeamPoolExtension {
         if granted.is_empty() {
             return Ok(Vec::new());
         }
-        let ids: Vec<String> = granted.iter().map(|(share, _)| share.account_id.clone()).collect();
+        let ids: Vec<String> = granted.iter().map(|share| share.account_id.clone()).collect();
         let rows = sqlx::query(
             "SELECT a.*, clp.id AS clp_id, clp.device_id AS clp_device_id, clp.slug AS clp_slug, clp.name AS clp_name, clp.format AS clp_format,
                     clp.models_json AS clp_models_json, clp.models_updated_at AS clp_models_updated_at, clp.model_filter_json AS clp_model_filter_json,
@@ -415,8 +407,8 @@ impl PoolExtension for TeamPoolExtension {
         .bind(&ids)
         .fetch_all(db)
         .await?;
-        let mut found: Vec<(AccountRow, CliProviderRow, ShareInfo, bool)> = Vec::new();
-        for (share, usage_visible) in &granted {
+        let mut found: Vec<(AccountRow, CliProviderRow, ShareInfo)> = Vec::new();
+        for share in &granted {
             let Some(row) = rows.iter().find(|row| row.get::<String, _>("id") == share.account_id) else { continue };
             let account = AccountRow::from_row(row)?;
             let provider = CliProviderRow {
@@ -434,17 +426,17 @@ impl PoolExtension for TeamPoolExtension {
                 updated_at: row.get("clp_updated_at"),
             };
             let info = ShareInfo { team_id: state.team_id.clone(), team_name: state.team_name.clone(), owner_label: share.sharer_label() };
-            found.push((account, provider, info, *usage_visible));
+            found.push((account, provider, info));
         }
         let usage = if options.usage {
-            let accounts: Vec<(&AccountRow, bool)> = found.iter().map(|(account, _, _, visible)| (account, *visible)).collect();
+            let accounts: Vec<&AccountRow> = found.iter().map(|(account, _, _)| account).collect();
             borrowed_usage(db, &state, &accounts, cx.now_ms()).await?
         } else {
             HashMap::new()
         };
         Ok(found
             .into_iter()
-            .map(|(account, provider, share, _)| {
+            .map(|(account, provider, share)| {
                 let usage = usage.get(&account.id).cloned();
                 SharedCliProvider { provider, account, share, usage }
             })
@@ -943,7 +935,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unlimited_row_shows_the_accounts_stored_windows_and_draws_no_allowance_bar() {
+    async fn every_borrowed_row_shows_the_accounts_stored_windows_and_draws_no_allowance_bar() {
         let Some((state, team)) = fixture().await else { return skip_without_db() };
         let db = state.pool();
         // Unlimited on acct_1 only; acct_2 is reached through a counted team row.
@@ -973,9 +965,9 @@ mod tests {
             row.usage.clone().map(|u| u.windows.into_iter().map(|w| w.label).collect()).unwrap_or_default()
         };
         // The team row still counts on acct_1, so its bar stays; the unlimited row adds none
-        // of its own and brings the account's windows.
+        // of its own. Both borrowed rows bring the account's stored windows.
         assert_eq!(labels("acct_1"), ["Request", "5h", "Week"]);
-        assert_eq!(labels("acct_2"), ["Request"]);
+        assert_eq!(labels("acct_2"), ["Request", "5h", "Week"]);
         let full = shared.iter().find(|row| row.account.id == "acct_1").expect("row").usage.clone().expect("usage");
         assert_eq!(full.windows[2].utilization, Some(56.0));
 
@@ -988,7 +980,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_owners_codex_credits_go_to_the_members_who_see_its_windows_and_no_one_else() {
+    async fn the_owners_codex_credits_and_windows_go_to_every_borrower() {
         let Some((state, team)) = fixture().await else { return skip_without_db() };
         sqlx::query("UPDATE upstream_accounts SET usage_snapshot_json = $1 WHERE id = 'acct_codex'")
             .bind(json!({ "windows": [{ "label": "Week", "utilization": 100.0, "resets_at": null }] }).to_string())
@@ -1006,14 +998,14 @@ mod tests {
         };
         let labels = |usage: &AccountUsage| usage.windows.iter().map(|w| w.label.clone()).collect::<Vec<_>>();
 
-        // The fixture's counted team row: the member's own bar, and neither the account's windows
-        // nor its credits.
+        // The fixture's counted team row: the member's own bar, then the account's stored
+        // windows and its credits.
         let counted = codex_usage().await;
-        assert_eq!(labels(&counted), ["Request"]);
-        assert!(!counted.show_credits);
+        assert_eq!(labels(&counted), ["Request", "Week"]);
+        assert!(counted.show_credits);
 
-        // Unlimited on the account beside a counted team row, the usual setup: the member's own
-        // bar, then the account's windows, and its credits with them.
+        // Unlimited on the account beside a counted team row draws no bar of its own and keeps
+        // the account's windows and credits.
         member_rows(&state, &team, &[("account:acct_codex", "unlimited", "total", 0.0), ("pool:owner", "requests", "monthly", 100.0)]).await;
         let unlimited = codex_usage().await;
         assert_eq!(labels(&unlimited), ["Request", "Week"]);

@@ -152,7 +152,7 @@ On a Restricted share, a limit is what lets a teammate use it. Only the sharer w
 
 On a Public share a teammate needs no limit, but a limit you give them still applies there as a ceiling.
 
-To give a teammate unrestricted use, add an **Unlimited** limit at the scope they should have. It has no ceiling and nothing to reset. A teammate with an **Unlimited** limit on an account also sees that account's own limits, such as 5h and Week, and on a Codex account its credit balance.
+To give a teammate unrestricted use, add an **Unlimited** limit at the scope they should have. It has no ceiling and nothing to reset. Every teammate who can use a shared account also sees that account's own limits, such as 5h and Week, and on a Codex account its credit balance.
 
 How limits combine:
 
@@ -191,7 +191,7 @@ The owner's **Usage** tab shows the range chosen in the header in two tables: **
 
 Shared accounts appear on each teammate's own [Providers](/app/providers) page, under their provider, marked with the sharer's name. Shared endpoints appear after their own custom endpoints. Model ids do not change: a teammate calls `claude-code/<model>` or `lab/<model>` with their own key, and the pool behind it holds their own accounts and the shared ones.
 
-New shares sort below their own accounts. They can move a shared account up or down, and that order is theirs alone. A share that is turned off is not on their page until its sharer turns it back on, and a group that names it skips it in the meantime, marked **Account unavailable**. Instead of the sharer's usage windows, a shared account shows them their own used and ceiling, one bar per limit that covers it, followed by one **Cap** bar per team cap.
+New shares sort below their own accounts. They can move a shared account up or down, and that order is theirs alone. A share that is turned off is not on their page until its sharer turns it back on, and a group that names it skips it in the meantime, marked **Account unavailable**. A shared account shows its own usage windows, such as 5h and Week, followed by the teammate's own used and ceiling — one bar per limit that covers it — and one **Cap** bar per team cap.
 
 A shared account follows its sharer's request edits: **Remove fast mode**, **Hide Claude Code identity** and **Keep prompt cache for 1 hour**. The sharer sets them on that account's row on [Providers](/app/providers#request-edits), and they apply to every request sent to it. Teammates see which ones are on as tags on the row, and cannot change them.
 

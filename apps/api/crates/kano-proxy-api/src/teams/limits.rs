@@ -21,7 +21,7 @@ pub enum LimitKind {
     Requests,
     Usd,
     /// A grant with no ceiling: it covers its scope like any row, never rejects an attempt,
-    /// reserves nothing, and lets the member see the covered accounts' upstream usage windows.
+    /// and reserves nothing.
     Unlimited,
 }
 

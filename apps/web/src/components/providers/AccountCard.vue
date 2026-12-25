@@ -428,9 +428,8 @@ function creditAmount(n: number): number {
     <!-- A shared row never reads the owner's usage surface itself — no probe
          error, and nothing here ever asks upstream about someone else's
          account. What it shows is what the pool extension hands it: the
-         borrower's own limits on this row, plus the account's stored windows and
-         Codex balance where its owner chose to show them. Without any, the
-         usage area is simply absent. An expired sign-in, which only an own
+         borrower's own limits on this row, the account's stored windows and a
+         Codex balance. Without any, the usage area is simply absent. An expired sign-in, which only an own
          row reports, freezes the bars and the balance at their last known
          values, so they are muted rather than read as live. -->
     <div v-if="windows.length || creditsText" class="windows" :class="{ frozen: reauth }">
