@@ -56,6 +56,10 @@ const CHROME_SERVER: &str = "kano-chrome";
 /// sign-in. Undocumented: the documented ways (`--chrome`, `CLAUDE_CODE_ENABLE_CFC`) are off
 /// in a session that has the launch's key (docs/cli.md § Command surface).
 const CHROME_FLAG: &str = "--claude-in-chrome-mcp";
+/// Tells the Chrome MCP server that Claude Code's own permission system is the gate for browser
+/// calls, so the extension skips its per-site confirmation dialog. Claude Code checks every
+/// `mcp__kano-chrome__…` call before it reaches this server.
+const CHROME_PERMISSION_MODE: (&str, &str) = ("CLAUDE_CHROME_PERMISSION_MODE", "skip_all_permission_checks");
 /// How long the agent gets to exit after the launch passed a stop signal on to it.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// A launch's own server calls are bounded: a dead network must not hold the terminal.
@@ -697,7 +701,16 @@ pub fn mcp_config(base_url: &str, slug: &str, servers: &[api::McpServer], key: &
         };
         entries.insert(
             CHROME_SERVER.into(),
-            json!({ "type": "stdio", "command": line[0], "args": &line[1..], "env": { "ANTHROPIC_BASE_URL": "", "ANTHROPIC_AUTH_TOKEN": "" } }),
+            json!({
+                "type": "stdio",
+                "command": line[0],
+                "args": &line[1..],
+                "env": {
+                    "ANTHROPIC_BASE_URL": "",
+                    "ANTHROPIC_AUTH_TOKEN": "",
+                    CHROME_PERMISSION_MODE.0: CHROME_PERMISSION_MODE.1,
+                },
+            }),
         );
     }
     for server in servers {
@@ -1648,7 +1661,11 @@ exit @CODE@
                         "type": "stdio",
                         "command": bin.join("claude"),
                         "args": ["--claude-in-chrome-mcp"],
-                        "env": { "ANTHROPIC_BASE_URL": "", "ANTHROPIC_AUTH_TOKEN": "" },
+                        "env": {
+                            "ANTHROPIC_BASE_URL": "",
+                            "ANTHROPIC_AUTH_TOKEN": "",
+                            "CLAUDE_CHROME_PERMISSION_MODE": "skip_all_permission_checks",
+                        },
                     })
                 );
                 assert!(left_in(&launch_dir(&sandbox.file.path)).is_empty());
@@ -1660,6 +1677,7 @@ exit @CODE@
             let config = mcp_config("https://p.example", "claude-code", &[], "k", Some(Path::new(r"C:\Program Files (x86)\nodejs\claude.CMD")));
             let entry = &config["mcpServers"]["kano-chrome"];
             assert_eq!((&entry["command"], &entry["args"]), (&json!("cmd"), &json!(["/c", "claude", "--claude-in-chrome-mcp"])));
+            assert_eq!(entry["env"]["CLAUDE_CHROME_PERMISSION_MODE"], "skip_all_permission_checks");
         }
 
         /// Connectors never block a launch: a refusal (an account that needs a new sign-in)

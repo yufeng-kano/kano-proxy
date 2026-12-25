@@ -12,12 +12,12 @@ description: 用一道 CLI 指令，或手動用 ANTHROPIC_BASE_URL 與 ANTHROPI
 先裝好 [kano-proxy CLI](/zh-TW/cli/install)：
 
 ```console
-$ kano-proxy login                      # 每台機器一次
+$ kano-proxy login                      # 每臺機器一次
 $ kano-proxy agent setup claude-code
 ```
 
 1. 替 Claude Code 的每個槽位（Fable、Opus、Sonnet、Haiku）依序選 proxy 上由哪些模型回答。任何供應商都可以。第一個負責回答，它被暫停或額度用完時，由後面的依序接手。
-2. CLI 會建立名為 `claude-code` 的模型群組，建立一把以這台機器命名的 API key，再把指向這個群組的 `env` 區塊寫進 `~/.claude/settings.json`。
+2. CLI 會建立名為 `claude-code` 的模型群組，建立一把以這臺機器命名的 API key，再把指向這個群組的 `env` 區塊寫進 `~/.claude/settings.json`。
 3. 啟動 `claude`。
 
 Haiku 槽位請放便宜的模型：Claude Code 的背景工作（例如產生 session 標題）也跑在這裡。
@@ -103,12 +103,12 @@ Gateway model discovery 只保留含 `claude` 或 `anthropic` 的 id。Claude �
 
 Claude Code 平常會下載你在 claude.ai 帳號啟用的 skills，但設定了 proxy 的 key 之後就不會下載。用 `kano-proxy agent launch claude-code`（CLI 2.11 以上）啟動的 session 會重新開啟下載。需要：
 
-- 這台機器的 Claude Code 已經用 claude.ai 帳號登入。還沒登入的話，先不透過 proxy 執行一次 `claude`，再用 `/login` 登入。載入的是這個帳號的 skills。
+- 這臺機器的 Claude Code 已經用 claude.ai 帳號登入。還沒登入的話，先不透過 proxy 執行一次 `claude`，再用 `/login` 登入。載入的是這個帳號的 skills。
 - Claude Code 2.1.323 以上。
 
 在 session 裡執行 `/skills`，就能在 `claude.ai sync` 底下看到它們。Claude Code 直接向 Anthropic 下載，不經過 proxy。載入之後，skills 就是對話內容的一部分：名稱、說明，以及使用中 skill 的內文，都會送給負責回答的模型。
 
-只想在某次 session 不載入，執行 `CLAUDE_CODE_SYNC_SKILLS=0 kano-proxy agent launch claude-code`。想在這台機器的所有 Claude Code session 都關掉，在 `~/.claude/settings.json` 設定 `"syncClaudeAiSkills": false`。
+只想在某次 session 不載入，執行 `CLAUDE_CODE_SYNC_SKILLS=0 kano-proxy agent launch claude-code`。想在這臺機器的所有 Claude Code session 都關掉，在 `~/.claude/settings.json` 設定 `"syncClaudeAiSkills": false`。
 
 ## Claude in Chrome
 
@@ -121,11 +121,15 @@ $ kano-proxy agent launch claude-code --chrome
 `--chrome` 要放在 `--` 前面。需要：
 
 - 安裝 [Claude in Chrome 擴充功能](https://code.claude.com/docs/en/chrome)，並開著 Chrome。
-- 這台機器的 Claude Code 已經登入，而且和擴充功能是同一個 claude.ai 帳號與組織。還沒登入的話，先不透過 proxy 執行一次 `claude`，再用 `/login` 登入。
+- 這臺機器的 Claude Code 已經登入，而且和擴充功能是同一個 claude.ai 帳號與組織。還沒登入的話，先不透過 proxy 執行一次 `claude`，再用 `/login` 登入。
 
 在 session 裡執行 `/mcp` 可以看到它，名稱是 `kano-chrome`。`/chrome` 管不到它。Claude 操作的是你平常用的瀏覽器，包含已登入的網站，讀到的內容會送給負責回答的模型。
 
-如果你的帳號在好幾台電腦上都連著 Chrome，Claude 會沿用上次選的那一台。不是你要的那台時，請 Claude 列出已連線的瀏覽器再切換。
+瀏覽器動作仍然由 Claude Code 自己的權限系統決定：auto mode 的分類器、`PermissionRequest` hook、`permissions.allow` 規則或權限確認提示。動作核准後，Claude in Chrome 擴充功能會略過它自己的逐站確認視窗。擴充功能自己另外會問的項目（例如下載檔案、敏感欄位與授權）仍會照常詢問。
+
+這種方式的 Chrome MCP server 是獨立程序，所以擴充功能會把分頁放進共用的 `Claude (MCP)` 分組，沒有這個分組時會另開一個 Chrome 視窗。官方 `claude --chrome` 會在你原本的視窗建立各 session 自己的分組。CLI 目前還無法改變這點。
+
+如果你的帳號在好幾臺電腦上都連著 Chrome，Claude 會沿用上次選的那一臺。不是你要的那臺時，請 Claude 列出已連線的瀏覽器再切換。
 
 ::: warning Anthropic 不支援這種用法
 Anthropic 的文件說明，Claude Code 使用 API key 時不能用 Chrome 整合。這個選項靠的是 Claude Code 沒有公開的功能，更新後可能失效。瀏覽器工具不能用時，請不透過 proxy 執行 `claude --chrome`。
@@ -139,7 +143,7 @@ Anthropic 的文件說明，Claude Code 使用 API key 時不能用 Chrome 整�
 2. 如果這個帳號是 2026 年 12 月 5 日以前登入的，先到 [Providers](/zh-TW/app/providers) 在它那一列按一次 **Sign in again**，讓它取得 connector 權限。
 3. 用 `kano-proxy agent launch claude-code`（CLI 2.8 以上）啟動。它會顯示加了幾個 connectors，工具名稱和用 claude.ai 登入時一樣（`mcp__claude_ai_Gmail__…`）。
 
-帳號的 token 只留在伺服器上。呼叫 connector 不是模型請求，不會寫進請求紀錄，也不算用量；但 connector 回傳的內容會進到對話裡，跟你貼上的文字一樣計算。只有正在執行的 `agent launch` session 的 key 能使用 connectors：在 Access 建立的 key 不行，`agent setup` 寫進 `settings.json` 的 key 也不行。不過任何登入了 CLI 的機器都能啟動 launch，不該碰到你信件的機器請登出（`kano-proxy logout`）或撤銷該裝置。[Access](/zh-TW/app/access) 的 **Connectors** 分頁會列出哪個 launch key、從哪台裝置、呼叫了哪個 connector、幾次、什麼時候。Remote Control 仍然需要 Claude Code 直接連 `api.anthropic.com`。
+帳號的 token 只留在伺服器上。呼叫 connector 不是模型請求，不會寫進請求紀錄，也不算用量；但 connector 回傳的內容會進到對話裡，跟你貼上的文字一樣計算。只有正在執行的 `agent launch` session 的 key 能使用 connectors：在 Access 建立的 key 不行，`agent setup` 寫進 `settings.json` 的 key 也不行。不過任何登入了 CLI 的機器都能啟動 launch，不該碰到你信件的機器請登出（`kano-proxy logout`）或撤銷該裝置。[Access](/zh-TW/app/access) 的 **Connectors** 分頁會列出哪個 launch key、從哪臺裝置、呼叫了哪個 connector、幾次、什麼時候。Remote Control 仍然需要 Claude Code 直接連 `api.anthropic.com`。
 
 ## 確認可用
 
@@ -148,7 +152,7 @@ Anthropic 的文件說明，Claude Code 使用 API key 時不能用 Chrome 整�
 
 ## 限制
 
-- Claude Code 會直接向 `api.anthropic.com` 檢查 fast mode 能不能用，不走 `ANTHROPIC_BASE_URL`。如果這台機器從沒檢查成功過，只設了 `ANTHROPIC_AUTH_TOKEN`（也就是上面的設定），也沒有登入 claude.ai，它就不會送出這個檢查，`/fast` 會顯示 `Fast mode has been disabled by your organization`。設定 `CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK=1` 就能使用。改用 `ANTHROPIC_API_KEY` 時，`/fast` 會說 fast mode 無法使用，這時要設的是 `CLAUDE_CODE_SKIP_FAST_MODE_NETWORK_ERRORS=1`。如果用 token 時也登入了 claude.ai，或這台機器留有之前檢查成功的結果，不設這些變數 `/fast` 也可能可以用。fast mode 的請求會和其他請求一樣經過 proxy。Claude 訂閱的 fast mode 會用額外用量點數計費。要讓某個帳號維持標準速度，在 [Providers](/zh-TW/app/providers#轉送前的修改) 勾選它的 **Remove fast mode**。
+- Claude Code 會直接向 `api.anthropic.com` 檢查 fast mode 能不能用，不走 `ANTHROPIC_BASE_URL`。如果這臺機器從沒檢查成功過，只設了 `ANTHROPIC_AUTH_TOKEN`（也就是上面的設定），也沒有登入 claude.ai，它就不會送出這個檢查，`/fast` 會顯示 `Fast mode has been disabled by your organization`。設定 `CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK=1` 就能使用。改用 `ANTHROPIC_API_KEY` 時，`/fast` 會說 fast mode 無法使用，這時要設的是 `CLAUDE_CODE_SKIP_FAST_MODE_NETWORK_ERRORS=1`。如果用 token 時也登入了 claude.ai，或這臺機器留有之前檢查成功的結果，不設這些變數 `/fast` 也可能可以用。fast mode 的請求會和其他請求一樣經過 proxy。Claude 訂閱的 fast mode 會用額外用量點數計費。要讓某個帳號維持標準速度，在 [Providers](/zh-TW/app/providers#轉送前的修改) 勾選它的 **Remove fast mode**。
 - WebFetch 工具的網域安全檢查會直接連 `api.anthropic.com`。如果你的網路擋了這個網域，在設定裡加上 `skipWebFetchPreflight: true`。
 - Claude 桌面版 app 不讀這些變數。它有自己的第三方推論設定表單，把同一組 base URL 和 key 填進去即可。
 - VS Code 擴充套件從 `claudeCode.environmentVariables` 設定讀取這些變數，不讀 shell。
@@ -156,4 +160,4 @@ Anthropic 的文件說明，Claude Code 使用 API key 時不能用 Chrome 整�
 
 ## 查證來源
 
-Claude Code 文件，2026-09-04：[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)、[Gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol)、[Model configuration](https://code.claude.com/docs/en/model-config)。2026-11-08，fast mode 與 WebFetch 檢查：[Fast mode](https://code.claude.com/docs/en/fast-mode)、[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)。2026-11-13 以 Claude Code 2.1.322 驗證 `kano-proxy agent launch`，以及 `env` 區塊優先於 shell：在 `settings.json` 指向別的 gateway 的情況下，實際送出的是 launch 的端點、key 和模型。2026-12-24，claude.ai skills：[Skills synced from claude.ai](https://code.claude.com/docs/en/skills#skills-synced-from-claude-ai)，並以 Claude Code 2.1.358 對模擬的 Anthropic 伺服器驗證。2026-12-24，Claude in Chrome：[Use Claude Code with Chrome](https://code.claude.com/docs/en/chrome)，並以 Claude Code 2.1.358 對模擬的 Anthropic 伺服器驗證。
+Claude Code 文件，2026-09-04：[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)、[Gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol)、[Model configuration](https://code.claude.com/docs/en/model-config)。2026-11-08，fast mode 與 WebFetch 檢查：[Fast mode](https://code.claude.com/docs/en/fast-mode)、[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)。2026-11-13 以 Claude Code 2.1.322 驗證 `kano-proxy agent launch`，以及 `env` 區塊優先於 shell：在 `settings.json` 指向別的 gateway 的情況下，實際送出的是 launch 的端點、key 和模型。2026-12-24，claude.ai skills：[Skills synced from claude.ai](https://code.claude.com/docs/en/skills#skills-synced-from-claude-ai)，並以 Claude Code 2.1.358 對模擬的 Anthropic 伺服器驗證。2026-12-24，Claude in Chrome：[Use Claude Code with Chrome](https://code.claude.com/docs/en/chrome)，並以 Claude Code 2.1.358 對模擬的 Anthropic 伺服器驗證。2026-12-25，Chrome 權限：macOS 上的 Claude Code 2.1.355 與 Claude in Chrome 1.0.123；官方 `claude --chrome`（auto mode）與 `kano-proxy agent launch claude-code --chrome`（接本機模擬 proxy）都能在沒允許過的新網站導航而不跳出擴充功能的逐站確認窗，沒設 server 的權限變數時會跳出確認窗；launch session 也成功讀取頁面並關閉分頁。
