@@ -125,6 +125,15 @@ const mcpAccountId = ref<string>(props.group?.mcp_account_id ?? "")
 const launch = ref<LaunchSettings>({
   ...(props.group?.launch ?? { chrome: true, remote_control: true, separate_model: false }),
 })
+/** The settings changed here: the CLI edits them too, so an untouched one is not sent back. */
+function launchChanges(): Partial<LaunchSettings> {
+  const stored = props.group?.launch
+  return Object.fromEntries(
+    Object.entries(launch.value).filter(
+      ([name, on]) => stored?.[name as keyof LaunchSettings] !== on,
+    ),
+  )
+}
 /** Only the group the CLI launches Claude Code on reads them. */
 const showLaunch = computed(() => slug.value.trim() === "claude-code")
 
@@ -743,7 +752,7 @@ async function submit() {
       })),
       strategy,
       mcp_account_id: mcpAccountId.value || null,
-      ...(showLaunch.value ? { launch: launch.value } : {}),
+      ...(showLaunch.value ? { launch: launchChanges() } : {}),
     }
     if (props.group) await updateModelGroup(props.group.id, body)
     else await createModelGroup(body)

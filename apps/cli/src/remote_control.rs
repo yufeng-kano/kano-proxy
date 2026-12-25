@@ -49,6 +49,30 @@ impl Drop for RawGuard {
     }
 }
 
+/// How long Claude Code gets to give the terminal back after Ctrl-Z.
+#[cfg(unix)]
+const SUSPEND_DELAY: Duration = Duration::from_millis(300);
+
+/// Ctrl-Z: Claude Code puts the terminal back and waits for `fg`, but its own PTY has no shell
+/// to return to. The launch stops in its place, and wakes it when the shell continues the job.
+#[cfg(unix)]
+fn suspend(child: Option<u32>) {
+    let _ = crossterm::terminal::disable_raw_mode();
+    // SAFETY: plain signals; 0 is this process's own group, as the terminal's Ctrl-Z would
+    // reach it, and Claude Code leads a session and group of its own.
+    unsafe {
+        libc::kill(0, libc::SIGTSTP);
+    }
+    // Another thread may take the signal a moment after `kill` returns: stop here, not later.
+    std::thread::sleep(Duration::from_millis(50));
+    let _ = crossterm::terminal::enable_raw_mode();
+    if let Some(pid) = child {
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGCONT);
+        }
+    }
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -892,6 +916,8 @@ pub async fn run_pty(
         .slave
         .spawn_command(cmd)
         .context("cannot start Claude Code under the pty")?;
+    #[cfg(unix)]
+    let child_pid = child.process_id();
     let mut killer = child.clone_killer();
     let mut reader = pair
         .master
@@ -997,6 +1023,8 @@ pub async fn run_pty(
     let mut dialogs = DialogTracker::default();
     let mut permission_mode: Option<String> = None;
     let mut stop_signal: Option<i32> = None;
+    #[cfg(unix)]
+    let mut suspend_at: Option<Instant> = None;
     let mut ticker = tokio::time::interval(Duration::from_millis(100));
 
     let result = loop {
@@ -1039,6 +1067,11 @@ pub async fn run_pty(
                         // Someone at the terminal is answering: do not move the marker under them.
                         // Bare terminal replies also land here, and only cost a second press.
                         dialogs.answer = None;
+                        // Ctrl-Z, plain or in the terminal's extended key encoding.
+                        #[cfg(unix)]
+                        if bytes == [0x1a] || bytes == b"\x1b[122;5u" {
+                            suspend_at = Some(Instant::now() + SUSPEND_DELAY);
+                        }
                         if let Ok(mut writer) = writer.lock() {
                             let _ = writer.write_all(&bytes);
                             let _ = writer.flush();
@@ -1088,6 +1121,11 @@ pub async fn run_pty(
                         }
                     }
                     _ = ticker.tick() => {
+                        #[cfg(unix)]
+                        if suspend_at.is_some_and(|at| at <= Instant::now()) {
+                            suspend_at = None;
+                            suspend(child_pid);
+                        }
                         if let Ok((new_cols, new_rows)) = crossterm::terminal::size() {
                             if new_cols != cur_cols || new_rows != cur_rows {
                                 cur_cols = new_cols;

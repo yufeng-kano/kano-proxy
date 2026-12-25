@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use super::doc::write_private;
 use super::AgentKind;
@@ -148,7 +149,13 @@ pub async fn cmd_config(file: &StateFile, kind: AgentKind, args: ConfigArgs) -> 
     if draft.server != stored.server {
         match (&group, server) {
             (Some(group), Some(_)) => {
-                api::update_group_launch(&state.base_url, &access, &group.id, draft.server).await?;
+                let changes = [
+                    ("chrome", draft.server.chrome, stored.server.chrome),
+                    ("remote_control", draft.server.remote_control, stored.server.remote_control),
+                    ("separate_model", draft.server.separate_model, stored.server.separate_model),
+                ];
+                let launch = changes.into_iter().filter(|(_, now, was)| now != was).map(|(name, now, _)| (name.to_string(), json!(now))).collect();
+                api::update_group_launch(&state.base_url, &access, &group.id, &launch).await?;
             }
             (Some(_), None) => bail!("{} does not have launch settings yet: update the server, or use --source local", state.base_url),
             (None, _) => bail!(
@@ -224,7 +231,7 @@ fn edit(stored: Draft) -> Result<Draft> {
 mod tests {
     use super::*;
     use crate::agents::tests::{mock_server, Sandbox};
-    use serde_json::{json, Value};
+    use serde_json::Value;
 
     fn args() -> ConfigArgs {
         ConfigArgs { no_tui: true, source: None, chrome: None, remote_control: None, separate_model: None }
@@ -252,7 +259,7 @@ mod tests {
         assert!(!LocalConfig::path(&sandbox.file.path).exists());
 
         cmd_config(&sandbox.file, AgentKind::ClaudeCode, ConfigArgs { separate_model: Some(true), ..args() }).await.unwrap();
-        assert_eq!(puts(), [json!({ "launch": { "chrome": true, "remote_control": false, "separate_model": true } })]);
+        assert_eq!(puts(), [json!({ "launch": { "separate_model": true } })], "only what changed");
 
         // Going local starts from the server's values and leaves the server alone from then on.
         cmd_config(&sandbox.file, AgentKind::ClaudeCode, ConfigArgs { source: Some(Source::Local), chrome: Some(false), ..args() }).await.unwrap();

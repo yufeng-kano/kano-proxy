@@ -222,14 +222,23 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
             PendingGroup::Create => (create_group(kind, &base_url, &access, &group.models).await?, GroupChange::Created),
         };
         let terminal = args.dry_run || (std::io::stdin().is_terminal() && std::io::stdout().is_terminal());
-        let features = Features::resolve(kind, &args, config.resolve(&group), program.as_deref(), terminal).await;
+        let mut features = Features::resolve(kind, &args, config.resolve(&group), program.as_deref(), terminal).await;
         let mut separate = None;
         if features.separate_model {
-            let own = Doc::load(kind.doc_kind(), &own_config_path(kind)).map(|d| Picks::of(&d)).unwrap_or_default();
-            let picks = Picks::load(&picks_path(&file.path), &own)?;
-            let kept = Separate { picks, own };
-            plan = Plan::new(kind, &base_url, &group, &catalog, &args, Some(&kept))?;
-            separate = Some(kept);
+            match Doc::load(kind.doc_kind(), &own_config_path(kind)) {
+                Ok(doc) => {
+                    let own = Picks::of(&doc);
+                    let picks = Picks::load(&picks_path(&file.path), &own)?;
+                    let kept = Separate { picks, own };
+                    plan = Plan::new(kind, &base_url, &group, &catalog, &args, Some(&kept))?;
+                    separate = Some(kept);
+                }
+                // What it holds is what a pick is put back to: unknown is not the same as none.
+                Err(e) => {
+                    features.separate_model = false;
+                    features.notes.push(format!("· no separate model & effort: {e:#}"));
+                }
+            }
         }
         plan.notes.extend(features.notes.iter().cloned());
         if let Some(error) = unread {

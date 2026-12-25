@@ -3,13 +3,13 @@
 //! session. A launch with the setting on keeps those picks in a file of its own and puts the
 //! user's file back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -74,7 +74,7 @@ pub fn picks_path(state_path: &Path) -> PathBuf {
 }
 
 /// The hidden `agent session-hook`, Claude Code's `SessionStart` hook in a separate launch:
-/// appends the session's transcript path to `sessions`. It never fails the session.
+/// appends the time and the session's transcript path to `sessions`. It never fails the session.
 pub fn session_hook(sessions: &Path) {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
@@ -82,17 +82,24 @@ pub fn session_hook(sessions: &Path) {
     if let Some(transcript) = input["transcript_path"].as_str() {
         // The launch created the file; one that is gone belongs to a launch that ended.
         if let Ok(mut file) = fs::OpenOptions::new().append(true).open(sessions) {
-            let _ = file.write_all(format!("{transcript}\n").as_bytes());
+            let _ = file.write_all(format!("{} {transcript}\n", now_millis()).as_bytes());
         }
     }
 }
 
-/// A `/model` or `/effort` of the launched session that saved a default.
+/// `2026-12-25T06:17:17.599Z`, the form of a transcript's timestamps.
+fn now_millis() -> String {
+    let millis = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_millis();
+    format!("{}.{millis:03}Z", now_iso().trim_end_matches('Z'))
+}
+
+/// A command of the launched session that saved a default.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Command {
-    /// `/model`, which can set an effort as well; `/effort` otherwise.
-    model: bool,
-    effort: Option<String>,
+enum Command {
+    /// `/model`, with the effort when it set one too.
+    Model(Option<String>),
+    /// `/effort`; `None` is `/effort auto`, which clears it.
+    Effort(Option<String>),
 }
 
 /// The command a transcript line answers, when it saved a default at or after `since`.
@@ -102,20 +109,21 @@ fn saved_default(line: &str, since: &str) -> Option<Command> {
         return None;
     }
     let row: Value = serde_json::from_str(line).ok()?;
-    // Seconds: a resumed session's transcript also holds the commands of its past.
-    if row["timestamp"].as_str()?.get(..19)? < since.get(..19)? {
+    // A resumed or branched session's transcript also holds the commands of its past.
+    if row["timestamp"].as_str()? < since {
         return None;
     }
     let content = row["content"].as_str().or_else(|| row["message"]["content"].as_str())?;
     let answer = content.strip_prefix("<local-command-stdout>")?;
-    if !answer.contains("default for new sessions") {
-        return None;
+    if answer.starts_with("Effort level set to auto") || answer.starts_with("Cleared effort from settings") {
+        return Some(Command::Effort(None));
     }
     if let Some(rest) = answer.strip_prefix("Set effort level to ") {
-        return Some(Command { model: false, effort: rest.split_whitespace().next().map(str::to_string) });
+        // Not `(this session only)`; an organization's own default words the rest differently.
+        return rest.contains("(saved").then(|| Command::Effort(rest.split_whitespace().next().map(str::to_string)));
     }
     let effort = answer.split_once(" with `").and_then(|(_, rest)| rest.split_once("` effort")).map(|(level, _)| level.to_string());
-    answer.starts_with("Set model to ").then_some(Command { model: true, effort })
+    (answer.starts_with("Set model to ") && answer.contains("saved as your default")).then_some(Command::Model(effort))
 }
 
 /// Keeps one launch's picks out of the user's settings while the session runs.
@@ -123,11 +131,10 @@ struct Watcher {
     settings: PathBuf,
     picks: PathBuf,
     sessions: PathBuf,
-    since: String,
     /// What the user's file holds when no pick of this session is in it.
     own: Picks,
     /// How far each transcript has been read.
-    read: BTreeMap<PathBuf, u64>,
+    read: BTreeMap<String, u64>,
     commands: Vec<(Command, Instant)>,
     /// What the file held on the last tick, and since when.
     seen: (Picks, Instant),
@@ -137,7 +144,11 @@ impl Watcher {
     fn tick(&mut self, now: Instant, last: bool) -> Result<()> {
         self.read_commands(now);
         // A file caught in the middle of a write reads on the next tick.
-        let Ok(doc) = Doc::load(Kind::Json, &self.settings) else { return Ok(()) };
+        let doc = match Doc::load(Kind::Json, &self.settings) {
+            Ok(doc) => doc,
+            Err(e) if last && !self.commands.is_empty() => return Err(e),
+            Err(_) => return Ok(()),
+        };
         let current = Picks::of(&doc);
         if current != self.seen.0 {
             self.seen = (current.clone(), now);
@@ -156,7 +167,6 @@ impl Watcher {
         if current == self.own && !last && self.commands.iter().any(|(_, at)| now - *at < COMMAND_WAIT) {
             return Ok(());
         }
-        let commands = std::mem::take(&mut self.commands);
         let mut picks = Picks::load(&self.picks, &self.own)?;
         for model in current.efforts.keys().chain(self.own.efforts.keys()) {
             let effort = current.efforts.get(model);
@@ -168,22 +178,42 @@ impl Watcher {
                 None => picks.efforts.remove(model),
             };
         }
-        for (command, _) in &commands {
-            if command.model {
-                picks.model = current.model.clone();
-            }
-            // The answer does not name the model the effort is for. When the file did not
-            // change, it is one that already held this level there and not in the picks; two
-            // such models leave the pick unrecorded rather than guessed.
-            if let Some(level) = command.effort.as_ref().filter(|_| current.efforts == self.own.efforts) {
-                let mut meant = current.efforts.iter().filter(|(model, own)| *own == level && picks.efforts.get(*model) != Some(level)).map(|(model, _)| model.clone());
-                if let (Some(model), None) = (meant.next(), meant.next()) {
-                    picks.efforts.insert(model, level.clone());
+        for (command, _) in &self.commands {
+            let level = match command {
+                Command::Model(effort) => {
+                    picks.model = current.model.clone();
+                    if effort.is_none() {
+                        continue;
+                    }
+                    effort
                 }
+                Command::Effort(level) => level,
+            };
+            if current.efforts != self.own.efforts {
+                continue;
+            }
+            // The answer does not name the model the effort is for. The file did not change, so
+            // it is one the file already holds at this level and the picks do not: the picked
+            // model when there are several, and none rather than a guess.
+            let models: BTreeSet<&String> = current.efforts.keys().chain(picks.efforts.keys()).collect();
+            let mut meant: Vec<String> =
+                models.into_iter().filter(|m| current.efforts.get(*m) == level.as_ref() && picks.efforts.get(*m) != level.as_ref()).cloned().collect();
+            if meant.len() > 1 {
+                let picked = picks.model.as_deref().and_then(|m| m.split('[').next()).unwrap_or_default();
+                meant.retain(|m| !picked.is_empty() && m.contains(picked));
+            }
+            if let [model] = &meant[..] {
+                match level {
+                    Some(level) => picks.efforts.insert(model.clone(), level.clone()),
+                    None => picks.efforts.remove(model),
+                };
             }
         }
         picks.save(&self.picks)?;
-        self.restore(&current)
+        self.restore(&current)?;
+        // Only now: a write that failed is tried again on the next tick.
+        self.commands.clear();
+        Ok(())
     }
 
     /// Put back the values this session changed, and nothing else.
@@ -229,9 +259,15 @@ impl Watcher {
     /// The defaults this session saved since the last look at its transcripts.
     fn read_commands(&mut self, now: Instant) {
         let sessions = fs::read_to_string(&self.sessions).unwrap_or_default();
-        for transcript in sessions.lines().map(PathBuf::from).collect::<std::collections::BTreeSet<_>>() {
-            let read = self.read.entry(transcript.clone()).or_insert(0);
-            let Ok(mut file) = fs::File::open(&transcript) else { continue };
+        // A transcript is reported again after `/compact`: its first report is the one that
+        // tells this session's commands from older ones.
+        let mut first = BTreeMap::new();
+        for (since, transcript) in sessions.lines().filter_map(|line| line.split_once(' ')) {
+            first.entry(transcript).or_insert(since);
+        }
+        for (transcript, since) in first {
+            let read = self.read.entry(transcript.to_string()).or_insert(0);
+            let Ok(mut file) = fs::File::open(transcript) else { continue };
             let mut new = Vec::new();
             if file.seek(SeekFrom::Start(*read)).is_err() || file.read_to_end(&mut new).is_err() {
                 continue;
@@ -240,7 +276,7 @@ impl Watcher {
             let Some(end) = new.iter().rposition(|b| *b == b'\n') else { continue };
             *read += end as u64 + 1;
             for line in String::from_utf8_lossy(&new[..end]).lines() {
-                if let Some(command) = saved_default(line, &self.since) {
+                if let Some(command) = saved_default(line, since) {
                     self.commands.push((command, now));
                 }
             }
@@ -261,7 +297,6 @@ impl Watch {
             settings,
             picks,
             sessions,
-            since: now_iso(),
             seen: (own.clone(), Instant::now()),
             own,
             read: BTreeMap::new(),
@@ -269,14 +304,12 @@ impl Watch {
         };
         let (stop, stopped) = mpsc::channel();
         let thread = std::thread::spawn(move || {
-            let mut outcome = Ok(());
+            // The terminal is the agent's: a failure is told when the session ends, unless a
+            // later try made up for it.
             while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(TICK) {
-                // The terminal is the agent's: a failure is told when the session ends.
-                if let Err(e) = watcher.tick(Instant::now(), false) {
-                    outcome = Err(e);
-                }
+                let _ = watcher.tick(Instant::now(), false);
             }
-            watcher.tick(Instant::now(), true).and(outcome)
+            watcher.tick(Instant::now(), true)
         });
         Self { stop, thread }
     }
@@ -292,7 +325,7 @@ impl Watch {
 mod tests {
     use super::*;
 
-    const SINCE: &str = "2026-12-25T06:00:00Z";
+    const SINCE: &str = "2026-12-25T06:00:00.000Z";
 
     /// A transcript line the way Claude Code 2.1.358 writes a command's answer.
     fn answer(text: &str, timestamp: &str) -> String {
@@ -322,14 +355,13 @@ mod tests {
             let file = |name: &str| dir.join(name);
             fs::write(file("settings.json"), settings.to_string()).unwrap();
             fs::write(file("t.jsonl"), "").unwrap();
-            fs::write(file("sessions"), format!("{}\n", file("t.jsonl").display())).unwrap();
+            fs::write(file("sessions"), format!("{SINCE} {}\n", file("t.jsonl").display())).unwrap();
             let own = Picks::of(&Doc::load(Kind::Json, &file("settings.json")).unwrap());
             let now = Instant::now();
             let watcher = Watcher {
                 settings: file("settings.json"),
                 picks: file("picks.json"),
                 sessions: file("sessions"),
-                since: SINCE.into(),
                 seen: (own.clone(), now),
                 own,
                 read: BTreeMap::new(),
@@ -374,16 +406,20 @@ mod tests {
     fn only_an_answer_that_saved_a_default_in_this_session_counts() {
         let now = "2026-12-25T06:17:17.599Z";
         let effort = "Set effort level to xhigh (saved as your default for new sessions): Deeper reasoning than high";
-        assert_eq!(saved_default(&answer(effort, now), SINCE), Some(Command { model: false, effort: Some("xhigh".into()) }));
+        assert_eq!(saved_default(&answer(effort, now), SINCE), Some(Command::Effort(Some("xhigh".into()))));
         assert_eq!(
             saved_default(&answer("Set model to `Fable 5.2` and saved as your default for new sessions with `high` effort", now), SINCE),
-            Some(Command { model: true, effort: Some("high".into()) })
+            Some(Command::Model(Some("high".into())))
         );
         // The other row type Claude Code uses for a local command.
         let system = json!({ "type": "system", "subtype": "local_command", "timestamp": now,
             "content": "<local-command-stdout>Set model to `Sonnet 5.6` and saved as your default for new sessions</local-command-stdout>" });
-        assert_eq!(saved_default(&system.to_string(), SINCE), Some(Command { model: true, effort: None }));
+        assert_eq!(saved_default(&system.to_string(), SINCE), Some(Command::Model(None)));
 
+        assert_eq!(saved_default(&answer("Effort level set to auto", now), SINCE), Some(Command::Effort(None)));
+        let organization = "Set effort level to low (saved, though your organization starts new sessions on high effort)";
+        assert_eq!(saved_default(&answer(organization, now), SINCE), Some(Command::Effort(Some("low".into()))));
+        assert_eq!(saved_default(&answer("Set effort level to max (this session only): Maximum capability", now), SINCE), None);
         assert_eq!(saved_default(&answer(effort, "2026-12-25T05:59:59.999Z"), SINCE), None, "a resumed session's past");
         assert_eq!(saved_default(&answer("Set model to `Opus 5.6` for this session only", now), SINCE), None);
         let quoted = json!({ "timestamp": now, "message": { "content": format!("why does it say <local-command-stdout>{effort}?") } });
@@ -423,6 +459,53 @@ mod tests {
         s.run(3);
         assert_eq!(s.settings(), settings);
         assert_eq!(s.picks(), Some(Picks { model: Some("sonnet".into()), efforts: efforts(&[("claude-sonnet-5-6", "low"), ("claude-opus-5-6", "high")]) }));
+    }
+
+    #[test]
+    fn clearing_the_effort_clears_the_pick_and_not_the_users_own() {
+        let settings = json!({ "model": "opus", "modelSettings": { "claude-opus-5-6": { "effortLevel": "high" } } });
+        let mut s = Session::new("auto", settings.clone());
+        s.write(json!({ "model": "opus", "modelSettings": { "claude-opus-5-6": {} } }));
+        s.say(&answer("Effort level set to auto", "2026-12-25T06:01:00.000Z"));
+        s.run(2);
+        assert_eq!(s.settings(), settings);
+        assert_eq!(s.picks().unwrap().efforts, efforts(&[]));
+        // A pick the user's file never held: nothing changes there.
+        Picks { model: Some("fable".into()), efforts: efforts(&[("claude-fable-5-2", "low"), ("claude-sonnet-5-6", "low")]) }.save(&s.dir.join("picks.json")).unwrap();
+        s.say(&answer("Effort level set to auto", "2026-12-25T06:02:00.000Z"));
+        s.run(3);
+        assert_eq!(s.picks().unwrap().efforts, efforts(&[("claude-sonnet-5-6", "low")]), "the picked model's");
+    }
+
+    #[test]
+    fn a_branched_transcript_does_not_repeat_the_commands_of_its_past() {
+        let mut s = Session::new("branch", json!({ "model": "sonnet" }));
+        let command = answer("Set model to `Fable 5.2` and saved as your default for new sessions", "2026-12-25T06:01:00.000Z");
+        s.write(json!({ "model": "fable" }));
+        s.say(&command);
+        s.run(2);
+        let branch = s.dir.join("branch.jsonl");
+        fs::write(&branch, format!("{command}\n")).unwrap();
+        let mut sessions = fs::OpenOptions::new().append(true).open(s.dir.join("sessions")).unwrap();
+        writeln!(sessions, "2026-12-25T06:05:00.000Z {}", branch.display()).unwrap();
+        s.run(4);
+        assert_eq!(s.picks().unwrap().model.as_deref(), Some("fable"), "not the user's own sonnet");
+    }
+
+    #[test]
+    fn a_write_that_failed_is_tried_again() {
+        let mut s = Session::new("retry", json!({ "model": "sonnet" }));
+        s.write(json!({ "model": "opus" }));
+        s.say(&answer("Set model to `Opus 5.6` and saved as your default for new sessions", "2026-12-25T06:01:00.000Z"));
+        // The picks file cannot be written while a directory is in its place.
+        fs::create_dir_all(s.dir.join("picks.json")).unwrap();
+        let failed = (1..=10u32).filter(|n| s.watcher.tick(s.now + TICK * *n, false).is_err()).count();
+        assert!(failed > 0);
+        assert_eq!(s.settings(), json!({ "model": "opus" }), "the pick is not lost before it is kept");
+        fs::remove_dir(s.dir.join("picks.json")).unwrap();
+        s.now += TICK * 10;
+        s.run(1);
+        assert_eq!((s.settings(), s.picks().unwrap().model.as_deref()), (json!({ "model": "sonnet" }), Some("opus")));
     }
 
     #[test]
