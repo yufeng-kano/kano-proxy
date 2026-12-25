@@ -135,15 +135,25 @@ $ kano-proxy agent launch claude-code --chrome
 Anthropic 的文件說明，Claude Code 使用 API key 時不能用 Chrome 整合。這個選項靠的是 Claude Code 沒有公開的功能，更新後可能失效。瀏覽器工具不能用時，請不透過 proxy 執行 `claude --chrome`。
 :::
 
+## Remote Control
+
+Anthropic 的 Remote Control 需要 claude.ai 登入，而且 session 要直接連 `api.anthropic.com`，所以在 proxy 下不能用。改用 CLI 自己的 relay 啟動：
+
+```console
+$ kano-proxy agent launch claude-code --remote-control
+```
+
+本機終端維持原本的 Claude Code TUI。網站的 **Remote Control** 頁面會列出執行中的 session，從 Claude Code 的 session JSONL 呈現對話，並把 prompt 送進同一個終端。prompt 會等終端停在一般空白輸入列才送出；權限確認會連同 Claude Code 自己的選項顯示在頁面上，直接點選即可；頁面無法列成選項的，再從終端鏡像和按鍵按鈕回答。輸入框下方可以切換權限模式（等同 Shift+Tab）、選擇群組裡的任一模型，並查看 session 用了多少 context。選過的模型會由 Claude Code 存成新 session 的預設值。launch key 留在本機。關掉終端會像一般 `agent launch` 一樣結束 session 並撤銷 key；程序結束後伺服器不保留任何內容。
+
 ## claude.ai connectors
 
-設定了 proxy 的 key 之後，Claude Code 不會載入你的 claude.ai connectors（Gmail、Google Drive，以及你在 claude.ai 連接的其他服務），也不能用 Remote Control。用 `kano-proxy agent launch claude-code` 啟動的 session 可以由 proxy 把 connectors 補回來：
+設定了 proxy 的 key 之後，Claude Code 不會載入你的 claude.ai connectors（Gmail、Google Drive，以及你在 claude.ai 連接的其他服務），Anthropic 的 Remote Control 也不能用。用 `kano-proxy agent launch claude-code` 啟動的 session 可以由 proxy 把 connectors 補回來：
 
 1. 到 [Groups](/zh-TW/app/groups) 編輯 `claude-code` group，在 **MCP account** 選一個你自己的 Claude Code 帳號。
 2. 如果這個帳號是 2026 年 12 月 5 日以前登入的，先到 [Providers](/zh-TW/app/providers) 在它那一列按一次 **Sign in again**，讓它取得 connector 權限。
 3. 用 `kano-proxy agent launch claude-code`（CLI 2.8 以上）啟動。它會顯示加了幾個 connectors，工具名稱和用 claude.ai 登入時一樣（`mcp__claude_ai_Gmail__…`）。
 
-帳號的 token 只留在伺服器上。呼叫 connector 不是模型請求，不會寫進請求紀錄，也不算用量；但 connector 回傳的內容會進到對話裡，跟你貼上的文字一樣計算。只有正在執行的 `agent launch` session 的 key 能使用 connectors：在 Access 建立的 key 不行，`agent setup` 寫進 `settings.json` 的 key 也不行。不過任何登入了 CLI 的機器都能啟動 launch，不該碰到你信件的機器請登出（`kano-proxy logout`）或撤銷該裝置。[Access](/zh-TW/app/access) 的 **Connectors** 分頁會列出哪個 launch key、從哪臺裝置、呼叫了哪個 connector、幾次、什麼時候。Remote Control 仍然需要 Claude Code 直接連 `api.anthropic.com`。
+帳號的 token 只留在伺服器上。呼叫 connector 不是模型請求，不會寫進請求紀錄，也不算用量；但 connector 回傳的內容會進到對話裡，跟你貼上的文字一樣計算。只有正在執行的 `agent launch` session 的 key 能使用 connectors：在 Access 建立的 key 不行，`agent setup` 寫進 `settings.json` 的 key 也不行。不過任何登入了 CLI 的機器都能啟動 launch，不該碰到你信件的機器請登出（`kano-proxy logout`）或撤銷該裝置。[Access](/zh-TW/app/access) 的 **Connectors** 分頁會列出哪個 launch key、從哪臺裝置、呼叫了哪個 connector、幾次、什麼時候。Anthropic 的 Remote Control 仍然需要 Claude Code 直接連 `api.anthropic.com`；CLI 的 `--remote-control` relay 是另一套功能。
 
 ## 確認可用
 
@@ -160,4 +170,4 @@ Anthropic 的文件說明，Claude Code 使用 API key 時不能用 Chrome 整�
 
 ## 查證來源
 
-Claude Code 文件，2026-09-04：[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)、[Gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol)、[Model configuration](https://code.claude.com/docs/en/model-config)。2026-11-08，fast mode 與 WebFetch 檢查：[Fast mode](https://code.claude.com/docs/en/fast-mode)、[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)。2026-11-13 以 Claude Code 2.1.322 驗證 `kano-proxy agent launch`，以及 `env` 區塊優先於 shell：在 `settings.json` 指向別的 gateway 的情況下，實際送出的是 launch 的端點、key 和模型。2026-12-24，claude.ai skills：[Skills synced from claude.ai](https://code.claude.com/docs/en/skills#skills-synced-from-claude-ai)，並以 Claude Code 2.1.358 對模擬的 Anthropic 伺服器驗證。2026-12-24，Claude in Chrome：[Use Claude Code with Chrome](https://code.claude.com/docs/en/chrome)，並以 Claude Code 2.1.358 對模擬的 Anthropic 伺服器驗證。2026-12-25，Chrome 權限：macOS 上的 Claude Code 2.1.355 與 Claude in Chrome 1.0.123；官方 `claude --chrome`（auto mode）與 `kano-proxy agent launch claude-code --chrome`（接本機模擬 proxy）都能在沒允許過的新網站導航而不跳出擴充功能的逐站確認窗，沒設 server 的權限變數時會跳出確認窗；launch session 也成功讀取頁面並關閉分頁。
+Claude Code 文件，2026-09-04：[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)、[Gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol)、[Model configuration](https://code.claude.com/docs/en/model-config)。2026-11-08，fast mode 與 WebFetch 檢查：[Fast mode](https://code.claude.com/docs/en/fast-mode)、[Connect to an LLM gateway](https://code.claude.com/docs/en/llm-gateway-connect)。2026-11-13 以 Claude Code 2.1.322 驗證 `kano-proxy agent launch`，以及 `env` 區塊優先於 shell：在 `settings.json` 指向別的 gateway 的情況下，實際送出的是 launch 的端點、key 和模型。2026-12-24，claude.ai skills：[Skills synced from claude.ai](https://code.claude.com/docs/en/skills#skills-synced-from-claude-ai)，並以 Claude Code 2.1.358 對模擬的 Anthropic 伺服器驗證。2026-12-24，Claude in Chrome：[Use Claude Code with Chrome](https://code.claude.com/docs/en/chrome)，並以 Claude Code 2.1.358 對模擬的 Anthropic 伺服器驗證。2026-12-25，Chrome 權限：macOS 上的 Claude Code 2.1.355 與 Claude in Chrome 1.0.123；官方 `claude --chrome`（auto mode）與 `kano-proxy agent launch claude-code --chrome`（接本機模擬 proxy）都能在沒允許過的新網站導航而不跳出擴充功能的逐站確認窗，沒設 server 的權限變數時會跳出確認窗；launch session 也成功讀取頁面並關閉分頁。2026-12-25，Remote Control：Claude Code 2.1.358 搭配本機模擬 relay，PTY 外殼能辨識閒置 prompt，網頁 prompt 也能進入真實 TUI；另以模擬 TUI 驗證排隊 prompt、modal 按鍵回覆與即時 transcript 行。

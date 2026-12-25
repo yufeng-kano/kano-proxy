@@ -18,6 +18,7 @@ use crate::cache::Cache;
 use crate::config::CoreConfig;
 use crate::extensions::{Extensions, RequestPolicy};
 use crate::pool::PoolExtension;
+use crate::remote_control::RemoteControlRegistry;
 use crate::tunnel::registry::TunnelRegistry;
 use crate::upstream::{ReqwestTransport, UpstreamTransport};
 
@@ -36,6 +37,7 @@ struct Inner {
     request_policy: Option<Arc<dyn RequestPolicy>>,
     pool_extension: Option<Arc<dyn PoolExtension>>,
     tunnels: TunnelRegistry,
+    remote_control: RemoteControlRegistry,
     service_name: &'static str,
     /// The usage notice signed-in users must have accepted (docs/auth.md § Usage notice).
     notice: UsageNotice,
@@ -103,6 +105,7 @@ impl AppStateBuilder {
                 request_policy: self.request_policy,
                 pool_extension: self.pool_extension,
                 tunnels: self.tunnels.unwrap_or_default(),
+                remote_control: RemoteControlRegistry::default(),
                 service_name: self.service_name,
                 notice: UsageNotice::new(self.terms_date),
                 background_work: self.background_work,
@@ -138,6 +141,9 @@ impl AppState {
     }
     pub fn tunnels(&self) -> &TunnelRegistry {
         &self.inner.tunnels
+    }
+    pub fn remote_control(&self) -> &RemoteControlRegistry {
+        &self.inner.remote_control
     }
     pub fn background_work(&self) -> bool {
         self.inner.background_work

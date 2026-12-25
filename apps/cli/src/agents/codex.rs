@@ -40,11 +40,14 @@ pub struct CatalogPlan {
 /// targets, starting from the config's `model` / `model_reasoning_effort` and the
 /// group's targets for that name. Enter edits a row into the draft; Tab saves; Esc twice
 /// exits, asking first when the draft differs from what is set up now.
-pub fn collect_picks(args: &SetupArgs, catalog: &[CatalogModel], current: &Current) -> Result<Picks> {
+pub fn collect_picks(base_url: &str, args: &SetupArgs, catalog: &[CatalogModel], current: &Current) -> Result<Picks> {
     let kind = AgentKind::Codex;
     let ids = provider_ids(catalog, kind.provider());
     if ids.is_empty() {
-        bail!("your account has no codex models — connect a ChatGPT subscription on the Providers page first");
+        bail!(
+            "no codex models on this account\nkano-proxy agent setup codex\nor connect a ChatGPT subscription: {}/providers",
+            base_url.trim_end_matches('/')
+        );
     }
     if args.no_tui {
         let Some(model) = args.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
@@ -272,15 +275,15 @@ mod tests {
 
     #[test]
     fn picks_validate_against_the_catalog_and_the_effort_ladder() {
-        let p = collect_picks(&args("gpt-5.6-sol", None, &["claude-code/claude-opus-5", "gpt-6-astra"]), &catalog(), &NONE).unwrap();
+        let p = collect_picks("https://p.example", &args("gpt-5.6-sol", None, &["claude-code/claude-opus-5", "gpt-6-astra"]), &catalog(), &NONE).unwrap();
         assert_eq!((p.model.as_str(), p.effort.as_str()), ("gpt-5.6-sol", "high"));
         assert_eq!(p.targets, ["claude-code/claude-opus-5", "codex/gpt-6-astra"], "targets as given, a bare id on codex");
-        assert_eq!(collect_picks(&args("gpt-5.6-sol", None, &[]), &catalog(), &NONE).unwrap().targets, ["codex/gpt-5.6-sol"], "the model itself by default");
-        assert!(collect_picks(&args("o3", None, &[]), &catalog(), &NONE).is_err());
-        assert!(collect_picks(&args("gpt-5.6-sol", Some("minimal"), &[]), &catalog(), &NONE).is_err());
-        assert!(collect_picks(&args("gpt-5.6-sol", None, &["grok/grok-4.5"]), &catalog(), &NONE).is_err());
+        assert_eq!(collect_picks("https://p.example", &args("gpt-5.6-sol", None, &[]), &catalog(), &NONE).unwrap().targets, ["codex/gpt-5.6-sol"], "the model itself by default");
+        assert!(collect_picks("https://p.example", &args("o3", None, &[]), &catalog(), &NONE).is_err());
+        assert!(collect_picks("https://p.example", &args("gpt-5.6-sol", Some("minimal"), &[]), &catalog(), &NONE).is_err());
+        assert!(collect_picks("https://p.example", &args("gpt-5.6-sol", None, &["grok/grok-4.5"]), &catalog(), &NONE).is_err());
         let no_codex: Vec<CatalogModel> = catalog().into_iter().filter(|m| m.provider != "codex").collect();
-        assert!(collect_picks(&args("gpt-5.6-sol", None, &[]), &no_codex, &NONE).unwrap_err().to_string().contains("no codex models"));
+        assert!(collect_picks("https://p.example", &args("gpt-5.6-sol", None, &[]), &no_codex, &NONE).unwrap_err().to_string().contains("no codex models"));
     }
 
     #[test]

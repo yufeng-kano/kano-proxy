@@ -79,7 +79,7 @@ export default defineConfig(({ mode }) => {
       host: "127.0.0.1",
       port: 5173,
       proxy: {
-        "/api": { target: apiTarget, changeOrigin: true },
+        "/api": { target: apiTarget, changeOrigin: true, ws: true },
         "/openai": { target: apiTarget, changeOrigin: true },
         "/anthropic": { target: apiTarget, changeOrigin: true },
         "/health": { target: apiTarget, changeOrigin: true },

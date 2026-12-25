@@ -724,3 +724,44 @@ export type ChangelogResponse = {
   /** False when GITHUB_REPO is unset/misconfigured — `current` is still valid. */
   available: boolean
 }
+
+// Remote Control — docs/remote-control.md.
+
+/** One live launched Claude Code session in the server's in-memory registry. */
+export type RemoteSession = {
+  id: string
+  title: string
+  cwd: string
+  started_at: number
+  updated_at: number
+  status: string
+  queued: number
+  /** The mode Claude Code's footer names now; null until it has shown one. */
+  permission_mode?: string | null
+  /** The names the session's model group serves. */
+  models?: RemoteModel[]
+}
+
+export type RemoteModel = {
+  name: string
+  /** Known only when Claude Code's own catalog states it for every target. */
+  context_window?: number | null
+}
+
+/** A choice Claude Code is asking for, worded as its terminal words it. */
+export type RemoteDialog = {
+  /** Changes whenever the dialog does, so an answer cannot reach a later one. */
+  id: string
+  title: string | null
+  body: string[]
+  question: string | null
+  options: { label: string; detail: string | null }[]
+  selected: number
+  /** The marked option is a text field. */
+  input: boolean
+  cancel: boolean
+  /** Its top is off the terminal screen, so title and body are missing. */
+  clipped: boolean
+}
+
+export type RemoteSessionsResponse = { sessions: RemoteSession[] }

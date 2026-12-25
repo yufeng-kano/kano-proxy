@@ -81,6 +81,12 @@ export function createAppRouter(extraRoutes: RouteRecordRaw[] = [], options: Rou
         meta: { titleKey: "nav.groups" },
       },
       {
+        path: "/remote-control",
+        name: "remote-control",
+        component: () => import("@/pages/RemoteControlPage.vue"),
+        meta: { titleKey: "nav.remoteControl" },
+      },
+      {
         // The authorize view a `kano-proxy login` login lands on (docs/cli.md).
         // Session-gated like every non-public route — the guard redirects
         // through login and back, query string intact. `bare`: rendered outside

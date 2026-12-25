@@ -11,7 +11,7 @@
  * Always decorative — every nav item ships a text label beside it.
  */
 defineProps<{
-  name: "overview" | "logs" | "providers" | "models" | "groups" | "access" | "docs" | "changelog" | "settings" | "account"
+  name: "overview" | "logs" | "providers" | "models" | "groups" | "remote-control" | "access" | "docs" | "changelog" | "settings" | "account"
 }>()
 </script>
 
@@ -72,6 +72,13 @@ defineProps<{
       <path d="M8 8V5.5A1.5 1.5 0 019.5 4H14" />
       <path d="M8 8h6" />
       <path d="M8 8v2.5A1.5 1.5 0 009.5 12H14" />
+    </template>
+
+    <!-- Remote Control: a screen with a wireless signal -->
+    <template v-else-if="name === 'remote-control'">
+      <rect x="1.5" y="2.25" width="13" height="8.5" rx="1.5" />
+      <path d="M5.5 13.5h5M8 10.75v2.75" />
+      <path d="M6.25 7.1a2.5 2.5 0 013.5 0M4.9 5.7a4.4 4.4 0 016.2 0" />
     </template>
 
     <!-- Access: a key, the credential the page is about -->

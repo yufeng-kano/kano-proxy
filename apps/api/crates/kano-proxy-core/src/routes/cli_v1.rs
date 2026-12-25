@@ -52,6 +52,7 @@ pub fn routes() -> Router<AppState> {
         .route("/providers", get(list_providers).post(create_provider))
         .route("/providers/{id}", axum::routing::delete(delete_provider))
         .route("/connect/{providerId}", get(connect))
+        .route("/remote-control/connect/{sessionId}", get(connect_remote_control))
         .route("/models", get(list_models))
         .route("/keys", post(create_key))
         .route("/keys/{id}", axum::routing::delete(delete_key))
@@ -544,6 +545,40 @@ async fn connect(
         token_exp_ms: auth.claims.exp.saturating_mul(1000),
     };
     crate::tunnel::ws::connect(state.tunnels().clone(), params, upgrade)
+}
+
+/// `GET /cli/v1/remote-control/connect/:sessionId` — the launched Claude Code's
+/// Remote Control socket (docs/remote-control.md). Device-authenticated like the
+/// tunnel; the registry never sees the token.
+async fn connect_remote_control(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    parts: Parts,
+    upgrade: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
+) -> Response {
+    let is_websocket = parts
+        .headers
+        .get(axum::http::header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    if !is_websocket {
+        return error(StatusCode::UPGRADE_REQUIRED, "expected websocket upgrade");
+    }
+    let Some(auth) = authenticate_device(&state, &parts.headers).await else { return unauthorized() };
+    if !crate::remote_control::valid_session_id(&session_id) {
+        return error(StatusCode::BAD_REQUEST, "invalid session id");
+    }
+    let upgrade = match upgrade {
+        Ok(upgrade) => upgrade,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let _ = touch_cli_device_last_seen(state.pool(), &auth.device.id).await;
+    let params = crate::remote_control::CliConnect {
+        user_id: auth.claims.user_id.clone(),
+        device_id: auth.device.id.clone(),
+        session_id,
+    };
+    crate::remote_control::connect_cli(&state, params, upgrade)
 }
 
 #[cfg(test)]

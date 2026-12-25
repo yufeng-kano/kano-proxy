@@ -5,6 +5,9 @@
 //! from the whole catalog; the name the slot is served under is derived, so
 //! Claude Code always sees a real Claude id whatever the targets are.
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
@@ -39,30 +42,152 @@ pub struct Picks {
 /// id when it is a `claude-code` model; else this account's `claude-code` id of the slot's
 /// family, so a slot routed to another provider still reports a real Claude id; else the
 /// first target's upstream id as-is. `None` for a slot with no targets.
-pub fn served_name(catalog: &[CatalogModel], family: &str, targets: &[String]) -> Option<String> {
+#[derive(Debug, Clone, Default)]
+pub struct ClaudeAliases {
+    /// Slot family (`fable`, `opus`, `sonnet`, `haiku`) → newest Claude model id.
+    latest: BTreeMap<String, String>,
+}
+
+impl ClaudeAliases {
+    /// Claude Code's published model catalog is the source of the versions its own aliases
+    /// resolve to; the live catalog fills or upgrades any family that is missing there.
+    pub fn load(catalog: &[CatalogModel]) -> Self {
+        let mut aliases = Self::from_catalog(catalog);
+        for document in published_model_catalogues() {
+            aliases.absorb_json(&document);
+        }
+        aliases
+    }
+
+    pub fn from_catalog(catalog: &[CatalogModel]) -> Self {
+        let mut aliases = Self::default();
+        for family in ["fable", "opus", "sonnet", "haiku"] {
+            if let Some(model) = latest_claude(catalog, Some(family)) {
+                aliases.latest.insert(family.to_string(), model.upstream.clone());
+            }
+        }
+        aliases
+    }
+
+    fn absorb_json(&mut self, document: &Value) {
+        match document {
+            Value::String(text) => {
+                if let Some((family, version)) = claude_version(text) {
+                    let replace = self.latest.get(&family).is_none_or(|current| claude_version(current).is_none_or(|(_, old)| version > old));
+                    if replace {
+                        self.latest.insert(family, text.clone());
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    self.absorb_json(item);
+                }
+            }
+            Value::Object(map) => {
+                for value in map.values() {
+                    self.absorb_json(value);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn get(&self, family: &str) -> Option<&str> {
+        self.latest.get(family).map(String::as_str)
+    }
+}
+
+fn claude_config_dir() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|home| PathBuf::from(home).join(".claude")))
+}
+
+/// Claude Code's own published model catalogue cache, under
+/// `<config>/cache/model-catalog/published-*.json`. Absent or unreadable simply contributes none.
+fn published_model_catalogues() -> Vec<Value> {
+    let Some(dir) = claude_config_dir().map(|dir| dir.join("cache").join("model-catalog")) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut documents = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("published-") || !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else { continue };
+        if metadata.len() > 8 * 1024 * 1024 {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(entry.path()) {
+            if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                documents.push(value);
+            }
+        }
+    }
+    documents
+}
+
+pub fn served_name(catalog: &[CatalogModel], aliases: &ClaudeAliases, family: &str, targets: &[String]) -> Option<String> {
     let first = targets.first()?;
     let (provider, upstream) = first.split_once('/').unwrap_or(("", first));
     if provider == AgentKind::ClaudeCode.provider() {
         return Some(upstream.to_string());
     }
-    let own = provider_ids(catalog, AgentKind::ClaudeCode.provider());
-    Some(own.into_iter().find(|id| id.to_lowercase().contains(family)).unwrap_or_else(|| upstream.to_string()))
+    if let Some(name) = aliases.get(family) {
+        return Some(name.to_string());
+    }
+    if let Some(latest) = latest_claude(catalog, Some(family)) {
+        return Some(latest.upstream.clone());
+    }
+    Some(upstream.to_string())
 }
 
-/// What a slot starts as when nothing is in place: the account's Claude model of that family,
-/// `claude-code`'s first; none when no provider serves one (the slot is then left unset).
+/// Family and numeric version of a Claude model id, e.g. `claude-opus-5-5` -> `("opus", [5, 5])`.
+/// The family token is the first of Fable/Opus/Sonnet/Haiku; digits after it are the version.
+fn claude_version(upstream: &str) -> Option<(String, Vec<u32>)> {
+    let lower = upstream.to_lowercase();
+    if !lower.starts_with("claude-") {
+        return None;
+    }
+    let clean = lower.split('[').next().unwrap_or(&lower);
+    let tokens: Vec<&str> = clean.split('-').collect();
+    let position = tokens.iter().position(|token| ["fable", "opus", "sonnet", "haiku"].contains(token))?;
+    let version: Vec<u32> = tokens[position + 1..].iter().map_while(|token| token.parse::<u32>().ok()).collect();
+    (!version.is_empty()).then(|| (tokens[position].to_string(), version))
+}
+
+/// The newest Claude model in the live catalog, optionally only for one slot family. Ties prefer
+/// a `claude-code` account's own model, then catalog order.
+fn latest_claude<'a>(catalog: &'a [CatalogModel], family: Option<&str>) -> Option<&'a CatalogModel> {
+    let mut best: Option<(&CatalogModel, Vec<u32>)> = None;
+    for model in catalog {
+        let Some((model_family, version)) = claude_version(&model.upstream) else { continue };
+        if family.is_some_and(|wanted| wanted != model_family) {
+            continue;
+        }
+        let better = match &best {
+            None => true,
+            Some((current, current_version)) => {
+                &version > current_version
+                    || (&version == current_version
+                        && model.provider == AgentKind::ClaudeCode.provider()
+                        && current.provider != AgentKind::ClaudeCode.provider())
+            }
+        };
+        if better {
+            best = Some((model, version));
+        }
+    }
+    best.map(|(model, _)| model)
+}
+
+/// What a slot starts as when nothing is in place: the newest Claude model of that family from
+/// the live catalog (any provider); none when no provider serves one (the slot is left unset).
 pub(super) fn default_targets(catalog: &[CatalogModel], family: &str) -> Vec<String> {
-    let fits = |m: &&CatalogModel| {
-        let u = m.upstream.to_lowercase();
-        u.contains("claude") && u.contains(family)
-    };
-    catalog
-        .iter()
-        .filter(fits)
-        .find(|m| m.provider == AgentKind::ClaudeCode.provider())
-        .or_else(|| catalog.iter().find(fits))
-        .map(|m| vec![m.id.clone()])
-        .unwrap_or_default()
+    latest_claude(catalog, Some(family)).map(|model| vec![model.id.clone()]).unwrap_or_default()
 }
 
 fn targets_text(targets: &[String]) -> String {
@@ -77,10 +202,13 @@ fn targets_text(targets: &[String]) -> String {
 /// starting from what is in place — the targets the group holds for the name the config has
 /// for that slot, else the family default. Enter edits a row into the draft; Tab saves; Esc
 /// twice exits, asking first when the draft differs from what is set up now.
-pub fn collect_picks(args: &SetupArgs, catalog: &[CatalogModel], current: &Current) -> Result<Picks> {
+pub fn collect_picks(base_url: &str, args: &SetupArgs, catalog: &[CatalogModel], current: &Current, aliases: &ClaudeAliases) -> Result<Picks> {
     let kind = AgentKind::ClaudeCode;
     if catalog.is_empty() {
-        bail!("your account has no models — connect a provider on the Providers page first");
+        bail!(
+            "no models on this account\nkano-proxy agent setup claude-code\nor connect a provider: {}/providers",
+            base_url.trim_end_matches('/')
+        );
     }
     if args.no_tui {
         let flags = [&args.fable, &args.opus, &args.sonnet, &args.haiku];
@@ -118,7 +246,7 @@ pub fn collect_picks(args: &SetupArgs, catalog: &[CatalogModel], current: &Curre
     let mut cursor = 0usize;
     loop {
         // Two columns inside the value: the name Claude Code sees, then who answers.
-        let names: Vec<String> = SLOTS.iter().zip(&slots).map(|((_, family, _), t)| served_name(catalog, family, t).unwrap_or_else(|| "—".into())).collect();
+        let names: Vec<String> = SLOTS.iter().zip(&slots).map(|((_, family, _), t)| served_name(catalog, aliases, family, t).unwrap_or_else(|| "—".into())).collect();
         let name_width = names.iter().map(|n| n.chars().count()).max().unwrap_or(0).max(SEES.chars().count());
         let header = format!("{SEES:<name_width$}   Answered by, in order");
         let mut rows = Vec::new();
@@ -173,16 +301,17 @@ pub fn collect_picks(args: &SetupArgs, catalog: &[CatalogModel], current: &Curre
 
 #[cfg(test)]
 pub fn plan(base_url: &str, catalog: &[CatalogModel], args: &SetupArgs, current: &Current) -> Result<Plan> {
-    Ok(plan_from(base_url, catalog, &collect_picks(args, catalog, current)?))
+    let aliases = ClaudeAliases::from_catalog(catalog);
+    Ok(plan_from(base_url, catalog, &collect_picks(base_url, args, catalog, current, &aliases)?, &aliases))
 }
 
-pub fn plan_from(base_url: &str, catalog: &[CatalogModel], picks: &Picks) -> Plan {
+pub fn plan_from(base_url: &str, catalog: &[CatalogModel], picks: &Picks, aliases: &ClaudeAliases) -> Plan {
     let kind = AgentKind::ClaudeCode;
     let ids = provider_ids(catalog, kind.provider());
     let named: Vec<(&str, &str, String, &Vec<String>)> = SLOTS
         .iter()
         .zip(&picks.slots)
-        .filter_map(|((label, family, field), targets)| served_name(catalog, family, targets).map(|n| (*label, *field, n, targets)))
+        .filter_map(|((label, family, field), targets)| served_name(catalog, aliases, family, targets).map(|n| (*label, *field, n, targets)))
         .collect();
     let primary: Vec<(String, Vec<String>)> = named.iter().map(|(_, _, n, t)| (n.clone(), (*t).clone())).collect();
     let models = group_models(kind.provider(), &ids, &primary);
@@ -275,22 +404,65 @@ mod tests {
         assert!(plan("https://p.example", &catalog(), &args(None, None, None, None), &NONE).is_err());
         assert!(plan("https://p.example", &catalog(), &args(None, None, None, Some("claude-fable-5-1")), &NONE).is_ok());
         let err = plan("https://p.example", &[], &args(Some("claude-opus-5"), None, None, None), &NONE).unwrap_err();
-        assert!(err.to_string().contains("no models"));
+        assert!(err.to_string().contains("no models on this account"));
+        assert!(err.to_string().contains("kano-proxy agent setup claude-code"));
+        assert!(err.to_string().contains("https://p.example/providers"));
     }
 
     #[test]
     fn served_names_and_defaults_follow_the_family() {
         let cat = catalog();
         let t = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(served_name(&cat, "opus", &t(&["claude-code/claude-opus-5"])).as_deref(), Some("claude-opus-5"));
-        assert_eq!(served_name(&cat, "opus", &t(&["antigravity/claude-opus-5-high"])).as_deref(), Some("claude-opus-5"));
-        assert_eq!(served_name(&cat, "fable", &t(&["codex/gpt-5.6-sol"])).as_deref(), Some("claude-fable-5-1"));
-        assert_eq!(served_name(&cat, "opus", &[]), None);
+        assert_eq!(served_name(&cat, &ClaudeAliases::from_catalog(&cat), "opus", &t(&["claude-code/claude-opus-5"])).as_deref(), Some("claude-opus-5"));
+        assert_eq!(served_name(&cat, &ClaudeAliases::from_catalog(&cat), "opus", &t(&["antigravity/claude-opus-5-high"])).as_deref(), Some("claude-opus-5"));
+        assert_eq!(served_name(&cat, &ClaudeAliases::from_catalog(&cat), "fable", &t(&["codex/gpt-5.6-sol"])).as_deref(), Some("claude-fable-5-1"));
+        assert_eq!(served_name(&cat, &ClaudeAliases::from_catalog(&cat), "opus", &[]), None);
         // No claude-code account: the first target's own id is what Claude Code sees.
         let other: Vec<CatalogModel> = cat.iter().filter(|m| m.provider != "claude-code").cloned().collect();
-        assert_eq!(served_name(&other, "opus", &t(&["antigravity/claude-opus-5-high"])).as_deref(), Some("claude-opus-5-high"));
+        assert_eq!(served_name(&other, &ClaudeAliases::from_catalog(&other), "opus", &t(&["antigravity/claude-opus-5-high"])).as_deref(), Some("claude-opus-5-high"));
         assert_eq!(default_targets(&cat, "opus"), ["claude-code/claude-opus-5"]);
         assert_eq!(default_targets(&other, "opus"), ["antigravity/claude-opus-5-high"]);
-        assert!(default_targets(&other, "haiku").is_empty());
+        assert!(default_targets(&other, "haiku").is_empty(), "no same-family Claude model");
+        assert!(default_targets(&cat.iter().filter(|m| !m.upstream.contains("claude")).cloned().collect::<Vec<_>>(), "opus").is_empty());
+
+        // Newest version wins over catalog order, and any provider's Claude model can name a slot.
+        let versions: Vec<CatalogModel> = ["claude-code/claude-opus-5", "opencode-go/claude-opus-5-5", "opencode-go/claude-opus-5-6", "opencode-go/claude-haiku-5-5"]
+            .iter()
+            .map(|id| {
+                let (p, u) = id.split_once('/').unwrap();
+                CatalogModel { id: id.to_string(), provider: p.into(), upstream: u.into() }
+            })
+            .collect();
+        assert_eq!(default_targets(&versions, "opus"), ["opencode-go/claude-opus-5-6"]);
+        assert!(default_targets(&versions, "fable").is_empty(), "no Fable model");
+        assert_eq!(default_targets(&versions, "haiku"), ["opencode-go/claude-haiku-5-5"]);
+    }
+
+    #[test]
+    fn slot_aliases_use_the_latest_claude_family_ids_even_for_other_providers() {
+        let opencode: Vec<CatalogModel> = ["opencode-go/kimi-k3.1-pro", "opencode-go/gemini-4-argon", "opencode-go/deepseek-v4.1-flash", "opencode-go/claude-haiku-5-5"]
+            .iter()
+            .map(|id| {
+                let (p, u) = id.split_once('/').unwrap();
+                CatalogModel { id: id.to_string(), provider: p.into(), upstream: u.into() }
+            })
+            .collect();
+        let aliases = ClaudeAliases::from_catalog(&opencode);
+        let t = |s: &str| vec![s.to_string()];
+        // No Opus/Fable/Sonnet Claude model in the live catalog: the non-Claude target keeps its own name.
+        assert_eq!(served_name(&opencode, &aliases, "opus", &t("opencode-go/kimi-k3.1-pro")).as_deref(), Some("kimi-k3.1-pro"));
+        assert_eq!(served_name(&opencode, &aliases, "haiku", &t("opencode-go/claude-haiku-5-5")).as_deref(), Some("claude-haiku-5-5"));
+        // Claude Code's published catalog supplies the latest ids for every family.
+        let mut with_cache = aliases;
+        with_cache.absorb_json(&json!({"document":{"surfaces":{"cc":{"model_selector_config":[{"models":[
+            {"id":"claude-fable-5-2","runtime":{"family":"fable"}},
+            {"id":"claude-opus-5-6","runtime":{"family":"opus"}},
+            {"id":"claude-sonnet-5-6","runtime":{"family":"sonnet"}},
+            {"id":"claude-haiku-5-5","runtime":{"family":"haiku"}}
+        ]}]}}}}));
+        assert_eq!(served_name(&opencode, &with_cache, "fable", &t("opencode-go/gemini-4-argon")).as_deref(), Some("claude-fable-5-2"));
+        assert_eq!(served_name(&opencode, &with_cache, "opus", &t("opencode-go/kimi-k3.1-pro")).as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(served_name(&opencode, &with_cache, "sonnet", &t("opencode-go/deepseek-v4.1-flash")).as_deref(), Some("claude-sonnet-5-6"));
+        assert_eq!(served_name(&opencode, &with_cache, "haiku", &t("opencode-go/claude-haiku-5-5")).as_deref(), Some("claude-haiku-5-5"));
     }
 }

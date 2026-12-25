@@ -32,6 +32,7 @@ kano-proxy/
             routing/     # candidates -> facts -> strategy -> feedback: who to try, in what order
             pool/        # acquire, bench, sign-in state, credential persistence, the pool-extension contract
             tunnel/      # the in-process registry and WebSocket half of the CLI tunnel
+            remote_control.rs # the in-process Remote Control registry and browser/CLI WebSocket relay
             catalog/     # the model list for one user's bound providers
             pricing/     # per-request cost estimation
             logging/     # request log rows and token usage capture
@@ -61,7 +62,7 @@ kano-proxy/
         teams/           # Teams: typed client, user-scoped state and cache, limit picker, members table, dialogs, the sharing switch (docs/teams.md § Web)
         connect/         # App connect: typed client for the authorize page
         public/          # the public pages: home, terms, privacy, their layout, routes and static HTML copies (docs/public-pages.md)
-        pages/           # one component per page; TeamPage.vue and ConnectAuthorizePage.vue among them
+        pages/           # one component per page; TeamPage.vue, RemoteControlPage.vue and ConnectAuthorizePage.vue among them
         config/          # site.ts (contact address), operator.ts (the public-site switch and the operator, from VITE_ variables)
         i18n/            # the message catalog; copy.ts (Teams, App connect and public-page copy); legal.ts (Terms of Service and Privacy Notice)
         router/, components/, composables/, services/, types/

@@ -373,8 +373,11 @@ pub async fn cmd_setup(file: &StateFile, kind: AgentKind, args: SetupArgs) -> Re
 
     // The root page (or the flags) — nothing below this line runs until the user saved.
     let plan = match kind {
-        AgentKind::ClaudeCode => claude_code::plan_from(&base_url, &catalog, &claude_code::collect_picks(&args, &catalog, &current)?),
-        AgentKind::Codex => codex::plan_from(&base_url, &catalog, &codex::collect_picks(&args, &catalog, &current)?),
+        AgentKind::ClaudeCode => {
+            let aliases = claude_code::ClaudeAliases::load(&catalog);
+            claude_code::plan_from(&base_url, &catalog, &claude_code::collect_picks(&base_url, &args, &catalog, &current, &aliases)?, &aliases)
+        }
+        AgentKind::Codex => codex::plan_from(&base_url, &catalog, &codex::collect_picks(&base_url, &args, &catalog, &current)?),
     };
     // What the group will hold after the merge — what is printed and what is sent.
     let models = merge_with_existing(plan.group_models.clone(), existing.map(|g| g.models.as_slice()).unwrap_or(&[]));
@@ -907,6 +910,10 @@ mod tests {
         /// While set, `GET /cli/v1/models` lists nothing and says the claude-code accounts were
         /// refused.
         pub(crate) refuse_models: StdArc<Mutex<bool>>,
+        /// A whole `GET /cli/v1/models` body when set — a catalog a test wants exactly.
+        pub(crate) models_override: StdArc<Mutex<Option<String>>>,
+        /// A whole `GET /cli/v1/model-groups` body when set.
+        pub(crate) groups_override: StdArc<Mutex<Option<String>>>,
     }
 
     pub(crate) fn mock_server(groups_initially_present: bool) -> MockServer {
@@ -928,6 +935,10 @@ mod tests {
         let listing = mcp_listing.clone();
         let refuse_models = StdArc::new(Mutex::new(false));
         let refusing_models = refuse_models.clone();
+        let models_override = StdArc::new(Mutex::new(None));
+        let overriding_models = models_override.clone();
+        let groups_override = StdArc::new(Mutex::new(None));
+        let overriding_groups = groups_override.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { break };
@@ -958,16 +969,26 @@ mod tests {
                 log.lock().unwrap().push((method.clone(), path.clone(), body.clone()));
                 let (status, json) = match (method.as_str(), path.as_str()) {
                     ("POST", "/cli/v1/token") => (200, json!({ "refresh_token": "kpr_next", "access_token": "acc.tok", "expires_in": 3600 }).to_string()),
+                    ("GET", "/cli/v1/models") if overriding_models.lock().unwrap().is_some() => {
+                        (200, overriding_models.lock().unwrap().clone().unwrap())
+                    }
                     ("GET", "/cli/v1/models") if *refusing_models.lock().unwrap() => {
-                        (200, json!({ "data": [], "providers": [{ "provider": "claude-code", "error": "models 403" }] }).to_string())
+                        (200, json!({ "data": [
+                            { "id": "grok/grok-4.5", "provider": "grok", "upstream": "grok-4.5", "display_name": "Grok", "available": true },
+                            { "id": "codex/gpt-5.6-sol", "provider": "codex", "upstream": "gpt-5.6-sol", "display_name": "GPT", "available": true }
+                        ], "providers": [{ "provider": "claude-code", "error": "models 403" }] }).to_string())
                     }
                     ("GET", "/cli/v1/models") => (200, json!({ "object": "list", "data": [
                         { "id": "claude-code/claude-opus-5", "provider": "claude-code", "upstream": "claude-opus-5", "display_name": "Opus", "available": true },
                         { "id": "claude-code/claude-sonnet-5", "provider": "claude-code", "upstream": "claude-sonnet-5", "display_name": "Sonnet", "available": true },
                         { "id": "claude-code/claude-haiku-4-5", "provider": "claude-code", "upstream": "claude-haiku-4-5", "display_name": "Haiku", "available": true },
                         { "id": "claude-code/claude-fable-5-1", "provider": "claude-code", "upstream": "claude-fable-5-1", "display_name": "Fable", "available": true },
-                        { "id": "codex/gpt-5.6-sol", "provider": "codex", "upstream": "gpt-5.6-sol", "display_name": "GPT", "available": true }
+                        { "id": "codex/gpt-5.6-sol", "provider": "codex", "upstream": "gpt-5.6-sol", "display_name": "GPT", "available": true },
+                        { "id": "grok/grok-4.5", "provider": "grok", "upstream": "grok-4.5", "display_name": "Grok", "available": true }
                     ], "providers": [] }).to_string()),
+                    ("GET", "/cli/v1/model-groups") if overriding_groups.lock().unwrap().is_some() => {
+                        (200, overriding_groups.lock().unwrap().clone().unwrap())
+                    }
                     ("GET", "/cli/v1/model-groups") => {
                         let exists = *group_exists.lock().unwrap();
                         let groups = if exists {
@@ -1036,7 +1057,7 @@ mod tests {
                 let _ = stream.flush();
             }
         });
-        MockServer { base, requests, revoke_status, refuse_mint, lose_group_race, signal_on_mint, mcp_listing, refuse_models }
+        MockServer { base, requests, revoke_status, refuse_mint, lose_group_race, signal_on_mint, mcp_listing, refuse_models, models_override, groups_override }
     }
 
     pub(crate) struct Sandbox {

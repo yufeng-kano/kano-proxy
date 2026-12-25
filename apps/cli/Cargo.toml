@@ -2,7 +2,7 @@
 # `cli-vX.Y.Z` must match `version` here (docs/deployment.md).
 [package]
 name = "kano-proxy"
-version = "2.12.1"
+version = "2.13.0"
 edition = "2021"
 license = "MIT"
 description = "Official kano-proxy CLI: tunnel local LLM servers in as providers, and point Claude Code or the Codex CLI at the proxy"
@@ -15,6 +15,8 @@ crossterm = "0.28"
 flate2 = "1"
 futures-util = "0.3"
 ratatui = "0.29"
+portable-pty = "0.9"
+vt100 = "0.15"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "gzip"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

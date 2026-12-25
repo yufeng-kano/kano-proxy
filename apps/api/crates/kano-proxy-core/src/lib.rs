@@ -23,6 +23,7 @@ pub mod pool;
 pub mod pricing;
 pub mod providers;
 pub mod proxy;
+pub mod remote_control;
 pub mod routes;
 pub mod routing;
 pub mod tunnel;

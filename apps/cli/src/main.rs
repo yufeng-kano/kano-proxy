@@ -9,6 +9,7 @@ mod agents;
 mod api;
 mod commands;
 mod protocol;
+mod remote_control;
 mod state;
 mod tui;
 mod tunnel;
@@ -189,6 +190,9 @@ enum AgentCommand {
         /// claude-code: let it use your own Chrome (needs the Claude in Chrome extension and Claude Code signed in to the same claude.ai account)
         #[arg(long)]
         chrome: bool,
+        /// claude-code: keep this session reachable from the web app's Remote Control page
+        #[arg(long)]
+        remote_control: bool,
         /// codex: the model it starts with, a name the group serves (default: the one setup wrote here, else your first codex model)
         #[arg(long)]
         model: Option<String>,
@@ -240,8 +244,8 @@ async fn main() {
                 .await
             }
             AgentCommand::List => agents::cmd_list(&file),
-            AgentCommand::Launch { agent, dry_run, chrome, model, effort, args } => {
-                agents::launch::cmd_launch(&file, agent, agents::launch::LaunchArgs { dry_run, chrome, model, effort, args }).await
+            AgentCommand::Launch { agent, dry_run, chrome, remote_control, model, effort, args } => {
+                agents::launch::cmd_launch(&file, agent, agents::launch::LaunchArgs { dry_run, chrome, remote_control, model, effort, args }).await
             }
         },
     };

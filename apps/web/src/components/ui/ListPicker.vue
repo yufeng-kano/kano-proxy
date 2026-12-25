@@ -33,8 +33,12 @@ const props = withDefaults(
     label: string
     /** Which edge of the button the panel hangs from. */
     align?: "start" | "end"
+    /** Shown on the button when the value is none of the options. */
+    placeholder?: string
+    /** Plain text with a chevron, for a line of status rather than a header. */
+    quiet?: boolean
   }>(),
-  { align: "start" },
+  { align: "start", placeholder: "" },
 )
 
 const emit = defineEmits<{ "update:modelValue": [string] }>()
@@ -53,6 +57,8 @@ const position = ref<{ top: number; left: number }>({ top: 0, left: 0 })
 
 /** Space kept between the panel and the window's edges. */
 const GUTTER = 16
+/** Between the button and the panel. */
+const OFFSET = 6
 
 const OPTION = 'button[role="option"]'
 
@@ -61,15 +67,19 @@ const current = computed(() => props.options.find((o) => o.key === props.modelVa
 /**
  * Hangs the panel from the button's edge, then pulls it back inside the
  * window: on a narrow screen the header wraps, and a button far from the
- * edge would otherwise push a wide panel off-screen.
+ * edge would otherwise push a wide panel off-screen. A button at the foot of
+ * the window gets the panel above it.
  */
 function place() {
   const rect = trigger.value?.getBoundingClientRect()
   const width = panel.value?.offsetWidth
-  if (!rect || width === undefined) return
+  const height = panel.value?.offsetHeight
+  if (!rect || width === undefined || height === undefined) return
   const wanted = props.align === "end" ? rect.right - width : rect.left
   const left = Math.max(GUTTER, Math.min(wanted, window.innerWidth - GUTTER - width))
-  position.value = { top: rect.bottom + 6, left }
+  const below = rect.bottom + OFFSET
+  const fits = below + height <= window.innerHeight - GUTTER
+  position.value = { top: fits ? below : Math.max(GUTTER, rect.top - OFFSET - height), left }
 }
 
 function close(refocus: boolean) {
@@ -110,9 +120,9 @@ function onPointerDown(event: PointerEvent) {
   close(false)
 }
 
-/** The panel is placed from a rect, so anything that moves the button ends it — but not the list's own scroll. */
+/** The panel is placed from a rect, so a scroll that moves the button ends it; one elsewhere does not. */
 function onScroll(event: Event) {
-  if (panel.value?.contains(event.target as Node)) return
+  if (!(event.target as Node).contains(trigger.value)) return
   close(false)
 }
 
@@ -145,14 +155,15 @@ onBeforeUnmount(() => listen(false))
     v-bind="$attrs"
     type="button"
     class="trigger"
+    :class="{ quiet }"
     aria-haspopup="listbox"
     :aria-expanded="open ? 'true' : 'false'"
-    :aria-label="`${label}: ${current?.label ?? ''}`"
+    :aria-label="`${label}: ${current?.label ?? placeholder}`"
     @click="open = !open"
     @keydown="onKeydown"
   >
     <span v-if="current?.color" class="dot" :style="{ background: current.color }" aria-hidden="true" />
-    <span class="trigger-label">{{ current?.label }}</span>
+    <span class="trigger-label">{{ current?.label ?? placeholder }}</span>
     <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true">
       <path d="M6 9l6 6 6-6" />
     </svg>
@@ -214,6 +225,26 @@ onBeforeUnmount(() => listen(false))
 
 .trigger:hover {
   border-color: var(--ring-border);
+}
+
+.trigger.quiet {
+  gap: var(--space-1);
+  height: 28px;
+  padding: 0 var(--space-2);
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.trigger.quiet:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.trigger:disabled {
+  color: var(--faint);
+  cursor: default;
 }
 
 .trigger-label {
@@ -339,6 +370,12 @@ onBeforeUnmount(() => listen(false))
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .trigger.quiet {
+    height: 40px;
   }
 }
 </style>

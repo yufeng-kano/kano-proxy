@@ -73,6 +73,8 @@ pub struct LaunchArgs {
     pub dry_run: bool,
     /// Claude Code: bring Claude in Chrome, the user's own browser.
     pub chrome: bool,
+    /// Claude Code: keep a live session reachable from the web app (docs/remote-control.md).
+    pub remote_control: bool,
     /// Codex: the name it starts with (a model the group serves).
     pub model: Option<String>,
     /// Codex: low | medium | high | xhigh.
@@ -164,59 +166,66 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
         // gained since — which no name in the group serves yet — are added, each answering
         // as itself; a group the account does not have is created with setup's defaults.
         let api::Catalog { models: catalog, providers } = api::list_models(&base_url, &access).await?;
+        // Providers whose model list could not be read: an account exists (the list was
+        // attempted), so a target of theirs missing from the catalog proves nothing.
+        let unread_providers: Vec<String> = providers.iter().filter(|p| p.error.is_some()).map(|p| p.provider.clone()).collect();
         // Why the agent's own provider listed nothing, when its list could not be read.
         let unread = providers.into_iter().find(|p| p.provider == kind.provider()).and_then(|p| p.error);
         let groups = api::list_groups(&base_url, &access).await?;
-        let (group, change) = match groups.into_iter().find(|g| g.slug == kind.group_slug()) {
+        let (group, pending) = match groups.into_iter().find(|g| g.slug == kind.group_slug()) {
             Some(g) => {
                 let (new, left_out) = new_models(kind, &g, &catalog);
                 let names: Vec<String> = new.iter().map(|m| m.name.clone()).collect();
                 let mut models = g.models.clone();
                 models.extend(new);
                 if names.is_empty() {
-                    (g, GroupChange::None { left_out })
-                } else if args.dry_run {
-                    (Group { models, ..g }, GroupChange::Added { names, left_out })
+                    (g, PendingGroup::None { left_out })
                 } else {
-                    match api::update_group_models(&base_url, &access, &g.id, &models).await {
-                        Ok(updated) => (updated, GroupChange::Added { names, left_out }),
-                        // Not worth failing a launch over: the group as it is still works.
-                        Err(e) => {
-                            say(format_args!("· could not add {} to the group \"{}\" ({e:#}) — launching with the group as it is", names.join(", "), g.slug));
-                            (g, GroupChange::None { left_out: Vec::new() })
-                        }
+                    (
+                        Group { models, ..g.clone() },
+                        PendingGroup::Add { id: g.id.clone(), names, left_out, previous: g },
+                    )
+                }
+            }
+            None => (
+                Group { id: String::new(), slug: kind.group_slug().to_string(), models: default_group_models(kind, &base_url, &catalog, unread.as_deref())? },
+                PendingGroup::Create,
+            ),
+        };
+        // Before any group is written, key minted or agent started: a group the live catalog
+        // cannot serve would only start a session whose first request fails.
+        check_group_ready(kind, &base_url, &group, &catalog, &unread_providers)?;
+        let mut plan = Plan::new(kind, &base_url, &group, &catalog, &args)?;
+        let (group, change) = match pending {
+            PendingGroup::None { left_out } => (group, GroupChange::None { left_out }),
+            PendingGroup::Add { names, left_out, .. } if args.dry_run => (group, GroupChange::Added { names, left_out }),
+            PendingGroup::Add { id, names, left_out, previous } => {
+                match api::update_group_models(&base_url, &access, &id, &group.models).await {
+                    Ok(updated) => (updated, GroupChange::Added { names, left_out }),
+                    // Not worth failing a launch over when the group as it is still works.
+                    Err(e) => {
+                        say(format_args!("· could not add {} to the group \"{}\" ({e:#}) — launching with the group as it is", names.join(", "), previous.slug));
+                        check_group_ready(kind, &base_url, &previous, &catalog, &unread_providers)?;
+                        plan = Plan::new(kind, &base_url, &previous, &catalog, &args)?;
+                        (previous, GroupChange::None { left_out: Vec::new() })
                     }
                 }
             }
-            None => {
-                let models = default_group_models(kind, &base_url, &catalog, unread.as_deref())?;
-                let group = if args.dry_run {
-                    Group { id: String::new(), slug: kind.group_slug().to_string(), models }
-                } else {
-                    create_group(kind, &base_url, &access, &models).await?
-                };
-                (group, GroupChange::Created)
-            }
+            PendingGroup::Create if args.dry_run => (group, GroupChange::Created),
+            PendingGroup::Create => (create_group(kind, &base_url, &access, &group.models).await?, GroupChange::Created),
         };
-        if group.models.is_empty() {
-            bail!(
-                "the model group \"{}\" has no models — add some on the Groups page, or run `kano-proxy agent setup {}`",
-                group.slug,
-                kind.id()
-            );
-        }
-        let mut plan = Plan::new(kind, &base_url, &group, &catalog, &args)?;
         if let Some(error) = unread {
             plan.notes.insert(
                 0,
                 format!(
-                    "· could not read the models of your {} accounts ({error}): models new on them are not in the group \"{}\" — check the accounts on the Providers page",
+                    "· could not read your {} models ({error}) — new models are not in the group \"{}\"; check {}/providers",
                     kind.provider(),
-                    group.slug
+                    group.slug,
+                    base_url.trim_end_matches('/')
                 ),
             );
         }
-        Ok((group, change, plan))
+        Ok::<_, anyhow::Error>((group, change, plan))
     };
     let (group, change, plan) = tokio::select! {
         prepared = prepare => prepared?,
@@ -261,6 +270,10 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
                     println!("(+ --mcp-config {mcp} in front when the group's MCP account has claude.ai connectors — read with the key, after it is minted)");
                 }
                 println!("\nThe settings file:\n{}", serde_json::to_string_pretty(&plan.claude_settings(&base_url, KEY_PLACEHOLDER))?);
+                if args.remote_control {
+                    let id = crate::remote_control::remote_session_id(&format!("{base_url}:{}", std::process::id()));
+                    println!("Remote Control: {}/remote-control (session {id})", base_url.trim_end_matches('/'));
+                }
             }
             AgentPlan::Codex { model, effort, .. } => {
                 let overrides = codex_overrides(&base_url, model, effort.as_deref(), Some(&dir.join("<launch-id>.models.json")));
@@ -308,7 +321,7 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
         Err(e) => Err(e),
         Ok(()) => {
             say(format_args!("✓ key \"{}\" (revoked when {} exits)", key.name, kind.label()));
-            start(kind, &program, &base_url, &plan, &args, &record, &key, &mut signals).await
+            start(file, kind, &program, &base_url, &group, &plan, &args, &record, &key, &mut signals).await
         }
     };
 
@@ -372,13 +385,26 @@ fn check_args(kind: AgentKind, args: &LaunchArgs) -> Result<()> {
             if has("--chrome") {
                 bail!("Claude Code turns its own --chrome off when it runs on the proxy's key — put the launch's before the `--`: `kano-proxy agent launch claude-code --chrome`");
             }
+            if has("--remote-control") {
+                bail!("put the launch's --remote-control before the `--`: `kano-proxy agent launch claude-code --remote-control`");
+            }
             if has("--bg") || has("--background") {
                 bail!("a launched Claude Code cannot run in the background: its key is revoked when this command returns");
+            }
+            if args.remote_control {
+                for flag in ["--resume", "-r", "--continue", "-c", "--fork-session", "--print", "-p", "--bg", "--background"] {
+                    if has(flag) {
+                        bail!("--remote-control runs a fresh interactive session: {flag} cannot be combined with it");
+                    }
+                }
             }
         }
         AgentKind::Codex => {
             if args.chrome {
                 bail!("--chrome is for claude-code");
+            }
+            if args.remote_control {
+                bail!("--remote-control is for claude-code");
             }
             if let Some(effort) = args.effort.as_deref() {
                 if !EFFORTS.contains(&effort) {
@@ -415,7 +441,7 @@ fn default_group_models(kind: AgentKind, base_url: &str, catalog: &[CatalogModel
     let models = match kind {
         AgentKind::ClaudeCode => {
             let slots = claude_code::SLOTS.iter().map(|(_, family, _)| claude_code::default_targets(catalog, family)).collect();
-            claude_code::plan_from(base_url, catalog, &claude_code::Picks { slots }).group_models
+            claude_code::plan_from(base_url, catalog, &claude_code::Picks { slots }, &claude_code::ClaudeAliases::load(catalog)).group_models
         }
         AgentKind::Codex => {
             let ids = provider_ids(catalog, kind.provider());
@@ -426,20 +452,78 @@ fn default_group_models(kind: AgentKind, base_url: &str, catalog: &[CatalogModel
         }
     };
     if models.is_empty() {
+        let page = format!("{}/providers", base_url.trim_end_matches('/'));
         if let Some(error) = unread {
             bail!(
-                "could not read the models of your {} accounts ({error}), and there is no `{}` group yet — check the accounts on the Providers page, then launch again",
+                "could not read your {} models ({error})\nkano-proxy agent setup {}\nor check {page}",
                 kind.provider(),
-                kind.group_slug()
+                kind.id()
             );
         }
         bail!(match kind {
-            AgentKind::ClaudeCode =>
-                "your account has no Claude model and no `claude-code` group — connect a provider on the Providers page, or pick other targets with `kano-proxy agent setup claude-code`",
-            AgentKind::Codex => "your account has no codex models — connect a ChatGPT subscription on the Providers page first",
+            AgentKind::ClaudeCode => format!(
+                "no Claude model or `claude-code` group\nkano-proxy agent setup claude-code\nor connect a Claude Code account: {page}"
+            ),
+            AgentKind::Codex => format!(
+                "no codex model or `codex-cli` group\nkano-proxy agent setup codex\nor connect a ChatGPT subscription: {page}"
+            ),
         });
     }
     Ok(models)
+}
+
+/// The write a launch's group needs, held until the preflight has passed.
+enum PendingGroup {
+    None { left_out: Vec<String> },
+    Add { id: String, names: Vec<String>, left_out: Vec<String>, previous: Group },
+    Create,
+}
+
+/// The policy of a launch: every model of the group must have at least one target the live
+/// catalog serves (or whose provider's model list could not be read, which proves nothing),
+/// or no request on that model can succeed. A target naming another bound provider passes
+/// without the agent's own provider having an account.
+fn check_group_ready(kind: AgentKind, base_url: &str, group: &Group, catalog: &[CatalogModel], unread: &[String]) -> Result<()> {
+    let base = base_url.trim_end_matches('/');
+    if group.models.is_empty() {
+        bail!(
+            "group \"{}\" has no models\nkano-proxy agent setup {}\nor edit it: {base}/groups",
+            group.slug,
+            kind.id()
+        );
+    }
+    let served = |target: &GroupTarget| {
+        catalog.iter().any(|m| m.id == target.model)
+            || target.model.split_once('/').is_some_and(|(provider, _)| unread.iter().any(|p| p == provider))
+    };
+    let missing: Vec<&GroupModel> = group.models.iter().filter(|m| !m.targets.iter().any(served)).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut providers: Vec<&str> = Vec::new();
+    for target in missing.iter().flat_map(|m| &m.targets).filter(|t| !served(t)) {
+        if let Some((provider, _)) = target.model.split_once('/') {
+            if !providers.contains(&provider) {
+                providers.push(provider);
+            }
+        }
+    }
+    let fix = if providers.is_empty() {
+        format!("edit it: {base}/groups")
+    } else {
+        format!("connect {}: {base}/providers", connect_what(&providers))
+    };
+    bail!("group \"{}\" has no usable targets\nkano-proxy agent setup {}\nor {fix}", group.slug, kind.id());
+}
+
+/// What to connect for the providers whose targets no bound account answers.
+fn connect_what(providers: &[&str]) -> String {
+    match providers {
+        ["claude-code"] => "a Claude Code account".into(),
+        ["codex"] => "a ChatGPT subscription".into(),
+        [provider] => format!("an account for `{provider}`"),
+        many => format!("accounts for {}", many.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ")),
+    }
 }
 
 /// What a launch did to the agent's group.
@@ -807,19 +891,36 @@ pub fn codex_overrides(base_url: &str, model: &str, effort: Option<&str>, catalo
     pairs.into_iter().flat_map(|(k, v)| ["-c".to_string(), format!("{k}={}", toml_arg(&v))]).collect()
 }
 
+fn claude_session_arg(args: &[OsString]) -> Option<String> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let text = arg.to_str()?;
+        if text == "--session-id" {
+            return iter.next().and_then(|v| v.to_str()).map(str::to_string);
+        }
+        if let Some(value) = text.strip_prefix("--session-id=") {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
 /// Write the launch's files, start the agent and wait for it.
 #[allow(clippy::too_many_arguments)]
 async fn start(
+    file: &StateFile,
     kind: AgentKind,
     program: &Path,
     base_url: &str,
+    group: &Group,
     plan: &Plan,
     args: &LaunchArgs,
     record: &Record,
     key: &api::CreatedKey,
     signals: &mut signals::Signals,
 ) -> Result<Exit> {
-    let mut command = tokio::process::Command::new(program);
+    let mut argv: Vec<OsString> = Vec::new();
+    let mut codex_key = false;
     match &plan.agent {
         AgentPlan::ClaudeCode { .. } => {
             // `--mcp-config` takes several values: `--settings` right behind it ends the list,
@@ -829,12 +930,35 @@ async fn start(
                 let path = record.sibling("mcp.json");
                 let config = mcp_config(base_url, kind.group_slug(), &servers, &key.key, args.chrome.then_some(program));
                 write_new_private(&path, format!("{}\n", serde_json::to_string_pretty(&config)?).as_bytes())?;
-                command.arg("--mcp-config").arg(&path);
+                argv.push("--mcp-config".into());
+                argv.push(path.into());
             }
             let path = record.sibling("settings.json");
             let text = format!("{}\n", serde_json::to_string_pretty(&plan.claude_settings(base_url, &key.key))?);
             write_new_private(&path, text.as_bytes())?;
-            command.arg("--settings").arg(&path);
+            argv.push("--settings".into());
+            argv.push(path.into());
+            if args.remote_control {
+                let seed = format!("{base_url}:{}:{}:{}", key.id, record.path.display(), program.display());
+                let remote_id = crate::remote_control::remote_session_id(&seed);
+                let claude_id = match claude_session_arg(&args.args) {
+                    Some(id) => id,
+                    None => {
+                        let id = crate::remote_control::claude_session_id(&seed);
+                        argv.push("--session-id".into());
+                        argv.push(id.clone().into());
+                        id
+                    }
+                };
+                argv.extend(args.args.iter().cloned());
+                if let Some(got) = signals.arrived() {
+                    return Ok(got.cancelled());
+                }
+                let mut full = vec![program.as_os_str().to_os_string()];
+                full.extend(argv);
+                say(format_args!("· Remote Control: {}/remote-control (session {})", base_url.trim_end_matches('/'), remote_id));
+                return crate::remote_control::run_pty(&file.path, base_url, full, &remote_id, &claude_id, crate::remote_control::session_models(group), signals).await;
+            }
         }
         AgentPlan::Codex { model, effort, served } => {
             let catalog = match codex::bundled_catalog() {
@@ -849,14 +973,21 @@ async fn start(
                     None
                 }
             };
-            command.args(codex_overrides(base_url, model, effort.as_deref(), catalog.as_deref()));
-            command.env(CODEX_KEY_ENV, &key.key);
+            for arg in codex_overrides(base_url, model, effort.as_deref(), catalog.as_deref()) {
+                argv.push(arg.into());
+            }
+            codex_key = true;
         }
     }
-    command.args(&args.args);
+    argv.extend(args.args.iter().cloned());
     // Stopped before the agent started — a Ctrl-C it never saw: nothing runs, the key goes.
     if let Some(got) = signals.arrived() {
         return Ok(got.cancelled());
+    }
+    let mut command = tokio::process::Command::new(program);
+    command.args(&argv);
+    if codex_key {
+        command.env(CODEX_KEY_ENV, &key.key);
     }
     let mut child = command.spawn().with_context(|| format!("cannot start {}", kind.label()))?;
     loop {
@@ -898,7 +1029,7 @@ fn exit_of(status: ExitStatus) -> Exit {
 // signals
 
 #[cfg(unix)]
-mod signals {
+pub(crate) mod signals {
     use std::future::pending;
 
     use anyhow::Result;
@@ -1008,7 +1139,7 @@ mod signals {
 }
 
 #[cfg(windows)]
-mod signals {
+pub(crate) mod signals {
     use anyhow::Result;
     use futures_util::FutureExt;
     use tokio::process::Child;
@@ -1359,13 +1490,55 @@ mod tests {
     #[test]
     fn a_first_launch_with_no_models_says_why_the_list_could_not_be_read() {
         let refused = default_group_models(AgentKind::ClaudeCode, "https://proxy.example.com", &[], Some("models 403")).unwrap_err().to_string();
-        assert!(refused.contains("claude-code accounts (models 403)"), "{refused}");
+        assert!(refused.contains("could not read your claude-code models (models 403)"), "{refused}");
+        assert!(refused.contains("kano-proxy agent setup claude-code") && refused.contains("https://proxy.example.com/providers"), "{refused}");
         // A list that was read and holds nothing is an account with nothing connected.
         let empty = default_group_models(AgentKind::ClaudeCode, "https://proxy.example.com", &[], None).unwrap_err().to_string();
-        assert!(empty.contains("connect a provider"), "{empty}");
+        assert!(empty.contains("no Claude model or `claude-code` group"), "{empty}");
+        assert!(empty.contains("kano-proxy agent setup claude-code") && empty.contains("connect a Claude Code account: https://proxy.example.com/providers"), "{empty}");
+        assert!(empty.find("agent setup").unwrap() < empty.find("/providers").unwrap(), "CLI hint before web page: {empty}");
+        let codex = default_group_models(AgentKind::Codex, "https://proxy.example.com", &[], None).unwrap_err().to_string();
+        assert!(codex.contains("no codex model or `codex-cli` group"), "{codex}");
+        assert!(codex.contains("kano-proxy agent setup codex") && codex.contains("connect a ChatGPT subscription: https://proxy.example.com/providers"), "{codex}");
         // Another provider's Claude model still fills the slots.
         let other = catalog(&["antigravity/claude-opus-5-high"]);
         assert!(!default_group_models(AgentKind::ClaudeCode, "https://proxy.example.com", &other, Some("models 403")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_group_is_usable_only_when_every_model_has_an_available_target() {
+        let g = group(&["claude-opus-5", "my-alias"]);
+        let cat = catalog(&["codex/gpt-5.6-sol"]);
+        let err = check_group_ready(AgentKind::ClaudeCode, "https://p.example", &g, &cat, &[]).unwrap_err().to_string();
+        assert!(err.contains("group \"claude-code\" has no usable targets"), "{err}");
+        assert!(err.contains("kano-proxy agent setup claude-code") && err.contains("connect a Claude Code account: https://p.example/providers"), "{err}");
+        assert!(err.find("agent setup").unwrap() < err.find("/providers").unwrap(), "CLI hint before web page: {err}");
+        assert!(err.lines().any(|line| line.trim() == "kano-proxy agent setup claude-code"), "command on its own line: {err}");
+        assert!(!err.contains("claude-opus-5") && !err.contains("my-alias"), "no hard-coded model names: {err}");
+        // A provider whose list could not be read proves nothing: its targets are not missing.
+        assert!(check_group_ready(AgentKind::ClaudeCode, "https://p.example", &g, &cat, &["claude-code".to_string()]).is_ok());
+        // One model mapped to a bound provider does not make another model's dead targets work.
+        let partial = Group {
+            models: vec![
+                GroupModel { name: "claude-opus-5".into(), targets: vec![GroupTarget { model: "claude-code/claude-opus-5".into(), account_id: None }] },
+                GroupModel { name: "my-alias".into(), targets: vec![GroupTarget { model: "codex/gpt-5.6-sol".into(), account_id: None }] },
+            ],
+            ..g.clone()
+        };
+        let err = check_group_ready(AgentKind::ClaudeCode, "https://p.example", &partial, &cat, &[]).unwrap_err().to_string();
+        assert!(err.contains("has no usable targets") && !err.contains("claude-opus-5"), "{err}");
+        // One available target among the model's targets is enough.
+        let mixed = Group {
+            models: vec![GroupModel {
+                name: "claude-opus-5".into(),
+                targets: vec![
+                    GroupTarget { model: "claude-code/claude-opus-5".into(), account_id: None },
+                    GroupTarget { model: "codex/gpt-5.6-sol".into(), account_id: None },
+                ],
+            }],
+            ..g
+        };
+        assert!(check_group_ready(AgentKind::ClaudeCode, "https://p.example", &mixed, &cat, &[]).is_ok());
     }
 
     #[test]
@@ -1479,6 +1652,7 @@ mod tests {
         let args = |model: Option<&str>, effort: Option<&str>, rest: &[&str]| LaunchArgs {
             dry_run: false,
             chrome: false,
+            remote_control: false,
             model: model.map(str::to_string),
             effort: effort.map(str::to_string),
             args: rest.iter().map(OsString::from).collect(),
@@ -1495,6 +1669,10 @@ mod tests {
         assert!(check_args(AgentKind::Codex, &args(Some("gpt-5.6-sol"), Some("high"), &["exec", "x"])).is_ok());
         assert!(check_args(AgentKind::Codex, &args(None, Some("minimal"), &[])).is_err());
         assert!(check_args(AgentKind::Codex, &args(None, None, &["--oss"])).is_err(), "off the proxy");
+        assert!(check_args(AgentKind::ClaudeCode, &LaunchArgs { remote_control: true, ..args(None, None, &[]) }).is_ok());
+        assert!(check_args(AgentKind::Codex, &LaunchArgs { remote_control: true, ..args(None, None, &[]) }).is_err());
+        assert!(check_args(AgentKind::ClaudeCode, &LaunchArgs { remote_control: true, ..args(None, None, &["-p", "hi"]) }).is_err());
+        assert!(check_args(AgentKind::ClaudeCode, &LaunchArgs { remote_control: true, ..args(None, None, &["--resume", "abc"]) }).is_err());
 
         let g = Group { slug: "codex-cli".into(), ..group(&["gpt-5.6-mini", "gpt-5.6-sol", "gpt-6-astra"]) };
         let cat = catalog(&["codex/gpt-5.6-sol", "codex/gpt-5.6-mini"]);
@@ -1556,7 +1734,7 @@ exit @CODE@
         }
 
         fn launch_args(rest: &[&str]) -> LaunchArgs {
-            LaunchArgs { dry_run: false, chrome: false, model: None, effort: None, args: rest.iter().map(OsString::from).collect() }
+            LaunchArgs { dry_run: false, chrome: false, remote_control: false, model: None, effort: None, args: rest.iter().map(OsString::from).collect() }
         }
 
         fn lines(path: &Path) -> Vec<String> {
@@ -2077,6 +2255,133 @@ while [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
             let seen = server.requests.lock().unwrap();
             assert_eq!(count(&seen, "DELETE", "/cli/v1/device"), 1);
             assert_eq!(count(&seen, "DELETE", "/cli/v1/keys/"), 0, "the device took its keys with it");
+        }
+
+        /// A `claude-code` group whose models only target `claude-code/*`, with no bound Claude
+        /// Code account: the launch stops before minting a key or starting the agent (a dry run
+        /// too), with the Providers page URL and the group/agent setup hints.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_group_with_only_claude_code_targets_and_no_account_stops_before_spawn() {
+            for dry_run in [false, true] {
+                let server = mock_server(true);
+                *server.models_override.lock().unwrap() = Some(
+                    json!({ "data": [], "providers": [{ "provider": "claude-code", "error": null }] }).to_string(),
+                );
+                *server.groups_override.lock().unwrap() = Some(
+                    json!({ "groups": [{
+                        "id": "mgrp_1", "name": "Claude Code", "slug": "claude-code",
+                        "models": [
+                            { "name": "claude-opus-5", "targets": [{ "model": "claude-code/claude-opus-5", "account_id": null }] },
+                            { "name": "claude-sonnet-5", "targets": [{ "model": "claude-code/claude-sonnet-5", "account_id": null }] },
+                            { "name": "claude-haiku-4-5", "targets": [{ "model": "claude-code/claude-haiku-4-5", "account_id": null }] },
+                            { "name": "claude-fable-5-1", "targets": [{ "model": "claude-code/claude-fable-5-1", "account_id": null }] }
+                        ]
+                    }] })
+                    .to_string(),
+                );
+                let sandbox = Sandbox::new(&server.base);
+                let _home = HomeGuard::set(&sandbox.dir);
+                let (bin, out) = stand_in(&sandbox, "claude", 0);
+                let _path = PathGuard::prepend(&bin);
+
+                let args = LaunchArgs { dry_run, ..launch_args(&[]) };
+                let error = run(&sandbox.file, AgentKind::ClaudeCode, args).await.unwrap_err().to_string();
+                assert!(error.contains("group \"claude-code\" has no usable targets"), "{dry_run}: {error}");
+                assert!(!error.contains("claude-opus-5") && !error.contains("claude-sonnet-5"), "{dry_run}: no model names: {error}");
+                assert!(error.contains("kano-proxy agent setup claude-code"), "{dry_run}: {error}");
+                assert!(error.contains(&format!("connect a Claude Code account: {}/providers", server.base)), "{dry_run}: {error}");
+                assert!(error.find("agent setup").unwrap() < error.find("/providers").unwrap(), "{dry_run}: CLI hint before web page: {error}");
+                assert!(error.lines().any(|line| line.trim() == "kano-proxy agent setup claude-code"), "{dry_run}: command on its own line: {error}");
+                assert!(!out.join("argv").exists(), "{dry_run}: the agent was not started");
+                assert!(left_in(&launch_dir(&sandbox.file.path)).is_empty(), "{dry_run}: no launch files");
+                let seen = server.requests.lock().unwrap();
+                assert_eq!(count(&seen, "POST", "/cli/v1/keys"), 0, "{dry_run}: no key minted");
+                assert_eq!(count(&seen, "POST", "/cli/v1/model-groups"), 0, "{dry_run}: no group created");
+                assert_eq!(count(&seen, "PUT", "/cli/v1/model-groups"), 0, "{dry_run}: no group updated");
+            }
+        }
+
+        /// A `claude-code` group may map its names to another provider entirely: with that
+        /// provider bound in the catalog, the launch passes without a Claude Code account.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_group_targeting_another_bound_provider_passes_without_a_claude_code_account() {
+            let server = mock_server(true);
+            *server.models_override.lock().unwrap() = Some(
+                json!({
+                    "data": [{ "id": "antigravity/claude-opus-5-high", "provider": "antigravity", "upstream": "claude-opus-5-high", "display_name": "Opus", "available": true }],
+                    "providers": [{ "provider": "claude-code", "error": null }, { "provider": "antigravity", "error": null }]
+                })
+                .to_string(),
+            );
+            *server.groups_override.lock().unwrap() = Some(
+                json!({ "groups": [{
+                    "id": "mgrp_1", "name": "Claude Code", "slug": "claude-code",
+                    "models": [{ "name": "claude-opus-5-high", "targets": [{ "model": "antigravity/claude-opus-5-high", "account_id": null }] }]
+                }] })
+                .to_string(),
+            );
+            let sandbox = Sandbox::new(&server.base);
+            let _home = HomeGuard::set(&sandbox.dir);
+            let (bin, out) = stand_in(&sandbox, "claude", 0);
+            let _path = PathGuard::prepend(&bin);
+
+            assert_eq!(run(&sandbox.file, AgentKind::ClaudeCode, launch_args(&[])).await.unwrap(), Exit::Code(0));
+            assert_eq!(lines(&out.join("argv"))[0], "--settings");
+            let seen: Value = serde_json::from_str(&fs::read_to_string(out.join("settings.json")).unwrap()).unwrap();
+            assert_eq!(seen["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"], "claude-opus-5-high");
+            assert_eq!(count(&server.requests.lock().unwrap(), "POST", "/cli/v1/keys"), 1);
+        }
+
+        /// The same preflight for Codex: a stale `codex-cli` group whose model only targets
+        /// `codex/*` with no bound account stops before minting or spawning.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_stale_codex_group_with_no_account_stops_before_spawn() {
+            let server = mock_server(false);
+            *server.models_override.lock().unwrap() =
+                Some(json!({ "data": [], "providers": [{ "provider": "codex", "error": null }] }).to_string());
+            *server.groups_override.lock().unwrap() = Some(
+                json!({ "groups": [{
+                    "id": "mgrp_2", "name": "Codex CLI", "slug": "codex-cli",
+                    "models": [{ "name": "gpt-5.6-sol", "targets": [{ "model": "codex/gpt-5.6-sol", "account_id": null }] }]
+                }] })
+                .to_string(),
+            );
+            let sandbox = Sandbox::new(&server.base);
+            let _home = HomeGuard::set(&sandbox.dir);
+            let (bin, out) = stand_in(&sandbox, "codex", 0);
+            let _path = PathGuard::prepend(&bin);
+
+            let error = run(&sandbox.file, AgentKind::Codex, launch_args(&[])).await.unwrap_err().to_string();
+            assert!(error.contains("group \"codex-cli\" has no usable targets"), "{error}");
+            assert!(!error.contains("gpt-5.6-sol"), "no model names: {error}");
+            assert!(error.contains("kano-proxy agent setup codex") && error.contains(&format!("connect a ChatGPT subscription: {}/providers", server.base)), "{error}");
+            assert!(!out.join("argv").exists(), "the agent was not started");
+            let seen = server.requests.lock().unwrap();
+            assert_eq!(count(&seen, "POST", "/cli/v1/keys"), 0);
+            assert_eq!(count(&seen, "POST", "/cli/v1/model-groups"), 0);
+        }
+
+        /// A fresh account with no models and no group: the message stays actionable and names
+        /// the Providers page URL, and nothing is created or minted.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_fresh_account_with_no_claude_code_account_is_told_where_to_connect_one() {
+            let server = mock_server(false);
+            *server.models_override.lock().unwrap() =
+                Some(json!({ "data": [], "providers": [{ "provider": "claude-code", "error": null }] }).to_string());
+            let sandbox = Sandbox::new(&server.base);
+            let _home = HomeGuard::set(&sandbox.dir);
+            let (bin, out) = stand_in(&sandbox, "claude", 0);
+            let _path = PathGuard::prepend(&bin);
+
+            let error = run(&sandbox.file, AgentKind::ClaudeCode, launch_args(&[])).await.unwrap_err().to_string();
+            assert!(error.contains("no Claude model or `claude-code` group"), "{error}");
+            assert!(error.contains("kano-proxy agent setup claude-code"), "{error}");
+            assert!(error.contains(&format!("connect a Claude Code account: {}/providers", server.base)), "{error}");
+            assert!(error.find("agent setup").unwrap() < error.find("/providers").unwrap(), "CLI hint before web page: {error}");
+            assert!(!out.join("argv").exists(), "the agent was not started");
+            let seen = server.requests.lock().unwrap();
+            assert_eq!(count(&seen, "POST", "/cli/v1/model-groups"), 0);
+            assert_eq!(count(&seen, "POST", "/cli/v1/keys"), 0);
         }
 
         /// `--dry-run` reads and prints; it creates, mints, revokes and starts nothing.
