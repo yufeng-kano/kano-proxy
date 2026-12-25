@@ -37,6 +37,8 @@ impl Doc {
     }
 
     pub fn parse(kind: Kind, text: &str) -> Result<Self> {
+        // Some Windows editors save one, and the agents read past it.
+        let text = text.trim_start_matches('\u{feff}');
         Ok(match kind {
             Kind::Json => {
                 if text.trim().is_empty() {

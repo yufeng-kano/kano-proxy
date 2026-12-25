@@ -4,7 +4,7 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Map, Value};
 
 use crate::state::{State, StateFile};
 
@@ -101,6 +101,24 @@ pub struct Group {
     pub slug: String,
     #[serde(default)]
     pub models: Vec<GroupModel>,
+    /// `None`: a server that predates launch settings.
+    #[serde(default)]
+    pub launch: Option<LaunchSettings>,
+}
+
+/// What `agent launch claude-code` does without flags (docs/cli.md § Command surface).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchSettings {
+    pub chrome: bool,
+    pub remote_control: bool,
+    pub separate_model: bool,
+}
+
+impl LaunchSettings {
+    /// What the server gives a new group.
+    pub const DEFAULT: Self = Self { chrome: true, remote_control: true, separate_model: false };
+    /// A launch before there were settings.
+    pub const OFF: Self = Self { chrome: false, remote_control: false, separate_model: false };
 }
 
 pub fn client() -> reqwest::Client {
@@ -319,6 +337,12 @@ pub async fn create_group(base_url: &str, access_token: &str, name: &str, slug: 
 pub async fn update_group_models(base_url: &str, access_token: &str, id: &str, models: &[GroupModel]) -> Result<Group> {
     let url = format!("{base_url}/cli/v1/model-groups/{id}");
     send_json(client().put(&url).bearer_auth(access_token).json(&json!({ "models": models })), &url).await
+}
+
+/// `launch` names only the settings to change: another client may have changed the others.
+pub async fn update_group_launch(base_url: &str, access_token: &str, id: &str, launch: &Map<String, Value>) -> Result<Group> {
+    let url = format!("{base_url}/cli/v1/model-groups/{id}");
+    send_json(client().put(&url).bearer_auth(access_token).json(&json!({ "launch": launch })), &url).await
 }
 
 pub async fn delete_group(base_url: &str, access_token: &str, id: &str) -> Result<bool> {

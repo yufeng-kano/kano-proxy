@@ -23,7 +23,7 @@ use crate::auth::session::SessionUser;
 use crate::db::accounts::get_account;
 use crate::db::model_groups::{
     delete_model_group, get_model_group_by_id, insert_model_group, list_model_groups,
-    list_models_for_group, parse_group_targets, replace_group_models, set_group_mcp_account, update_model_group_fields,
+    list_models_for_group, parse_group_targets, replace_group_models, set_group_launch, set_group_mcp_account, update_model_group_fields, LaunchSettings,
     GroupModelInput, GroupTarget, ModelGroupRow,
 };
 use crate::http::errors::{admin_error as error, internal_error};
@@ -153,6 +153,7 @@ async fn to_list_item(state: &AppState, user_id: &str, lookup: &SharedLookup, ro
         "strategy": row.strategy,
         "mcp_account_id": mcp_account.as_ref().map(|a| a.id.clone()),
         "mcp_account_label": mcp_account.as_ref().and_then(|a| a.custom_label.clone().or_else(|| a.label.clone())),
+        "launch": row.launch,
         "updated_at": row.updated_at,
     }))
 }
@@ -183,6 +184,24 @@ async fn mcp_account_field(state: &AppState, user_id: &str, body: &Map<String, V
         Ok(None) => Err(Box::new(error(StatusCode::BAD_REQUEST, "mcp_account_id must be one of your own Claude Code accounts"))),
         Ok(Some(row)) => Ok(Some(Some(row.id))),
     }
+}
+
+/// Reads `launch` off a create/update body over `stored`: `None` when the key is absent, else
+/// `stored` with the fields the body names. `Err(message)` is the 400 body's text.
+fn launch_field(body: &Map<String, Value>, stored: LaunchSettings) -> Result<Option<LaunchSettings>, String> {
+    let Some(raw) = body.get("launch") else { return Ok(None) };
+    let Some(fields) = raw.as_object() else { return Err("launch must be an object".to_string()) };
+    let mut launch = stored;
+    for (name, value) in fields {
+        let field = match name.as_str() {
+            "chrome" => &mut launch.chrome,
+            "remote_control" => &mut launch.remote_control,
+            "separate_model" => &mut launch.separate_model,
+            _ => return Err(format!("launch has no setting \"{name}\"")),
+        };
+        *field = value.as_bool().ok_or_else(|| format!("launch.{name} must be true or false"))?;
+    }
+    Ok(Some(launch))
 }
 
 /// Validates `models`. `Err(message)` is the 400 body's text. A target's prefix is a builtin
@@ -305,6 +324,10 @@ pub(crate) async fn create_for_user(state: &AppState, user_id: &str, body: &Byte
         Ok(field) => field.flatten(),
         Err(response) => return *response,
     };
+    let launch = match launch_field(&body, LaunchSettings::DEFAULT) {
+        Ok(launch) => launch,
+        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+    };
 
     let Ok(existing) = list_model_groups(state.pool(), user_id).await else { return internal_error() };
     if existing.len() >= MAX_MODEL_GROUPS_PER_USER {
@@ -328,6 +351,12 @@ pub(crate) async fn create_for_user(state: &AppState, user_id: &str, body: &Byte
             return internal_error();
         }
         row.mcp_account_id = Some(account);
+    }
+    if let Some(launch) = launch {
+        if set_group_launch(state.pool(), &row.id, launch).await.is_err() {
+            return internal_error();
+        }
+        row.launch = launch;
     }
     match to_list_item(state, user_id, &SharedLookup::default(), &row).await {
         Ok(item) => (StatusCode::CREATED, Json(item)).into_response(),
@@ -409,6 +438,10 @@ pub(crate) async fn update_for_user(state: &AppState, user_id: &str, id: &str, b
         Ok(field) => field,
         Err(response) => return *response,
     };
+    let launch = match launch_field(&body, existing.launch) {
+        Ok(launch) => launch,
+        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+    };
 
     if update_model_group_fields(state.pool(), id, name.as_deref(), slug.as_deref(), strategy.as_deref()).await.is_err() {
         return internal_error();
@@ -420,6 +453,11 @@ pub(crate) async fn update_for_user(state: &AppState, user_id: &str, id: &str, b
     }
     if let Some(account) = mcp_account {
         if set_group_mcp_account(state.pool(), id, account.as_deref()).await.is_err() {
+            return internal_error();
+        }
+    }
+    if let Some(launch) = launch {
+        if set_group_launch(state.pool(), id, launch).await.is_err() {
             return internal_error();
         }
     }
@@ -568,6 +606,27 @@ mod tests {
         assert_eq!((cleared["mcp_account_id"].clone(), cleared["mcp_account_label"].clone()), (Value::Null, Value::Null));
         let listed = body_json(send(&state, "GET", "/api/model-groups", &cookie, None).await).await;
         assert_eq!(listed["groups"][0]["mcp_account_id"], Value::Null);
+    }
+
+    /// Launch settings start at the defaults, a write changes only the fields it names, junk is a
+    /// 400 that leaves them alone, and an update without the key keeps them.
+    #[tokio::test]
+    async fn launch_settings_are_written_field_by_field() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let state = test_state(pool, MockTransport::new());
+        let (_, cookie) = signed_in(&state, "launch@example.com").await;
+        let created = body_json(create_group(&state, &cookie, json!({})).await).await;
+        assert_eq!(created["launch"], json!({ "chrome": true, "remote_control": true, "separate_model": false }));
+        let uri = format!("/api/model-groups/{}", created["id"].as_str().unwrap());
+
+        let updated = body_json(send(&state, "PUT", &uri, &cookie, Some(json!({ "launch": { "chrome": false } }))).await).await;
+        assert_eq!(updated["launch"], json!({ "chrome": false, "remote_control": true, "separate_model": false }));
+        for bad in [json!(true), json!(null), json!({ "chrome": "on" }), json!({ "chrom": true })] {
+            let response = send(&state, "PUT", &uri, &cookie, Some(json!({ "launch": bad, "name": "Not saved" }))).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad}");
+        }
+        let renamed = body_json(send(&state, "PUT", &uri, &cookie, Some(json!({ "name": "Renamed" }))).await).await;
+        assert_eq!((renamed["name"].as_str(), &renamed["launch"]), (Some("Renamed"), &updated["launch"]));
     }
 
     #[tokio::test]

@@ -98,6 +98,7 @@ If your Claude Code settings save a default model the group cannot serve, the se
 Put these before `--`:
 
 - `--dry-run` prints the group it would use or create, the key name and the command line, then exits without creating a group or a key, or starting anything. The key shows as `<new key>`.
+- `--chrome`, `--no-chrome`, `--remote-control` and `--no-remote-control`, Claude Code only: for this session, instead of the [launch settings](/agents/claude-code#launch-settings).
 - `--model <name>`, Codex only: the model Codex starts with. It must be a name the group serves.
 - `--effort <low|medium|high|xhigh>`, Codex only: the reasoning effort for this session. Without it Codex's own setting applies.
 
@@ -176,6 +177,8 @@ If you edited a field the CLI wrote, restore lists it and asks before overwritin
 | Codex CLI config | `~/.codex/config.toml` and `~/.codex/kano-models.json` | `%USERPROFILE%\.codex\` |
 | Backups | `~/.config/kano-proxy/backups/<agent>/` | `%APPDATA%\kano-proxy\backups\` |
 | Files of a running launch | `~/.config/kano-proxy/launch/` | `%APPDATA%\kano-proxy\launch\` |
+| Launch settings of this machine | `~/.config/kano-proxy/claude-code-launch.json` | `%APPDATA%\kano-proxy\claude-code-launch.json` |
+| Model and effort of the launches | `~/.config/kano-proxy/claude-code-picks.json` | `%APPDATA%\kano-proxy\claude-code-picks.json` |
 
 The CLI only writes Claude Code's user settings file, never a project's `.claude/settings.json`, which may be committed. Backups are readable only by you and the CLI never deletes them. A launch's files are readable only by you too, and are deleted when the session ends.
 

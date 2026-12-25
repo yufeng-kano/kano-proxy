@@ -122,6 +122,8 @@ Each file runs in its own transaction together with its history row, and the fir
 
 `0015_opencode_go_slug` makes room for the built-in OpenCode Go provider: a custom endpoint or CLI provider called `opencode-go` is renamed to `opencode-go-custom`, together with its account, its settings, its log rows and the group targets that name it ([database.md](./database.md) § `custom_providers`). A database without one is left as it is. An earlier build runs on the result unchanged.
 
+`0016_group_launch_settings` adds three launch switches to every model group, with defaults that turn Chrome and Remote Control on for `kano-proxy agent launch claude-code` from CLI 2.15 on. An older CLI ignores them, and an earlier build runs on the result unchanged.
+
 `cloud_0007_retire_billing_data` empties four tables of a retired billing feature, `cloud_requests`, `cloud_checkouts`, `cloud_subscriptions` and `cloud_payment_events`, and keeps them. Nothing in this repository reads or writes them. Only a database that earlier builds of the official instance ran holds rows there, and those builds still use the tables, so they stay for that instance's rollback; a later release drops them. On a database that only public releases migrated, the same start creates the four tables and empties them. Emptying them also lifts the block their foreign keys to `users`, which do not cascade, put on deleting a user. The truncation cannot be undone: where the rows matter, dump the four tables into `backups/` before the first start.
 
 ## Local development

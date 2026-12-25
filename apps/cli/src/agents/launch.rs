@@ -8,9 +8,9 @@
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
+use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -18,8 +18,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use super::doc::Doc;
+use super::launch_config::{LocalConfig, Source};
+use super::picks::{picks_path, Picks, Watch};
 use super::{claude_code, codex, group_models, now_stamp, provider_ids, remove_retired, retired_note, AgentKind, EFFORTS, KEY_PLACEHOLDER, MAX_GROUP_MODELS};
-use crate::api::{self, CatalogModel, Group, GroupModel, GroupTarget};
+use crate::api::{self, CatalogModel, Group, GroupModel, GroupTarget, LaunchSettings};
 use crate::state::StateFile;
 
 /// The environment variable Codex reads the launch's key from (`env_key`).
@@ -63,6 +65,7 @@ const CHROME_PERMISSION_MODE: (&str, &str) = ("CLAUDE_CHROME_PERMISSION_MODE", "
 /// How long the agent gets to exit after the launch passed a stop signal on to it.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// A launch's own server calls are bounded: a dead network must not hold the terminal.
+const AUTH_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const MINT_TIMEOUT: Duration = Duration::from_secs(30);
 const REVOKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// A record with no key id is a launch that has not minted yet; older than this it is one
@@ -71,10 +74,11 @@ const UNMINTED_RECORD_AGE: Duration = Duration::from_secs(60);
 
 pub struct LaunchArgs {
     pub dry_run: bool,
-    /// Claude Code: bring Claude in Chrome, the user's own browser.
-    pub chrome: bool,
+    /// Claude Code: bring Claude in Chrome, the user's own browser. `None` leaves it to the
+    /// launch settings, as below.
+    pub chrome: Option<bool>,
     /// Claude Code: keep a live session reachable from the web app (docs/remote-control.md).
-    pub remote_control: bool,
+    pub remote_control: Option<bool>,
     /// Codex: the name it starts with (a model the group serves).
     pub model: Option<String>,
     /// Codex: low | medium | high | xhigh.
@@ -136,6 +140,7 @@ pub async fn cmd_launch(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> 
 /// The whole launch; returns how to leave.
 pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<Exit> {
     check_args(kind, &args)?;
+    let config = if kind == AgentKind::ClaudeCode { LocalConfig::load(&file.path)? } else { LocalConfig::default() };
     let state = file.load()?;
     api::require_signed_in(&state)?;
     let base_url = state.base_url.clone();
@@ -190,14 +195,14 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
                 }
             }
             None => (
-                Group { id: String::new(), slug: kind.group_slug().to_string(), models: default_group_models(kind, &base_url, &catalog, unread.as_deref())? },
+                Group { id: String::new(), slug: kind.group_slug().to_string(), models: default_group_models(kind, &base_url, &catalog, unread.as_deref())?, launch: Some(LaunchSettings::DEFAULT) },
                 PendingGroup::Create,
             ),
         };
         // Before any group is written, key minted or agent started: a group the live catalog
         // cannot serve would only start a session whose first request fails.
         check_group_ready(kind, &base_url, &group, &catalog, &unread_providers)?;
-        let mut plan = Plan::new(kind, &base_url, &group, &catalog, &args)?;
+        let mut plan = Plan::new(kind, &base_url, &group, &catalog, &args, None)?;
         let (group, change) = match pending {
             PendingGroup::None { left_out } => (group, GroupChange::None { left_out }),
             PendingGroup::Update { names, removed, left_out, .. } if args.dry_run => (group, GroupChange::Updated { names, removed, left_out }),
@@ -208,7 +213,7 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
                     Err(e) => {
                         say(format_args!("· could not update the group \"{}\" ({e:#}) — launching with the group as it is", previous.slug));
                         check_group_ready(kind, &base_url, &previous, &catalog, &unread_providers)?;
-                        plan = Plan::new(kind, &base_url, &previous, &catalog, &args)?;
+                        plan = Plan::new(kind, &base_url, &previous, &catalog, &args, None)?;
                         (previous, GroupChange::None { left_out: Vec::new() })
                     }
                 }
@@ -216,6 +221,26 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
             PendingGroup::Create if args.dry_run => (group, GroupChange::Created),
             PendingGroup::Create => (create_group(kind, &base_url, &access, &group.models).await?, GroupChange::Created),
         };
+        let terminal = args.dry_run || (std::io::stdin().is_terminal() && std::io::stdout().is_terminal());
+        let mut features = Features::resolve(kind, &args, config.resolve(&group), program.as_deref(), terminal).await;
+        let mut separate = None;
+        if features.separate_model {
+            match Doc::load(kind.doc_kind(), &own_config_path(kind)) {
+                Ok(doc) => {
+                    let own = Picks::of(&doc);
+                    let picks = Picks::load(&picks_path(&file.path), &own)?;
+                    let kept = Separate { picks, own };
+                    plan = Plan::new(kind, &base_url, &group, &catalog, &args, Some(&kept))?;
+                    separate = Some(kept);
+                }
+                // What it holds is what a pick is put back to: unknown is not the same as none.
+                Err(e) => {
+                    features.separate_model = false;
+                    features.notes.push(format!("· no separate model & effort: {e:#}"));
+                }
+            }
+        }
+        plan.notes.extend(features.notes.iter().cloned());
         if let Some(error) = unread {
             plan.notes.insert(
                 0,
@@ -227,9 +252,9 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
                 ),
             );
         }
-        Ok::<_, anyhow::Error>((group, change, plan))
+        Ok::<_, anyhow::Error>((group, change, plan, features, separate))
     };
-    let (group, change, plan) = tokio::select! {
+    let (group, change, plan, features, separate) = tokio::select! {
         prepared = prepare => prepared?,
         // Nothing is minted yet: there is nothing to undo.
         got = signals.next() => return Ok(got.cancelled()),
@@ -269,7 +294,14 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
             AgentPlan::ClaudeCode { .. } => {
                 let settings = shown_arg(&dir.join("<launch-id>.settings.json").display().to_string());
                 let mcp = shown_arg(&dir.join("<launch-id>.mcp.json").display().to_string());
-                if args.chrome {
+                println!(
+                    "Chrome {}, Remote Control {}, separate model & effort {} (without a flag: this account's settings on the {}; `kano-proxy agent config claude-code`)\n",
+                    if features.chrome { "on" } else { "off" },
+                    if features.remote_control { "on" } else { "off" },
+                    if features.separate_model { "on" } else { "off" },
+                    if config.source == Source::Local { "machine" } else { "server" }
+                );
+                if features.chrome {
                     println!("{shown} --mcp-config {mcp} --settings {settings} {rest}");
                     println!("(the MCP file also gets the claude.ai connectors of the group's MCP account — read with the key, after it is minted)");
                     println!("\nThe MCP file:\n{}", serde_json::to_string_pretty(&mcp_config(&base_url, &group.slug, &[], KEY_PLACEHOLDER, Some(Path::new(&shown))))?);
@@ -277,8 +309,8 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
                     println!("{shown} --settings {settings} {rest}");
                     println!("(+ --mcp-config {mcp} in front when the group's MCP account has claude.ai connectors — read with the key, after it is minted)");
                 }
-                println!("\nThe settings file:\n{}", serde_json::to_string_pretty(&plan.claude_settings(&base_url, KEY_PLACEHOLDER))?);
-                if args.remote_control {
+                println!("\nThe settings file:\n{}", serde_json::to_string_pretty(&plan.claude_settings(&base_url, KEY_PLACEHOLDER, &dir.join("<launch-id>.sessions")))?);
+                if features.remote_control {
                     let id = crate::remote_control::remote_session_id(&format!("{base_url}:{}", std::process::id()));
                     println!("Remote Control: {}/remote-control (session {id})", base_url.trim_end_matches('/'));
                 }
@@ -313,6 +345,10 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
         say(note);
     }
 
+    if let Some(kept) = &separate {
+        kept.picks.save(&picks_path(&file.path))?;
+    }
+
     // The record first, locked, so a sweep running beside this launch leaves it alone.
     let mut record = Record::create(&dir, RecordBody { base_url: base_url.clone(), device_id, key_name: key_name.clone(), key_id: None })?;
     let minted = match tokio::time::timeout(MINT_TIMEOUT, api::create_launch_key(&base_url, &access, &key_name)).await {
@@ -334,7 +370,12 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
         Err(e) => Err(e),
         Ok(()) => {
             say(format_args!("✓ key \"{}\" (revoked when {} exits)", key.name, kind.label()));
-            start(file, kind, &program, &base_url, &group, &plan, &args, &record, &key, &mut signals).await
+            let watch = separate.map(|kept| Watch::start(own_config_path(kind), picks_path(&file.path), record.sibling("sessions"), kept.own));
+            let outcome = start(file, kind, &program, &base_url, &group, &plan, &features, &args.args, &record, &key, &mut signals).await;
+            if let Some(Err(e)) = watch.map(Watch::finish) {
+                say(format_args!("· a model or effort picked in this session may be saved in your own Claude Code settings: {e:#}"));
+            }
+            outcome
         }
     };
 
@@ -386,7 +427,7 @@ async fn revoke(file: &StateFile, body: &RecordBody, key_id: &str) -> std::resul
 
 /// What can be refused before anything is read or minted.
 fn check_args(kind: AgentKind, args: &LaunchArgs) -> Result<()> {
-    let has = |flag: &str| args.args.iter().filter_map(|a| a.to_str()).any(|a| a == flag || a.strip_prefix(flag).is_some_and(|rest| rest.starts_with('=')));
+    let has = |flag: &str| has_flag(&args.args, flag);
     match kind {
         AgentKind::ClaudeCode => {
             if args.model.is_some() || args.effort.is_some() {
@@ -404,7 +445,7 @@ fn check_args(kind: AgentKind, args: &LaunchArgs) -> Result<()> {
             if has("--bg") || has("--background") {
                 bail!("a launched Claude Code cannot run in the background: its key is revoked when this command returns");
             }
-            if args.remote_control {
+            if args.remote_control == Some(true) {
                 for flag in ["--resume", "-r", "--continue", "-c", "--fork-session", "--print", "-p", "--bg", "--background"] {
                     if has(flag) {
                         bail!("--remote-control runs a fresh interactive session: {flag} cannot be combined with it");
@@ -413,11 +454,11 @@ fn check_args(kind: AgentKind, args: &LaunchArgs) -> Result<()> {
             }
         }
         AgentKind::Codex => {
-            if args.chrome {
-                bail!("--chrome is for claude-code");
+            if args.chrome.is_some() {
+                bail!("--chrome and --no-chrome are for claude-code");
             }
-            if args.remote_control {
-                bail!("--remote-control is for claude-code");
+            if args.remote_control.is_some() {
+                bail!("--remote-control and --no-remote-control are for claude-code");
             }
             if let Some(effort) = args.effort.as_deref() {
                 if !EFFORTS.contains(&effort) {
@@ -432,6 +473,84 @@ fn check_args(kind: AgentKind, args: &LaunchArgs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn has_flag(args: &[OsString], flag: &str) -> bool {
+    args.iter().filter_map(|a| a.to_str()).any(|a| a == flag || a.strip_prefix(flag).is_some_and(|rest| rest.starts_with('=')))
+}
+
+/// Claude Code's subcommands and the flags that answer and exit: no session starts.
+const CLAUDE_COMMANDS: [&str; 24] = [
+    "accept-program", "agents", "attach", "auth", "auto-mode", "doctor", "gateway", "import", "install", "kill", "logs", "mcp", "plugin", "plugins",
+    "purge", "respawn", "rm", "setup-token", "stop", "ultrareview", "update", "upgrade", "--help", "--version",
+];
+
+/// What a launch adds to Claude Code: what its flags say, and where there is none what the
+/// launch settings say.
+struct Features {
+    chrome: bool,
+    remote_control: bool,
+    separate_model: bool,
+    /// Why a setting that is on was left out.
+    notes: Vec<String>,
+}
+
+impl Features {
+    /// The settings are for a session someone sits at: a script, a print run or a
+    /// subcommand starts as it did before there were any. `terminal` is whether the launch
+    /// has one.
+    async fn resolve(kind: AgentKind, args: &LaunchArgs, settings: LaunchSettings, program: Option<&Path>, terminal: bool) -> Self {
+        let mut features = Self { chrome: args.chrome == Some(true), remote_control: args.remote_control == Some(true), separate_model: false, notes: Vec::new() };
+        let has = |flag: &str| has_flag(&args.args, flag);
+        // Short flags can share a dash: `-cp`.
+        let short = |letters: &[char]| args.args.iter().filter_map(|a| a.to_str()).any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(letters));
+        let command = args.args.first().and_then(|a| a.to_str()).is_some_and(|a| CLAUDE_COMMANDS.contains(&a));
+        if kind != AgentKind::ClaudeCode || !terminal || command || has("--print") || short(&['p', 'h', 'v']) {
+            return features;
+        }
+        features.separate_model = settings.separate_model;
+        if args.remote_control.is_none() && settings.remote_control {
+            if ["--resume", "--continue", "--fork-session", "--from-pr", "--teleport"].iter().any(|flag| has(flag)) || short(&['r', 'c']) {
+                features.notes.push("· no Remote Control: it needs a fresh session, and this one resumes another".into());
+            } else {
+                features.remote_control = true;
+            }
+        }
+        if args.chrome.is_none() && settings.chrome {
+            features.chrome = match program {
+                // A dry run starts nothing, not even this question.
+                _ if args.dry_run => true,
+                Some(program) => signed_in_to_claude(program).await,
+                None => false,
+            };
+            if args.dry_run {
+                features.notes.push("· Chrome: left out by the launch when Claude Code on this machine is not signed in to claude.ai".into());
+            } else if !features.chrome {
+                features.notes.push("· no Chrome: Claude Code on this machine is not signed in to claude.ai (`claude auth login`)".into());
+            }
+        }
+        features
+    }
+}
+
+/// Whether Claude Code on this machine is signed in to claude.ai, which its Chrome server
+/// needs. A gateway in the user's own settings or shell would hide the sign-in, so it is
+/// blanked the way the server's entry blanks it. Reads local files only.
+async fn signed_in_to_claude(program: &Path) -> bool {
+    let blank = json!({ "env": { "ANTHROPIC_BASE_URL": "", "ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": "" } }).to_string();
+    let status = tokio::process::Command::new(program)
+        .args(["--settings", &blank, "auth", "status", "--json"])
+        .env_remove("ANTHROPIC_BASE_URL")
+        .env_remove("ANTHROPIC_AUTH_TOKEN")
+        .env_remove("ANTHROPIC_API_KEY")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(AUTH_STATUS_TIMEOUT, status).await {
+        Ok(Ok(output)) => serde_json::from_slice::<Value>(&output.stdout).is_ok_and(|status| status["authMethod"] == "claude.ai"),
+        _ => false,
+    }
 }
 
 /// An argument as a dry run prints it: quoted when a shell would split or expand it.
@@ -614,6 +733,12 @@ struct Plan {
     notes: Vec<String>,
 }
 
+/// Separate model & effort: what the launches picked, and what the user's own settings hold.
+struct Separate {
+    picks: Picks,
+    own: Picks,
+}
+
 enum AgentPlan {
     ClaudeCode {
         /// The name each slot is served under, in `SLOTS` order.
@@ -622,6 +747,8 @@ enum AgentPlan {
         model: Option<String>,
         /// Ask for the claude.ai skills sync: unless the user set the variable themselves.
         sync_skills: bool,
+        /// The launches' own effort of each model, when they keep their own.
+        separate: Option<Picks>,
     },
     Codex {
         model: String,
@@ -632,7 +759,7 @@ enum AgentPlan {
 }
 
 impl Plan {
-    fn new(kind: AgentKind, base_url: &str, group: &Group, catalog: &[CatalogModel], args: &LaunchArgs) -> Result<Self> {
+    fn new(kind: AgentKind, base_url: &str, group: &Group, catalog: &[CatalogModel], args: &LaunchArgs, separate: Option<&Separate>) -> Result<Self> {
         // The user's own config is read, never written. Unreadable is the same as absent.
         let own = Doc::load(kind.doc_kind(), &own_config_path(kind)).ok();
         let field = |name: &str| own.as_ref().and_then(|d| d.get(name)).and_then(|v| v.as_str().map(str::to_string));
@@ -650,16 +777,23 @@ impl Plan {
                         claude_code::SLOTS[index].1
                     ));
                 }
-                let saved = field("model");
-                let model = start_model(saved.as_deref(), group, &slots);
+                let saved = match separate {
+                    Some(kept) => kept.picks.model.clone(),
+                    None => field("model"),
+                };
+                let mut model = start_model(saved.as_deref(), group, &slots);
                 if let Some(model) = &model {
                     notes.push(format!(
                         "· starting on {model}: the model saved in your settings ({}) is not one this group serves",
-                        saved.unwrap_or_default()
+                        saved.as_deref().unwrap_or_default()
                     ));
                 }
+                if let Some(kept) = separate {
+                    // Named even when it works as it is: unnamed, the user's own would apply.
+                    model = model.or(saved).or(kept.own.model.as_ref().map(|_| "opus".to_string()));
+                }
                 let sync_skills = field(&format!("env.{SYNC_SKILLS_ENV}")).or_else(|| std::env::var(SYNC_SKILLS_ENV).ok()).is_none_or(|v| v.is_empty());
-                AgentPlan::ClaudeCode { slots, model, sync_skills }
+                AgentPlan::ClaudeCode { slots, model, sync_skills, separate: separate.map(|kept| kept.picks.clone()) }
             }
             AgentKind::Codex => {
                 let set_up_here = field("model_providers.kano.base_url").as_deref() == Some(kind.group_base(base_url).as_str());
@@ -679,11 +813,21 @@ impl Plan {
         Ok(Self { agent, notes })
     }
 
-    fn claude_settings(&self, base_url: &str, key: &str) -> Value {
-        match &self.agent {
-            AgentPlan::ClaudeCode { slots, model, sync_skills } => claude_settings(base_url, slots, model.as_deref(), *sync_skills, key),
-            AgentPlan::Codex { .. } => Value::Null,
+    /// `sessions` is where the session's hook reports its transcripts, for separate picks.
+    fn claude_settings(&self, base_url: &str, key: &str, sessions: &Path) -> Value {
+        let AgentPlan::ClaudeCode { slots, model, sync_skills, separate } = &self.agent else { return Value::Null };
+        let mut settings = claude_settings(base_url, slots, model.as_deref(), *sync_skills, key);
+        if let Some(picks) = separate {
+            let program = std::env::current_exe().unwrap_or_else(|_| "kano-proxy".into());
+            settings["modelSettings"] = picks.model_settings();
+            settings["hooks"] = json!({ "SessionStart": [{ "hooks": [{
+                "type": "command",
+                "command": program,
+                "args": ["agent", "session-hook", sessions],
+                "timeout": 10,
+            }] }] });
         }
+        settings
     }
 }
 
@@ -929,7 +1073,8 @@ async fn start(
     base_url: &str,
     group: &Group,
     plan: &Plan,
-    args: &LaunchArgs,
+    features: &Features,
+    agent_args: &[OsString],
     record: &Record,
     key: &api::CreatedKey,
     signals: &mut signals::Signals,
@@ -937,26 +1082,30 @@ async fn start(
     let mut argv: Vec<OsString> = Vec::new();
     let mut codex_key = false;
     match &plan.agent {
-        AgentPlan::ClaudeCode { .. } => {
+        AgentPlan::ClaudeCode { separate, .. } => {
             // `--mcp-config` takes several values: `--settings` right behind it ends the list,
             // so an agent arg after them is never read as one more config file.
             let servers = connectors(base_url, &key.key).await;
-            if args.chrome || !servers.is_empty() {
+            if features.chrome || !servers.is_empty() {
                 let path = record.sibling("mcp.json");
-                let config = mcp_config(base_url, kind.group_slug(), &servers, &key.key, args.chrome.then_some(program));
+                let config = mcp_config(base_url, kind.group_slug(), &servers, &key.key, features.chrome.then_some(program));
                 write_new_private(&path, format!("{}\n", serde_json::to_string_pretty(&config)?).as_bytes())?;
                 argv.push("--mcp-config".into());
                 argv.push(path.into());
             }
+            let sessions = record.sibling("sessions");
+            if separate.is_some() {
+                write_new_private(&sessions, b"")?;
+            }
             let path = record.sibling("settings.json");
-            let text = format!("{}\n", serde_json::to_string_pretty(&plan.claude_settings(base_url, &key.key))?);
+            let text = format!("{}\n", serde_json::to_string_pretty(&plan.claude_settings(base_url, &key.key, &sessions))?);
             write_new_private(&path, text.as_bytes())?;
             argv.push("--settings".into());
             argv.push(path.into());
-            if args.remote_control {
+            if features.remote_control {
                 let seed = format!("{base_url}:{}:{}:{}", key.id, record.path.display(), program.display());
                 let remote_id = crate::remote_control::remote_session_id(&seed);
-                let claude_id = match claude_session_arg(&args.args) {
+                let claude_id = match claude_session_arg(agent_args) {
                     Some(id) => id,
                     None => {
                         let id = crate::remote_control::claude_session_id(&seed);
@@ -965,7 +1114,7 @@ async fn start(
                         id
                     }
                 };
-                argv.extend(args.args.iter().cloned());
+                argv.extend(agent_args.iter().cloned());
                 if let Some(got) = signals.arrived() {
                     return Ok(got.cancelled());
                 }
@@ -994,7 +1143,7 @@ async fn start(
             codex_key = true;
         }
     }
-    argv.extend(args.args.iter().cloned());
+    argv.extend(agent_args.iter().cloned());
     // Stopped before the agent started — a Ctrl-C it never saw: nothing runs, the key goes.
     if let Some(got) = signals.arrived() {
         return Ok(got.cancelled());
@@ -1285,7 +1434,7 @@ impl Record {
 
 /// Remove a record's sibling files, and the record itself when `with_record`.
 fn remove_files(record: &Path, with_record: bool) {
-    for suffix in ["settings.json", "mcp.json", "models.json"] {
+    for suffix in ["settings.json", "mcp.json", "models.json", "sessions"] {
         let _ = fs::remove_file(record.with_extension(suffix));
     }
     if with_record {
@@ -1452,6 +1601,7 @@ mod tests {
                 .iter()
                 .map(|n| GroupModel { name: n.to_string(), targets: vec![GroupTarget { model: format!("claude-code/{n}"), account_id: None }] })
                 .collect(),
+            launch: None,
         }
     }
 
@@ -1518,6 +1668,62 @@ mod tests {
         // Another provider's Claude model still fills the slots.
         let other = catalog(&["antigravity/claude-opus-5-high"]);
         assert!(!default_group_models(AgentKind::ClaudeCode, "https://proxy.example.com", &other, Some("models 403")).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn settings_apply_to_a_session_someone_sits_at_and_flags_win() {
+        let all = LaunchSettings { chrome: true, remote_control: true, separate_model: true };
+        let args = |chrome: Option<bool>, remote_control: Option<bool>, rest: &[&str]| LaunchArgs {
+            dry_run: true,
+            chrome,
+            remote_control,
+            model: None,
+            effort: None,
+            args: rest.iter().map(OsString::from).collect(),
+        };
+        let on = |f: Features| (f.chrome, f.remote_control, f.separate_model);
+        let resolve = |args: LaunchArgs, settings: LaunchSettings, terminal: bool| async move { Features::resolve(AgentKind::ClaudeCode, &args, settings, None, terminal).await };
+
+        assert_eq!(on(resolve(args(None, None, &["fix the bug"]), all, true).await), (true, true, true));
+        assert_eq!(on(resolve(args(None, None, &[]), LaunchSettings::OFF, true).await), (false, false, false));
+        assert_eq!(on(resolve(args(Some(false), Some(false), &[]), all, true).await), (false, false, true));
+        assert_eq!(on(resolve(args(Some(true), Some(true), &[]), LaunchSettings::OFF, true).await), (true, true, false));
+        // A script, a print run or a subcommand starts plain, and still with what a flag says.
+        assert_eq!(on(resolve(args(None, None, &[]), all, false).await), (false, false, false));
+        for plain in [&["-p", "hi"][..], &["--print", "hi"], &["-cp", "hi"], &["mcp", "list"], &["--version"]] {
+            assert_eq!(on(resolve(args(Some(true), None, plain), all, true).await), (true, false, false), "{plain:?}");
+        }
+        // Remote Control needs a fresh session; the rest does not.
+        for resumed in [&["--resume", "abc"][..], &["-c"], &["-r"], &["--from-pr=12"]] {
+            let features = resolve(args(None, None, resumed), all, true).await;
+            assert!(features.notes.iter().any(|n| n.contains("no Remote Control")), "{resumed:?}");
+            assert_eq!(on(features), (true, false, true), "{resumed:?}");
+        }
+        // Without an executable to ask there is no claude.ai sign-in to go by.
+        let features = Features::resolve(AgentKind::ClaudeCode, &LaunchArgs { dry_run: false, ..args(None, None, &[]) }, all, None, true).await;
+        assert!(features.notes.iter().any(|n| n.contains("no Chrome")) && !features.chrome);
+        assert_eq!(on(Features::resolve(AgentKind::Codex, &args(None, None, &[]), all, None, true).await), (false, false, false));
+    }
+
+    #[test]
+    fn a_separate_launch_names_its_own_model_and_efforts() {
+        let g = group(&["claude-fable-5-1", "claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5"]);
+        let args = LaunchArgs { dry_run: false, chrome: None, remote_control: None, model: None, effort: None, args: Vec::new() };
+        let settings = |picked: Option<&str>, own: Option<&str>| {
+            let kept = Separate {
+                picks: Picks { model: picked.map(str::to_string), efforts: [("claude-opus-5".to_string(), "high".to_string())].into() },
+                own: Picks { model: own.map(str::to_string), ..Picks::default() },
+            };
+            let plan = Plan::new(AgentKind::ClaudeCode, "https://p.example", &g, &catalog(&CLAUDE), &args, Some(&kept)).unwrap();
+            plan.claude_settings("https://p.example", "k", Path::new("/launch/x.sessions"))
+        };
+        let picked = settings(Some("sonnet"), Some("opus"));
+        assert_eq!((&picked["model"], &picked["modelSettings"]), (&json!("sonnet"), &json!({ "claude-opus-5": { "effortLevel": "high" } })));
+        let hook = &picked["hooks"]["SessionStart"][0]["hooks"][0];
+        assert_eq!(hook["args"], json!(["agent", "session-hook", "/launch/x.sessions"]));
+        assert_eq!(settings(None, Some("sonnet"))["model"], "opus", "unnamed, the user's own model would apply");
+        assert!(settings(None, None).get("model").is_none());
+        assert_eq!(settings(Some("another-gateways-model"), None)["model"], "claude-opus-5");
     }
 
     #[test]
@@ -1666,8 +1872,8 @@ mod tests {
     fn arguments_that_would_fight_the_launch_are_refused_before_anything_is_minted() {
         let args = |model: Option<&str>, effort: Option<&str>, rest: &[&str]| LaunchArgs {
             dry_run: false,
-            chrome: false,
-            remote_control: false,
+            chrome: None,
+            remote_control: None,
             model: model.map(str::to_string),
             effort: effort.map(str::to_string),
             args: rest.iter().map(OsString::from).collect(),
@@ -1677,17 +1883,17 @@ mod tests {
         assert!(check_args(AgentKind::ClaudeCode, &args(None, None, &["--settings={}"])).is_err());
         assert!(check_args(AgentKind::ClaudeCode, &args(None, None, &["--bg", "fix it"])).is_err(), "the key does not outlive the command");
         assert!(check_args(AgentKind::ClaudeCode, &args(None, None, &["--chrome"])).unwrap_err().to_string().contains("claude-code --chrome"));
-        assert!(check_args(AgentKind::ClaudeCode, &LaunchArgs { chrome: true, ..args(None, None, &[]) }).is_ok());
-        assert!(check_args(AgentKind::Codex, &LaunchArgs { chrome: true, ..args(None, None, &[]) }).is_err());
+        assert!(check_args(AgentKind::ClaudeCode, &LaunchArgs { chrome: Some(true), ..args(None, None, &[]) }).is_ok());
+        assert!(check_args(AgentKind::Codex, &LaunchArgs { chrome: Some(true), ..args(None, None, &[]) }).is_err());
         assert!(check_args(AgentKind::ClaudeCode, &args(None, None, &["--settings-sources", "user"])).is_ok(), "only the flag itself");
         assert!(check_args(AgentKind::ClaudeCode, &args(Some("claude-opus-5"), None, &[])).unwrap_err().to_string().contains("-- --model"));
         assert!(check_args(AgentKind::Codex, &args(Some("gpt-5.6-sol"), Some("high"), &["exec", "x"])).is_ok());
         assert!(check_args(AgentKind::Codex, &args(None, Some("minimal"), &[])).is_err());
         assert!(check_args(AgentKind::Codex, &args(None, None, &["--oss"])).is_err(), "off the proxy");
-        assert!(check_args(AgentKind::ClaudeCode, &LaunchArgs { remote_control: true, ..args(None, None, &[]) }).is_ok());
-        assert!(check_args(AgentKind::Codex, &LaunchArgs { remote_control: true, ..args(None, None, &[]) }).is_err());
-        assert!(check_args(AgentKind::ClaudeCode, &LaunchArgs { remote_control: true, ..args(None, None, &["-p", "hi"]) }).is_err());
-        assert!(check_args(AgentKind::ClaudeCode, &LaunchArgs { remote_control: true, ..args(None, None, &["--resume", "abc"]) }).is_err());
+        assert!(check_args(AgentKind::ClaudeCode, &LaunchArgs { remote_control: Some(true), ..args(None, None, &[]) }).is_ok());
+        assert!(check_args(AgentKind::Codex, &LaunchArgs { remote_control: Some(true), ..args(None, None, &[]) }).is_err());
+        assert!(check_args(AgentKind::ClaudeCode, &LaunchArgs { remote_control: Some(true), ..args(None, None, &["-p", "hi"]) }).is_err());
+        assert!(check_args(AgentKind::ClaudeCode, &LaunchArgs { remote_control: Some(true), ..args(None, None, &["--resume", "abc"]) }).is_err());
 
         let g = Group { slug: "codex-cli".into(), ..group(&["gpt-5.6-mini", "gpt-5.6-sol", "gpt-6-astra"]) };
         let cat = catalog(&["codex/gpt-5.6-sol", "codex/gpt-5.6-mini"]);
@@ -1749,7 +1955,7 @@ exit @CODE@
         }
 
         fn launch_args(rest: &[&str]) -> LaunchArgs {
-            LaunchArgs { dry_run: false, chrome: false, remote_control: false, model: None, effort: None, args: rest.iter().map(OsString::from).collect() }
+            LaunchArgs { dry_run: false, chrome: None, remote_control: None, model: None, effort: None, args: rest.iter().map(OsString::from).collect() }
         }
 
         fn lines(path: &Path) -> Vec<String> {
@@ -1841,7 +2047,7 @@ exit @CODE@
                     *server.mcp_listing.lock().unwrap() =
                         Some((200, json!({ "account": { "id": "acc_1", "label": "me@example.com" }, "servers": [{ "id": "mcpsrv_a", "name": "Gmail" }] }).to_string()));
                 }
-                let args = LaunchArgs { chrome: true, ..launch_args(&["hi"]) };
+                let args = LaunchArgs { chrome: Some(true), ..launch_args(&["hi"]) };
                 assert_eq!(run(&sandbox.file, AgentKind::ClaudeCode, args).await.unwrap(), Exit::Code(0));
                 let argv = lines(&out.join("argv"));
                 assert_eq!((argv[0].as_str(), argv[2].as_str(), argv[4].as_str()), ("--mcp-config", "--settings", "hi"), "{argv:?}");

@@ -9,12 +9,14 @@ with the launch's key, and nothing is stored by the server beyond the live proce
 
 ## CLI
 
-- **Flag:** `--remote-control` on `agent launch claude-code` only. Codex is refused. A dry run
+- **Switch:** `--remote-control` on `agent launch claude-code` only, or the group's launch setting, on by default since CLI 2.15 ([cli.md](./cli.md) § Command surface, `agent config`); `--no-remote-control` turns it off for one run. Codex is refused. A dry run
   shows the planned relay session without connecting.
 - **PTY:** Claude Code runs under a pseudo-terminal the CLI owns. The local terminal receives
   the same raw bytes as before (raw mode, shortcuts, paste, resize, slash commands, permission
   dialogs), while the CLI also mirrors the screen and forwards queued web input. Closing the
   terminal ends the launch and revokes the key as before; there is no detached daemon.
+  Ctrl-Z suspends the launch as a whole: Claude Code puts the terminal back but has no shell
+  behind its PTY, so the CLI stops its own process group and wakes Claude Code on `fg`.
 - **Transcript:** the CLI tails Claude Code's session JSONL under
   `$CLAUDE_CONFIG_DIR/projects` (or `~/.claude/projects`) and sends new raw lines of the types
   the web page reads: `user`, `assistant`, `system`, `permission-mode` and `mode`. The rest

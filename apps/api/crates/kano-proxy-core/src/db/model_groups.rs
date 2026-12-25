@@ -24,6 +24,26 @@ pub struct ModelGroupRow {
     /// The group's MCP account (docs/mcp-connectors.md): one of the owner's `claude-code`
     /// rows, `None` for none. Ownership is checked on write and again on every read.
     pub mcp_account_id: Option<String>,
+    #[sqlx(flatten)]
+    pub launch: LaunchSettings,
+}
+
+/// What `kano-proxy agent launch claude-code` does without flags (docs/cli.md § Launch
+/// settings). The field names are the wire's; the columns carry a `launch_` prefix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::FromRow)]
+pub struct LaunchSettings {
+    #[sqlx(rename = "launch_chrome")]
+    pub chrome: bool,
+    #[sqlx(rename = "launch_remote_control")]
+    pub remote_control: bool,
+    /// Launched sessions keep a model and effort choice of their own.
+    #[sqlx(rename = "launch_separate_model")]
+    pub separate_model: bool,
+}
+
+impl LaunchSettings {
+    /// The columns' defaults (migration 0016).
+    pub const DEFAULT: Self = Self { chrome: true, remote_control: true, separate_model: false };
 }
 
 /// One callable model of a group — 1..20 per group, name unique within the group, each with
@@ -145,9 +165,9 @@ pub async fn insert_model_group(
     let id = new_id("mgrp");
     let ts = now_iso();
     let strategy = strategy.unwrap_or("ordered").to_string();
-    sqlx::query(
+    sqlx::query_as::<_, ModelGroupRow>(
         "INSERT INTO model_groups (id, user_id, name, slug, strategy, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $6)",
+         VALUES ($1, $2, $3, $4, $5, $6, $6) RETURNING *",
     )
     .bind(&id)
     .bind(user_id)
@@ -155,18 +175,8 @@ pub async fn insert_model_group(
     .bind(slug)
     .bind(&strategy)
     .bind(&ts)
-    .execute(db)
-    .await?;
-    Ok(ModelGroupRow {
-        id,
-        user_id: user_id.to_string(),
-        name: name.to_string(),
-        slug: slug.to_string(),
-        strategy,
-        created_at: ts.clone(),
-        updated_at: ts,
-        mcp_account_id: None,
-    })
+    .fetch_one(db)
+    .await
 }
 
 /// Sets or clears the group's MCP account. Callers validate the account first.
@@ -177,6 +187,21 @@ pub async fn set_group_mcp_account(db: &PgPool, id: &str, account_id: Option<&st
         .bind(id)
         .execute(db)
         .await?;
+    Ok(())
+}
+
+/// Replaces the group's launch settings.
+pub async fn set_group_launch(db: &PgPool, id: &str, launch: LaunchSettings) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE model_groups SET launch_chrome = $1, launch_remote_control = $2, launch_separate_model = $3, updated_at = $4 WHERE id = $5",
+    )
+    .bind(launch.chrome)
+    .bind(launch.remote_control)
+    .bind(launch.separate_model)
+    .bind(now_iso())
+    .bind(id)
+    .execute(db)
+    .await?;
     Ok(())
 }
 

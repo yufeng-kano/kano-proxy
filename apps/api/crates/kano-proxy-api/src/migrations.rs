@@ -43,7 +43,8 @@ mod tests {
     const DEPLOYED_SERVER: usize = 7;
     /// The (table, column) pairs the pending migrations add, which rows are compared without.
     /// Empty while nothing is pending.
-    const ADDED_COLUMNS: &[(&str, &str)] = &[];
+    const ADDED_COLUMNS: &[(&str, &str)] =
+        &[("model_groups", "launch_chrome"), ("model_groups", "launch_remote_control"), ("model_groups", "launch_separate_model")];
     /// Constraints the pending migrations add to existing tables, as `constraint_defs` prints
     /// them. Empty while nothing is pending.
     const ADDED_CONSTRAINTS: &[&str] = &[];
@@ -350,6 +351,9 @@ mod tests {
         let gw_candidates = resolve_candidates(&state, "member", "team-gw/claude-sonnet-4").await.expect("gw candidates").expect("gw resolves").candidates;
         assert_eq!(gw_candidates.len(), 1);
         assert_eq!(gw_candidates[0].account.request_body_json.as_deref(), Some(r#"{"prompt_cache_retention":"24h"}"#), "a lent custom endpoint carries the owner's custom request fields");
+        // 0016: an existing group launches Claude Code with Chrome and Remote Control on.
+        let group = kano_proxy_core::db::model_groups::get_model_group_by_id(&pool, "owner", "mgrp_1").await.expect("group read").expect("the group stays");
+        assert_eq!(group.launch, kano_proxy_core::db::model_groups::LaunchSettings::DEFAULT);
         // The owner names their own lent row as the group's MCP account.
         kano_proxy_core::db::model_groups::set_group_mcp_account(&pool, "mgrp_1", Some("acct_lent")).await.expect("mcp account");
         // 0014's launch keys stay launch keys; a setup key and a web key do not become one.
@@ -519,13 +523,19 @@ mod tests {
     const PUBLIC_RELEASE_CORE: usize = 12;
     /// What the core migrations after that release add to tables it already had: the
     /// (table, column) pairs, and the one constraint, as `constraint_defs` prints it.
-    const PUBLIC_UPGRADE_COLUMNS: &[(&str, &str)] = &[("api_keys", "launch"), ("model_groups", "mcp_account_id")];
+    const PUBLIC_UPGRADE_COLUMNS: &[(&str, &str)] = &[
+        ("api_keys", "launch"),
+        ("model_groups", "launch_chrome"),
+        ("model_groups", "launch_remote_control"),
+        ("model_groups", "launch_separate_model"),
+        ("model_groups", "mcp_account_id"),
+    ];
     const PUBLIC_UPGRADE_CONSTRAINT: &str =
         "model_groups model_groups_mcp_account_id_fkey FOREIGN KEY (mcp_account_id) REFERENCES upstream_accounts(id) ON DELETE SET NULL";
 
     /// An instance on that release, with users and their rows, updates to this build in one
     /// start: the pending core migrations and then the whole Teams and App connect history
-    /// apply, every existing row reads as before outside the two columns the core adds, the
+    /// apply, every existing row reads as before outside the columns the core adds, the
     /// only new tables are the core's connector record and this history's own, each empty, and
     /// a restart applies nothing. The existing rows then work with what was added.
     #[tokio::test]
@@ -555,7 +565,7 @@ mod tests {
         // The binary's order: the core history first, then this one.
         let core = migrate(&pool, CORE_MIGRATIONS_TABLE, CORE_MIGRATIONS).await.expect("core upgrade");
         assert_eq!(core, CORE_MIGRATIONS[PUBLIC_RELEASE_CORE..].iter().map(|m| m.name).collect::<Vec<_>>());
-        assert_eq!(core, ["0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug"]);
+        assert_eq!(core, ["0013_group_mcp_account", "0014_launch_keys_and_connector_use", "0015_opencode_go_slug", "0016_group_launch_settings"]);
         let server = migrate(&pool, SERVER_MIGRATIONS_TABLE, SERVER_MIGRATIONS).await.expect("first start of the second history");
         assert_eq!(server, SERVER_MIGRATIONS.iter().map(|m| m.name).collect::<Vec<_>>());
 

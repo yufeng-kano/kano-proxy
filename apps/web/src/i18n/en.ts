@@ -568,6 +568,11 @@ export const en = {
   "groups.dialog.slugPlaceholder": "my-tools",
   "groups.dialog.mcpLabel": "MCP account",
   "groups.dialog.mcpNone": "None",
+  // What `kano-proxy agent launch claude-code` turns on without flags.
+  "groups.dialog.launchLabel": "Launch with",
+  "groups.dialog.launchChrome": "Chrome",
+  "groups.dialog.launchRemoteControl": "Remote Control",
+  "groups.dialog.launchSeparateModel": "Separate model & effort",
   "groups.mcpAccount": "MCP: {account}",
   "groups.dialog.pickerLabel": "Pick targets",
   "groups.dialog.modelsLabel": "Group models",

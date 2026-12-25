@@ -110,9 +110,28 @@ Run `/skills` in the session to see them, under `claude.ai sync`. Claude Code do
 
 To start one session without them, run `CLAUDE_CODE_SYNC_SKILLS=0 kano-proxy agent launch claude-code`. To turn them off in every Claude Code session on the machine, set `"syncClaudeAiSkills": false` in `~/.claude/settings.json`.
 
+## Launch settings
+
+From CLI 2.15, `kano-proxy agent launch claude-code` turns on Chrome and Remote Control without flags. Three settings of the `claude-code` group decide it, for every machine on your account:
+
+- **Chrome**: as `--chrome`, below. Left out when Claude Code on the machine is not signed in to claude.ai. On by default.
+- **Remote Control**: as `--remote-control`, below. Left out when you resume a session. On by default.
+- **Separate model & effort**: what you pick with `/model` and `/effort` in a launched session no longer becomes the default of a plain `claude`, and the other way round. Off by default.
+
+Change them on [Groups](/app/groups), under **Launch with** in the `claude-code` group, or with the CLI:
+
+```console
+$ kano-proxy agent config claude-code
+$ kano-proxy agent config claude-code --chrome off --separate-model on
+```
+
+A machine can keep settings of its own: `--source local`. `--source server` goes back to the group's.
+
+For one session, `--no-chrome` and `--no-remote-control` turn them off. A `-p` run and a launch without a terminal, such as a script, use none of the three.
+
 ## Claude in Chrome
 
-Claude Code's own `--chrome` needs a session signed in to claude.ai, so it does nothing once the proxy's key is in place. The CLI (2.12 or later) can start Claude in Chrome beside the session instead:
+Claude Code's own `--chrome` needs a session signed in to claude.ai, so it does nothing once the proxy's key is in place. The CLI (2.12 or later) can start Claude in Chrome beside the session instead, by the setting above or for one session:
 
 ```console
 $ kano-proxy agent launch claude-code --chrome
@@ -137,13 +156,13 @@ Anthropic lists Chrome integration as unavailable when Claude Code uses an API k
 
 ## Remote Control
 
-Anthropic's Remote Control needs a claude.ai sign-in and a session pointed straight at `api.anthropic.com`, so it does not work with the proxy. Start a session with the CLI's own relay instead:
+Anthropic's Remote Control needs a claude.ai sign-in and a session pointed straight at `api.anthropic.com`, so it does not work with the proxy. Start a session with the CLI's own relay instead, by the setting above or for one session:
 
 ```console
 $ kano-proxy agent launch claude-code --remote-control
 ```
 
-The local terminal stays the normal Claude Code TUI. The web app's **Remote Control** page lists the live session, renders the conversation from Claude Code's session JSONL and sends prompts into the same terminal. Prompts wait until the terminal is at the normal empty prompt; permission dialogs appear on the page with Claude Code's own options, and one it cannot show that way is answered from the terminal mirror and its key buttons. Below the message box you can step through the permission modes, as Shift+Tab does, pick any model of the group, and see how much context the session uses. Claude Code saves a model you pick as its default for new sessions. The launch key stays on the machine. Closing the terminal ends the session and revokes the key like any `agent launch`; the server keeps nothing after the process ends.
+The local terminal stays the normal Claude Code TUI. The web app's **Remote Control** page lists the live session, renders the conversation from Claude Code's session JSONL and sends prompts into the same terminal. Prompts wait until the terminal is at the normal empty prompt; permission dialogs appear on the page with Claude Code's own options, and one it cannot show that way is answered from the terminal mirror and its key buttons. Below the message box you can step through the permission modes, as Shift+Tab does, pick any model of the group, and see how much context the session uses. Claude Code saves a model you pick as its default for new sessions, unless **Separate model & effort** is on. The launch key stays on the machine. Closing the terminal ends the session and revokes the key like any `agent launch`; the server keeps nothing after the process ends.
 
 ## claude.ai connectors
 
