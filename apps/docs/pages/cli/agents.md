@@ -71,7 +71,7 @@ kano-proxy agent launch codex
 
 `kano-proxy agent launch` starts the agent against your proxy for this one session and leaves its config files alone. `agent setup` is the permanent way: it changes the agent's config, so every later start goes through the proxy. `agent launch` writes nothing to the agent's config, and the next time you start the agent on its own it works as before. In order, it:
 
-1. Uses the agent's model group (`claude-code` or `codex-cli`) and changes nothing it already holds. Models of the agent's own provider that the group has no name for, such as ones your account gained since the group was written, are added under their own names, and the launch says which. If your account has no such group yet, it creates one with the defaults setup starts from and says so. Creating one needs a Claude model on your account for Claude Code, or a connected Codex (ChatGPT) account for the Codex CLI. Without one the command says which is missing and stops.
+1. Uses the agent's model group (`claude-code` or `codex-cli`). Models your account can still use keep their targets. Retired ones are removed, see [Retired models](#retired-models). Models of the agent's own provider that the group has no name for, such as ones your account gained since the group was written, are added under their own names, and the launch says which. If your account has no such group yet, it creates one with the defaults setup starts from and says so. Creating one needs a Claude model on your account for Claude Code, or a connected Codex (ChatGPT) account for the Codex CLI. Without one the command says which is missing and stops.
 2. Creates an API key for this session only, named `<agent>-launch@<device name>`, for example `claude-code-launch@my-mac`.
 3. Starts the agent in the current terminal and directory.
 4. When the agent exits, revokes the key and deletes the files it made for the session. It exits with the agent's exit code.
@@ -102,6 +102,17 @@ Put these before `--`:
 - `--effort <low|medium|high|xhigh>`, Codex only: the reasoning effort for this session. Without it Codex's own setting applies.
 
 For Claude Code, pass the model to Claude Code itself: `kano-proxy agent launch claude-code -- --model <name>`. For Codex, a `-c` or `-m` you pass after `--` wins over the launch's value for the same setting.
+
+### Retired models
+
+From CLI 2.14, `agent launch` and `agent setup` remove a model from the agent's group once the agent's own provider no longer lists it.
+
+- A name that is the retired model is removed even when it has other targets.
+- Under any other name, only the retired target is removed. The name goes too when that was its last target.
+- Targets on other providers are left alone.
+- Nothing is removed when the provider's list is empty or cannot be read.
+
+The command prints each removed name with the targets it had. To keep using those targets, add them under another name on the [Groups](/app/groups) page.
 
 ### What a launch refuses
 

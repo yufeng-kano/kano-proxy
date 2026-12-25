@@ -71,7 +71,7 @@ kano-proxy agent launch codex
 
 `kano-proxy agent launch` 只在這一次啟動 agent 時讓它走你的 proxy，不會動它的設定檔。`agent setup` 是長期的做法：它會修改 agent 的設定，之後每次啟動都會走 proxy。`agent launch` 不會在 agent 的設定裡寫入任何東西，下次你直接啟動 agent 時，一切跟原本一樣。它會依序：
 
-1. 使用 agent 的 model group（`claude-code` 或 `codex-cli`），group 裡原有的內容完全不動。agent 自己的供應商裡、group 還沒有名稱對應的模型（例如 group 寫好之後你的帳號才有的新模型），會以它自己的名稱加進去，並告訴你加了哪些。如果你的帳號還沒有這個 group，會用 setup 一開始的預設值建立一個，並告訴你。Claude Code 需要你的帳號有 Claude 模型，Codex CLI 需要已連接的 Codex（ChatGPT）帳號，才能建立。條件不符時，指令會說明缺少什麼並停止。
+1. 使用 agent 的 model group（`claude-code` 或 `codex-cli`）。帳號還能使用的模型會保留原本的目標，已下架的模型會移除，詳見[已下架的模型](#retired-models)。agent 自己的供應商裡、group 還沒有名稱對應的模型（例如 group 寫好之後你的帳號才有的新模型），會以它自己的名稱加進去，並告訴你加了哪些。如果你的帳號還沒有這個 group，會用 setup 一開始的預設值建立一個，並告訴你。Claude Code 需要你的帳號有 Claude 模型，Codex CLI 需要已連接的 Codex（ChatGPT）帳號，才能建立。條件不符時，指令會說明缺少什麼並停止。
 2. 建立一把只給這次使用的 API key，名稱是 `<agent>-launch@<裝置名稱>`，例如 `claude-code-launch@my-mac`。
 3. 在目前的終端機和目錄啟動 agent。
 4. agent 結束後撤銷這把 key，刪除這次產生的檔案，並以 agent 的結束代碼結束。
@@ -102,6 +102,17 @@ Claude Code 會透過 `--settings` 拿到 launch 自己的設定檔，優先順�
 - `--effort <low|medium|high|xhigh>`，僅限 Codex：這次使用的 reasoning effort。沒有指定時，沿用 Codex 自己的設定。
 
 Claude Code 的模型請直接交給 Claude Code：`kano-proxy agent launch claude-code -- --model <名稱>`。Codex 的話，你在 `--` 之後傳的 `-c` 或 `-m`，會蓋過 launch 對同一個設定給的值。
+
+### 已下架的模型 {#retired-models}
+
+從 CLI 2.14 起，agent 自己的供應商不再列出某個模型時，`agent launch` 和 `agent setup` 會把它從 agent 的 group 移除。
+
+- 名稱就是下架的模型時，即使還有其他目標，整個名稱都會移除。
+- 其他名稱只移除下架的那個目標。如果那是最後一個目標，名稱也會一起移除。
+- 其他供應商的目標不受影響。
+- 供應商的模型清單是空的或讀取失敗時，不會移除任何內容。
+
+指令會印出移除的名稱和它原本的目標。想繼續使用那些目標，可以到 [Groups](/zh-TW/app/groups) 頁用別的名稱加回去。
 
 ### launch 不接受的參數
 

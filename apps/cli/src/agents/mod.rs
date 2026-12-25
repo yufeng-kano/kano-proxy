@@ -282,6 +282,43 @@ pub fn group_models(provider: &str, ids: &[String], primary: &[(String, Vec<Stri
     out
 }
 
+/// Take the models retired from the agent's own provider out of the group; returns what was
+/// removed, as printed. A name that is itself the retired model goes whole, other targets
+/// included; under any other name only the retired target goes, and the name with its last
+/// one (docs/cli.md § Keys and groups "Retired models"). An empty list for the provider
+/// proves nothing, so nothing is removed then.
+pub fn remove_retired(kind: AgentKind, group: &mut Group, catalog: &[CatalogModel]) -> Vec<String> {
+    let provider = kind.provider();
+    let live = provider_ids(catalog, provider);
+    let mut removed = Vec::new();
+    if live.is_empty() {
+        return removed;
+    }
+    group.models.retain_mut(|model| {
+        let is_retired = |t: &GroupTarget| t.model.split_once('/').is_some_and(|(p, id)| p == provider && !live.iter().any(|l| l == id));
+        let (retired, kept): (Vec<GroupTarget>, Vec<GroupTarget>) = model.targets.iter().cloned().partition(is_retired);
+        if retired.is_empty() {
+            return true;
+        }
+        let own = format!("{provider}/{}", model.name);
+        if kept.is_empty() || retired.iter().any(|t| t.model == own) {
+            let targets: Vec<&str> = model.targets.iter().map(|t| t.model.as_str()).collect();
+            removed.push(format!("{} (→ {})", model.name, targets.join(", ")));
+            return false;
+        }
+        let targets: Vec<&str> = retired.iter().map(|t| t.model.as_str()).collect();
+        removed.push(format!("{} from {}", targets.join(", "), model.name));
+        model.targets = kept;
+        true
+    });
+    removed
+}
+
+/// The line `setup` and `launch` print for what `remove_retired` took out.
+pub fn retired_note(kind: AgentKind, removed: &[String]) -> Option<String> {
+    (!removed.is_empty()).then(|| format!("· retired from {}, removed from the group \"{}\": {}", kind.provider(), kind.group_slug(), removed.join("; ")))
+}
+
 /// A rerun keeps what the user did on the Groups page: targets they added to a computed name
 /// stay (after the computed ones), and models under other names stay too, within the cap
 /// (docs/cli.md § Keys and groups).
@@ -360,7 +397,9 @@ pub async fn cmd_setup(file: &StateFile, kind: AgentKind, args: SetupArgs) -> Re
     let path = kind.config_path();
     let current_doc = Doc::load(kind.doc_kind(), &path)?;
     let groups = api::list_groups(&base_url, &access).await?;
-    let existing: Option<&Group> = groups.iter().find(|g| g.slug == kind.group_slug());
+    let mut existing: Option<Group> = groups.into_iter().find(|g| g.slug == kind.group_slug());
+    let removed = existing.as_mut().map(|g| remove_retired(kind, g, &catalog)).unwrap_or_default();
+    let existing = existing.as_ref();
     let base_field = match kind {
         AgentKind::ClaudeCode => "env.ANTHROPIC_BASE_URL",
         AgentKind::Codex => "model_providers.kano.base_url",
@@ -372,13 +411,14 @@ pub async fn cmd_setup(file: &StateFile, kind: AgentKind, args: SetupArgs) -> Re
     let device_name = state.device_name.as_deref().unwrap_or("device");
 
     // The root page (or the flags) — nothing below this line runs until the user saved.
-    let plan = match kind {
+    let mut plan = match kind {
         AgentKind::ClaudeCode => {
             let aliases = claude_code::ClaudeAliases::load(&catalog);
             claude_code::plan_from(&base_url, &catalog, &claude_code::collect_picks(&base_url, &args, &catalog, &current, &aliases)?, &aliases)
         }
         AgentKind::Codex => codex::plan_from(&base_url, &catalog, &codex::collect_picks(&base_url, &args, &catalog, &current)?),
     };
+    plan.summary.extend(retired_note(kind, &removed));
     // What the group will hold after the merge — what is printed and what is sent.
     let models = merge_with_existing(plan.group_models.clone(), existing.map(|g| g.models.as_slice()).unwrap_or(&[]));
     let lines = review_lines(kind, &plan, &models, existing.is_some(), &current_doc, previous.as_ref(), device_name, &path);
@@ -1412,6 +1452,52 @@ mod tests {
         let t: Vec<String> = merged[0].targets.iter().map(|t| format!("{}:{}", t.model, t.account_id.as_deref().unwrap_or("-"))).collect();
         assert_eq!(t, ["claude-code/claude-opus-5:-", "claude-code/claude-opus-5:acc_1", "grok/grok-4.5:-"]);
         assert_eq!(merged[1].name, "my-alias");
+    }
+
+    #[test]
+    fn retired_models_leave_the_group_and_nothing_else_does() {
+        let model = |name: &str, targets: &[&str]| GroupModel {
+            name: name.into(),
+            targets: targets.iter().map(|t| GroupTarget { model: t.to_string(), account_id: None }).collect(),
+        };
+        let before = Group {
+            id: "mgrp_1".into(),
+            slug: "claude-code".into(),
+            models: vec![
+                model("claude-opus-5", &["claude-code/claude-opus-5", "claude-code/claude-opus-4-1"]),
+                model("claude-sonnet-4-5", &["claude-code/claude-sonnet-4-5", "codex/gpt"]),
+                model("claude-opus-4-1", &["codex/gpt", "claude-code/claude-opus-4-1"]),
+                model("my-alias", &["claude-code/claude-sonnet-4-5", "codex/gone"]),
+                model("old-alias", &["claude-code/claude-sonnet-4-5"]),
+                model("claude-haiku-3", &["codex/gone"]),
+            ],
+        };
+        let mut group = before.clone();
+        let removed = remove_retired(AgentKind::ClaudeCode, &mut group, &cat(&["claude-code/claude-opus-5", "codex/gpt"]));
+        assert_eq!(
+            group.models,
+            [
+                model("claude-opus-5", &["claude-code/claude-opus-5"]),
+                model("my-alias", &["codex/gone"]),
+                model("claude-haiku-3", &["codex/gone"]),
+            ],
+            "a retired name goes with its other targets; another provider's target is never judged"
+        );
+        assert_eq!(
+            removed,
+            [
+                "claude-code/claude-opus-4-1 from claude-opus-5",
+                "claude-sonnet-4-5 (→ claude-code/claude-sonnet-4-5, codex/gpt)",
+                "claude-opus-4-1 (→ codex/gpt, claude-code/claude-opus-4-1)",
+                "claude-code/claude-sonnet-4-5 from my-alias",
+                "old-alias (→ claude-code/claude-sonnet-4-5)",
+            ]
+        );
+
+        // No model of the provider listed (disconnected, or the read failed): nothing goes.
+        let mut group = before.clone();
+        assert!(remove_retired(AgentKind::ClaudeCode, &mut group, &cat(&["codex/gpt"])).is_empty());
+        assert_eq!(group.models, before.models);
     }
 
     #[test]

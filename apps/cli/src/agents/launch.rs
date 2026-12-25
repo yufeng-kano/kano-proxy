@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use super::doc::Doc;
-use super::{claude_code, codex, group_models, now_stamp, provider_ids, AgentKind, EFFORTS, KEY_PLACEHOLDER, MAX_GROUP_MODELS};
+use super::{claude_code, codex, group_models, now_stamp, provider_ids, remove_retired, retired_note, AgentKind, EFFORTS, KEY_PLACEHOLDER, MAX_GROUP_MODELS};
 use crate::api::{self, CatalogModel, Group, GroupModel, GroupTarget};
 use crate::state::StateFile;
 
@@ -162,9 +162,10 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
         if !args.dry_run {
             sweep(&dir, &base_url, &device_id, &access).await;
         }
-        // The group: what it already holds stays exactly as it is. Models the account
-        // gained since — which no name in the group serves yet — are added, each answering
-        // as itself; a group the account does not have is created with setup's defaults.
+        // The group: models retired from the agent's own provider are taken out, and what is
+        // left stays exactly as it is. Models the account gained since — which no name in the
+        // group serves yet — are added, each answering as itself; a group the account does not
+        // have is created with setup's defaults.
         let api::Catalog { models: catalog, providers } = api::list_models(&base_url, &access).await?;
         // Providers whose model list could not be read: an account exists (the list was
         // attempted), so a target of theirs missing from the catalog proves nothing.
@@ -173,17 +174,18 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
         let unread = providers.into_iter().find(|p| p.provider == kind.provider()).and_then(|p| p.error);
         let groups = api::list_groups(&base_url, &access).await?;
         let (group, pending) = match groups.into_iter().find(|g| g.slug == kind.group_slug()) {
-            Some(g) => {
+            Some(mut g) => {
+                let removed = remove_retired(kind, &mut g, &catalog);
                 let (new, left_out) = new_models(kind, &g, &catalog);
                 let names: Vec<String> = new.iter().map(|m| m.name.clone()).collect();
                 let mut models = g.models.clone();
                 models.extend(new);
-                if names.is_empty() {
+                if names.is_empty() && removed.is_empty() {
                     (g, PendingGroup::None { left_out })
                 } else {
                     (
                         Group { models, ..g.clone() },
-                        PendingGroup::Add { id: g.id.clone(), names, left_out, previous: g },
+                        PendingGroup::Update { id: g.id.clone(), names, removed, left_out, previous: g },
                     )
                 }
             }
@@ -198,13 +200,13 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
         let mut plan = Plan::new(kind, &base_url, &group, &catalog, &args)?;
         let (group, change) = match pending {
             PendingGroup::None { left_out } => (group, GroupChange::None { left_out }),
-            PendingGroup::Add { names, left_out, .. } if args.dry_run => (group, GroupChange::Added { names, left_out }),
-            PendingGroup::Add { id, names, left_out, previous } => {
+            PendingGroup::Update { names, removed, left_out, .. } if args.dry_run => (group, GroupChange::Updated { names, removed, left_out }),
+            PendingGroup::Update { id, names, removed, left_out, previous } => {
                 match api::update_group_models(&base_url, &access, &id, &group.models).await {
-                    Ok(updated) => (updated, GroupChange::Added { names, left_out }),
+                    Ok(updated) => (updated, GroupChange::Updated { names, removed, left_out }),
                     // Not worth failing a launch over when the group as it is still works.
                     Err(e) => {
-                        say(format_args!("· could not add {} to the group \"{}\" ({e:#}) — launching with the group as it is", names.join(", "), previous.slug));
+                        say(format_args!("· could not update the group \"{}\" ({e:#}) — launching with the group as it is", previous.slug));
                         check_group_ready(kind, &base_url, &previous, &catalog, &unread_providers)?;
                         plan = Plan::new(kind, &base_url, &previous, &catalog, &args)?;
                         (previous, GroupChange::None { left_out: Vec::new() })
@@ -240,13 +242,19 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
             group.slug,
             match &change {
                 GroupChange::Created => "would be created with these models:".to_string(),
-                GroupChange::Added { names, .. } => format!("what it holds is kept, and {} would be added (new on your account):", names.join(", ")),
+                GroupChange::Updated { names, .. } if names.is_empty() => "would be updated to:".to_string(),
+                GroupChange::Updated { names, .. } => format!("would be updated, with {} added (new on your account):", names.join(", ")),
                 GroupChange::None { .. } => "used as it is:".to_string(),
             }
         );
         for model in &group.models {
             let targets: Vec<&str> = model.targets.iter().map(|t| t.model.as_str()).collect();
             println!("  {:<32} → {}", model.name, targets.join(", "));
+        }
+        if let GroupChange::Updated { removed, .. } = &change {
+            if let Some(note) = retired_note(kind, removed) {
+                println!("{note}");
+            }
         }
         if let Some(note) = change.left_out_note(&group) {
             println!("{note}");
@@ -289,10 +297,15 @@ pub async fn run(file: &StateFile, kind: AgentKind, args: LaunchArgs) -> Result<
         group.models.len(),
         match &change {
             GroupChange::Created => " (created with the defaults; `kano-proxy agent setup` or the Groups page changes them)".to_string(),
-            GroupChange::Added { names, .. } => format!(" (added {}, new on your account)", names.join(", ")),
-            GroupChange::None { .. } => String::new(),
+            GroupChange::Updated { names, .. } if !names.is_empty() => format!(" (added {}, new on your account)", names.join(", ")),
+            GroupChange::Updated { .. } | GroupChange::None { .. } => String::new(),
         }
     ));
+    if let GroupChange::Updated { removed, .. } = &change {
+        if let Some(note) = retired_note(kind, removed) {
+            say(note);
+        }
+    }
     if let Some(note) = change.left_out_note(&group) {
         say(note);
     }
@@ -475,7 +488,8 @@ fn default_group_models(kind: AgentKind, base_url: &str, catalog: &[CatalogModel
 /// The write a launch's group needs, held until the preflight has passed.
 enum PendingGroup {
     None { left_out: Vec<String> },
-    Add { id: String, names: Vec<String>, left_out: Vec<String>, previous: Group },
+    /// `previous` is the group without its retired models and without the new ones.
+    Update { id: String, names: Vec<String>, removed: Vec<String>, left_out: Vec<String>, previous: Group },
     Create,
 }
 
@@ -529,8 +543,9 @@ fn connect_what(providers: &[&str]) -> String {
 /// What a launch did to the agent's group.
 enum GroupChange {
     Created,
-    /// Models new on the account were added; nothing the group held was touched.
-    Added { names: Vec<String>, left_out: Vec<String> },
+    /// Retired models were removed (`removed`, as printed) and models new on the account
+    /// added (`names`); nothing else the group held was touched.
+    Updated { names: Vec<String>, removed: Vec<String>, left_out: Vec<String> },
     None { left_out: Vec<String> },
 }
 
@@ -538,7 +553,7 @@ impl GroupChange {
     /// Models the account has that the group has no room for.
     fn left_out_note(&self, group: &Group) -> Option<String> {
         let left_out = match self {
-            GroupChange::Added { left_out, .. } | GroupChange::None { left_out } => left_out,
+            GroupChange::Updated { left_out, .. } | GroupChange::None { left_out } => left_out,
             GroupChange::Created => return None,
         };
         (!left_out.is_empty()).then(|| {
@@ -2330,6 +2345,51 @@ while [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
             let seen: Value = serde_json::from_str(&fs::read_to_string(out.join("settings.json")).unwrap()).unwrap();
             assert_eq!(seen["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"], "claude-opus-5-high");
             assert_eq!(count(&server.requests.lock().unwrap(), "POST", "/cli/v1/keys"), 1);
+        }
+
+        /// A model Anthropic retired must not stop the launch: its name leaves the group, other
+        /// targets included, the rest is kept as it is, and the agent starts.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_retired_model_is_removed_from_the_group_and_the_launch_goes_on() {
+            for dry_run in [false, true] {
+                let server = mock_server(true);
+                *server.groups_override.lock().unwrap() = Some(
+                    json!({ "groups": [{
+                        "id": "mgrp_1", "name": "Claude Code", "slug": "claude-code",
+                        "models": [
+                            { "name": "claude-opus-5", "targets": [{ "model": "grok/grok-4.5", "account_id": null }] },
+                            { "name": "claude-sonnet-5", "targets": [{ "model": "claude-code/claude-sonnet-5", "account_id": null }] },
+                            { "name": "claude-haiku-4-5", "targets": [{ "model": "claude-code/claude-haiku-4-5", "account_id": null }] },
+                            { "name": "claude-fable-5-1", "targets": [{ "model": "claude-code/claude-fable-5-1", "account_id": null }] },
+                            { "name": "claude-sonnet-4-5", "targets": [{ "model": "claude-code/claude-sonnet-4-5", "account_id": null }] },
+                            { "name": "claude-opus-4-1", "targets": [
+                                { "model": "claude-code/claude-opus-4-1", "account_id": null },
+                                { "model": "codex/gpt-5.6-sol", "account_id": null }
+                            ] }
+                        ]
+                    }] })
+                    .to_string(),
+                );
+                let sandbox = Sandbox::new(&server.base);
+                let _home = HomeGuard::set(&sandbox.dir);
+                let (bin, out) = stand_in(&sandbox, "claude", 0);
+                let _path = PathGuard::prepend(&bin);
+
+                let args = LaunchArgs { dry_run, ..launch_args(&[]) };
+                assert_eq!(run(&sandbox.file, AgentKind::ClaudeCode, args).await.unwrap(), Exit::Code(0));
+                assert_eq!(out.join("argv").exists(), !dry_run);
+                let seen = server.requests.lock().unwrap();
+                let puts: Vec<&String> = seen.iter().filter(|(m, _, _)| m == "PUT").map(|(_, _, body)| body).collect();
+                if dry_run {
+                    assert!(puts.is_empty(), "a dry run writes nothing: {puts:?}");
+                    continue;
+                }
+                assert_eq!(puts.len(), 1);
+                let sent: Value = serde_json::from_str(puts[0]).unwrap();
+                let names: Vec<&str> = sent["models"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+                assert_eq!(names, ["claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5", "claude-fable-5-1"]);
+                assert_eq!(sent["models"][0]["targets"][0]["model"], "grok/grok-4.5", "a live name keeps its targets");
+            }
         }
 
         /// The same preflight for Codex: a stale `codex-cli` group whose model only targets
