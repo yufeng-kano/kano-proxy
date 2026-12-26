@@ -83,7 +83,8 @@ const isEdit = computed(() => !!props.group)
  * replacing it — and take the control the user is holding down with them.
  */
 type TargetRow = ModelGroupTarget & { uid: number }
-type ModelRow = { uid: number; name: string; targets: TargetRow[] }
+/** `autoName` is the name a pick filled in, so undoing that pick can take it back. */
+type ModelRow = { uid: number; name: string; targets: TargetRow[]; autoName?: string }
 
 let nextUid = 0
 
@@ -264,6 +265,13 @@ const pickerAccounts = computed(() =>
   asBuiltin(providerFilter.value) ? accountsFor(providerFilter.value) : [],
 )
 
+/** Why a builtin offers no account choice yet: still loading, or the load failed. */
+const pickerAccountsNote = computed(() => {
+  const builtin = asBuiltin(providerFilter.value)
+  if (!builtin || accounts.byProvider[builtin].data) return null
+  return accounts.byProvider[builtin].error ? t("providers.error.load", { provider: t(PROVIDER_NAME_KEY[builtin]) }) : t("app.loading")
+})
+
 const trimmedQuery = computed(() => query.value.trim())
 
 /** The providers with anything in the catalog: the picker's provider choice. */
@@ -299,6 +307,13 @@ const pickerSections = computed(() => {
 
 /* --- Loading ------------------------------------------------------------- */
 
+// In setup, not on mount: the watcher on the open model's targets loads at once,
+// and the caches are read by user.
+const userId = user.value?.id ?? null
+accounts.setUserId(userId)
+customProviders.setUserId(userId)
+cli.setUserId(userId)
+
 const requestedProviders = new Set<ProviderId>()
 
 /**
@@ -314,10 +329,6 @@ function ensureAccounts(providerKey: string) {
 }
 
 onMounted(() => {
-  const uid = user.value?.id ?? null
-  accounts.setUserId(uid)
-  customProviders.setUserId(uid)
-  cli.setUserId(uid)
   void customProviders.load()
   void cli.load()
   // The MCP select lists the viewer's Claude Code accounts.
@@ -519,8 +530,10 @@ function indexOfPick(row: ModelRow, model: CatalogModel): number {
 function togglePick(row: ModelRow, model: CatalogModel) {
   error.value = null
   const index = indexOfPick(row, model)
+  const upstreamName = model.id.slice(model.id.indexOf("/") + 1)
   if (index !== -1) {
     row.targets.splice(index, 1)
+    if (row.name === row.autoName && row.name === upstreamName) row.name = ""
     return
   }
   if (row.targets.length >= MODEL_GROUP_TARGETS_MAX) {
@@ -529,7 +542,7 @@ function togglePick(row: ModelRow, model: CatalogModel) {
   }
   row.targets.push(toTargetRow(pickOf(model)))
   // Most names are the upstream's own, so an unnamed model takes the first pick's.
-  if (!row.name.trim()) row.name = model.id.slice(model.id.indexOf("/") + 1)
+  if (!row.name.trim()) row.name = row.autoName = upstreamName
 }
 
 /**
@@ -807,6 +820,7 @@ async function remove() {
               <option value="">{{ t("groups.dialog.allProviders") }}</option>
               <option v-for="p in catalogProviders" :key="p.id" :value="p.id">{{ p.label }}</option>
             </select>
+            <span v-if="pickerAccountsNote" class="filter-note" role="status">{{ pickerAccountsNote }}</span>
             <select
               v-if="pickerAccounts.length"
               v-model="accountFilter"
@@ -863,7 +877,6 @@ async function remove() {
                 :placeholder="t('groups.dialog.modelPlaceholder')"
                 :described-by="field.describedBy"
                 :invalid="field.invalid"
-                @enter="submit"
               />
             </FormField>
             <AppButton
@@ -1414,6 +1427,13 @@ async function remove() {
 
 .filter-search {
   flex: 1 1 100%;
+}
+
+.filter-note {
+  align-self: center;
+  flex: 1 1 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
 }
 
 .filters .select {

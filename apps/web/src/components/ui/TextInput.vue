@@ -21,7 +21,12 @@ withDefaults(
   { type: "text", rows: 4, autocomplete: "off" },
 )
 
-defineEmits<{ "update:modelValue": [string]; enter: [] }>()
+const emit = defineEmits<{ "update:modelValue": [string]; enter: [] }>()
+
+/** Enter that accepts an IME candidate is typing, not submitting. Safari ends the composition first and only keeps the 229. */
+function onEnter(event: KeyboardEvent) {
+  if (!event.isComposing && event.keyCode !== 229) emit("enter")
+}
 </script>
 
 <template>
@@ -53,7 +58,7 @@ defineEmits<{ "update:modelValue": [string]; enter: [] }>()
     :autocomplete="autocomplete"
     :inputmode="inputmode"
     @input="$emit('update:modelValue', ($event.target as HTMLInputElement).value)"
-    @keydown.enter="$emit('enter')"
+    @keydown.enter="onEnter"
   />
 </template>
 
