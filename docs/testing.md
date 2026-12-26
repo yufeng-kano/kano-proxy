@@ -14,16 +14,16 @@ Real upstream traffic is real money. **Never** debug, reproduce, bisect, or benc
 
 ## Commands
 
-The full check, run before every release and in CI (`ci.yml`, on every push to `main` and every PR):
+The full check, run before every release:
 
 ```bash
 cd apps/api  && cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings
-cd apps/web  && pnpm install && pnpm test && pnpm typecheck && pnpm build
+cd apps/web  && pnpm install && pnpm test && pnpm build
 cd apps/docs && pnpm install && pnpm build
 cd apps/cli  && cargo test
 ```
 
-CI also builds the web app a second time with the public site on, with placeholder operator values ([public-pages.md](./public-pages.md)), and runs two jobs that need its runners: `cli-targets` builds the CLI release binary for each of its five targets (macOS arm64 and x64, Linux musl arm64 and x64 through `cross`, Windows x64), and `images` builds the three deploy images (`deploy/api`, `deploy/web`, `deploy/caddy`), the web image once with the public site off and once on.
+`pnpm build` type-checks before it builds; `pnpm typecheck` does that part alone.
 
 Database-backed tests connect to the throwaway PostgreSQL at `KANO_TEST_DATABASE_URL` (default `postgres://postgres:test@127.0.0.1:55432/postgres`; CI starts one there) and give each test its own database. Both crates of `apps/api` do this with their own helper on the same variable:
 
@@ -36,7 +36,25 @@ The name carries its creation time, so each helper drops its own leftovers from 
 
 When the test database is unreachable, a database test prints `skipping: no test database at KANO_TEST_DATABASE_URL` and returns, which counts as a **pass**. A green run without a database proves nothing about storage, so check a run's output for that line before trusting it.
 
+**Speed.** Every database test creates a database and applies the migrations, so a throwaway server should not wait for the disk (`fsync`, `synchronous_commit` and `full_page_writes` off) or check passwords (`trust`). CI starts its PostgreSQL that way. `apps/api/Cargo.toml` also optimizes the few dependencies the tests spend their time in, even in a debug build.
+
 Every app carries its own manifest and lockfile, so each one installs where it lives; there is no repository-wide `pnpm test`.
+
+## CI
+
+Each app has its own workflow, which runs on a push to `main` or a PR only when the paths it covers change, or by hand (`workflow_dispatch`). A change that touches none of them, such as one to `docs/` alone, starts no CI.
+
+| Workflow | Runs when these change | What it does |
+|---|---|---|
+| `ci-api.yml` | `apps/api/` | `cargo test` and `clippy` for the workspace, with a PostgreSQL |
+| `ci-web.yml` | `apps/web/`, `apps/docs/`, `deploy/web/nginx.conf` (a web test reads it) | The web tests, the web build with the public site off and once more with it on ([public-pages.md](./public-pages.md)), the docs build |
+| `ci-cli.yml` | `apps/cli/` | `cargo test` on Linux, and a debug build for macOS arm64, Linux musl arm64 (through `cross`) and Windows x64 |
+| `ci-images.yml` | `deploy/`, `.dockerignore` | The three deploy images (`deploy/api`, `deploy/web`, `deploy/caddy`), the web image once with the public site off and once on |
+
+A workflow also runs when its own file changes. Two things are left to later steps on purpose:
+
+- **Images.** A change in an app that breaks only its image, such as a dependency that needs a system library the build image lacks, shows when the image is built for a deploy, before anything is replaced. Run `ci-images.yml` by hand for a change like that.
+- **CLI release targets.** macOS x64 and Linux musl x64, and the optimized release build of every target, are built only by `cli-release.yml` ([deployment.md](./deployment.md)).
 
 The CLI tunnel protocol ([cli.md](./cli.md)) is tested at protocol level: the multiplexer is driven with in-memory frames, an end-to-end test drives a real WebSocket client against the registry, and the CLI's protocol and state modules carry their own unit tests. A local LLM is free, but the suite still never assumes one is running.
 

@@ -1,0 +1,41 @@
+# Builds the deploy images when what defines them changes. The code inside them is built and
+# tested by the other CI workflows (docs/testing.md § CI). The web image is built twice, with
+# the opt-in public site off and on (docs/public-pages.md), because its Dockerfile treats the
+# two differently.
+
+name: CI Images
+
+on:
+  push:
+    branches: [main]
+    paths: ["deploy/**", ".dockerignore", ".github/workflows/ci-images.yml"]
+  pull_request:
+    paths: ["deploy/**", ".dockerignore", ".github/workflows/ci-images.yml"]
+  workflow_dispatch:
+
+# A newer push to a PR supersedes its older run. Runs on main are never cancelled.
+concurrency:
+  group: ci-images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    name: Deploy images
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -f deploy/api/Dockerfile -t kano-proxy-api:ci .
+      - run: docker build -f deploy/web/Dockerfile -t kano-proxy-web:ci .
+      - name: Web image with the public site on (placeholder operator values)
+        run: >-
+          docker build -f deploy/web/Dockerfile -t kano-proxy-web:ci-public-site
+          --build-arg PUBLIC_SITE=true
+          --build-arg "OPERATOR_BRAND=Example Operator"
+          --build-arg "OPERATOR_LEGAL_NAME=Example Operator Ltd"
+          --build-arg CONTACT_EMAIL=ops@example.test
+          .
+      - run: docker build -f deploy/caddy/Dockerfile -t kano-proxy-caddy:ci .

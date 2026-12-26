@@ -27,7 +27,7 @@ Multi-tenant **subscription account-pool** proxy: OpenAI-compatible and Anthropi
 | [project-structure.md](./project-structure.md) | Monorepo layout, module boundaries and who composes what |
 | [deployment.md](./deployment.md) | Running the stack: configuration, domains, the shared-host compose file, database and migrations, updating, CLI tunnels during a deploy, rollback, logs, security headers and releases |
 | [logging.md](./logging.md) | What is logged (no content), error codes, the retention sweep |
-| [testing.md](./testing.md) | Test strategy, cost-safety rules, commands, test databases, schema upgrade tests |
+| [testing.md](./testing.md) | Test strategy, cost-safety rules, commands, test databases, CI workflows and when each runs, schema upgrade tests |
 
 ## Stack (fixed)
 

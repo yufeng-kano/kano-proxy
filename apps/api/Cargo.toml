@@ -53,3 +53,29 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 [profile.release]
 strip = true
 lto = "thin"
+
+# The tests spend much of their time in these dependencies (large JSON bodies, token counting,
+# database traffic), so they are optimized even in a debug build. The workspace's own crates
+# stay unoptimized and quick to rebuild.
+[profile.dev.package.bytes]
+opt-level = 3
+[profile.dev.package.memchr]
+opt-level = 3
+[profile.dev.package.serde]
+opt-level = 3
+[profile.dev.package.serde_core]
+opt-level = 3
+[profile.dev.package.serde_json]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.sqlx-core]
+opt-level = 3
+[profile.dev.package.sqlx-postgres]
+opt-level = 3
+[profile.dev.package.tiktoken-rs]
+opt-level = 3
+[profile.dev.package.fancy-regex]
+opt-level = 3
+[profile.dev.package.regex-automata]
+opt-level = 3

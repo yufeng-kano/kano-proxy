@@ -259,4 +259,4 @@ On publish, `cli-release.yml`:
 
 The release notes on a `cli-v` Release are for CLI users on GitHub; the `/changelog` page skips `cli-v` tags entirely ([changelog.md](./changelog.md)).
 
-CI (`ci.yml`, on every push to `main` and every PR) compile-checks all five targets plus `cargo test`, so a PR cannot merge a CLI that does not build.
+CI (`ci-cli.yml`, on a push to `main` or a PR that changes `apps/cli/`) runs `cargo test` and builds the CLI on each operating system it ships for. It covers one architecture per system beyond the test job's Linux x64, so a failure specific to macOS x64 or Linux musl x64, or to the release profile, first shows in `cli-release.yml`'s `build` job ([testing.md](./testing.md) § CI).

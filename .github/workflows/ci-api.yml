@@ -1,0 +1,50 @@
+# Tests and lints for the server workspace. Each app has its own CI workflow that runs only when
+# that app changes (docs/testing.md § CI).
+
+name: CI API
+
+on:
+  push:
+    branches: [main]
+    paths: ["apps/api/**", ".github/workflows/ci-api.yml"]
+  pull_request:
+    paths: ["apps/api/**", ".github/workflows/ci-api.yml"]
+  workflow_dispatch:
+
+# A newer push to a PR supersedes its older run. Runs on main are never cancelled.
+concurrency:
+  group: ci-api-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: API cargo test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      # A throwaway database: no password check and no waiting for the disk, which is where
+      # most of the test time went.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_INITDB_ARGS: "-c fsync=off -c synchronous_commit=off -c full_page_writes=off"
+        ports: ["55432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 25
+    env:
+      KANO_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:55432/postgres
+      # Nothing here reads debug info, and leaving it out makes compiling and linking faster.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/api
+      - run: cargo test --workspace
+        working-directory: apps/api
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+        working-directory: apps/api
