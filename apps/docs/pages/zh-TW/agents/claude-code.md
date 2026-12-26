@@ -162,7 +162,7 @@ Anthropic 的 Remote Control 需要 claude.ai 登入，而且 session 要直接�
 $ kano-proxy agent launch claude-code --remote-control
 ```
 
-本機終端維持原本的 Claude Code TUI。網站的 **Remote Control** 頁面會列出執行中的 session，從 Claude Code 的 session JSONL 呈現對話，並把 prompt 送進同一個終端。prompt 會等終端停在一般空白輸入列才送出；權限確認會連同 Claude Code 自己的選項顯示在頁面上，直接點選即可；頁面無法列成選項的，再從終端鏡像和按鍵按鈕回答。輸入框下方可以切換權限模式（等同 Shift+Tab）、選擇群組裡的任一模型，並查看 session 用了多少 context。選過的模型會由 Claude Code 存成新 session 的預設值，開啟 **Separate model & effort** 時除外。launch key 留在本機。關掉終端會像一般 `agent launch` 一樣結束 session 並撤銷 key；程序結束後伺服器不保留任何內容。
+本機終端維持原本的 Claude Code TUI。網站的 **Remote Control** 頁面會列出執行中的 session，從 Claude Code 的 session JSONL 呈現對話，並把 prompt 送進同一個終端。prompt 會等終端停在一般空白輸入列才送出；權限確認會連同 Claude Code 自己的選項顯示在頁面上，直接點選即可；頁面無法列成選項的，再從終端鏡像和按鍵按鈕回答。輸入框下方可以切換權限模式（等同 Shift+Tab）、選擇群組裡的任一模型，並查看 session 用了多少 context。選過的模型會由 Claude Code 存成新 session 的預設值，開啟 **Separate model & effort** 時除外。用手機時 Enter 是換行，按送出鍵才會送出；斷線後回到頁面會自動重連，也可以按 **Reconnect**。launch key 留在本機。關掉終端會像一般 `agent launch` 一樣結束 session 並撤銷 key；程序結束後伺服器不保留任何內容。
 
 ## claude.ai connectors
 
