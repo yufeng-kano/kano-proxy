@@ -104,7 +104,7 @@ There is no `models_mode` on a CLI provider. The CLI owns the truth:
 - Report bounds mirror the custom manual-list rules: ≤ 100 entries, each trimmed to 1–128 chars, no whitespace (`/` allowed).
 - `model_filter_json`, when set (chosen in `kano-proxy tunnel add`'s picker), is an expose-**whitelist applied at read time** over the reported list — the report itself is always stored whole, so clearing the filter never loses data. Default is no filter: expose everything, follow the local server.
 - Catalog reads (`catalog/models.rs`) append one section per CLI provider straight from the stored report — no fetch, no cache, no fabrication. An offline agent keeps showing its last real report with its timestamp; an agent that has never connected shows an empty section.
-- CLI slugs count as **live providers** everywhere custom slugs do: the usage summary's live-provider scoping, the Logs filter, and the Groups picker tabs.
+- CLI slugs count as **live providers** everywhere custom slugs do: the usage summary's live-provider scoping, the Logs filter, and the Groups target picker.
 
 ## Failover semantics — the tri-state guard
 

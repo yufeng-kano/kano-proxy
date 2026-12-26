@@ -45,7 +45,7 @@ The right side shows the selected group:
 - **The models table.** One row per model name.
   - **Model** is the name a client sends as `model`. Click it to copy.
   - **Route · failover order** shows the targets left to right, tried in that order. Each target shows its `provider/model` id and, under it, the account it uses.
-  - A target tied to an account uses only that account, and is skipped when that account cannot take the request. A target marked **Any account** uses the provider's whole pool in its own order. Targets you add on this page are always tied to an account. Targets the [CLI](/cli/agents) creates use **Any account**.
+  - A target tied to an account uses only that account, and is skipped when that account cannot take the request. A target marked **Any account** uses the provider's whole pool in its own order. New targets start on **Any account** unless you choose one, and so do the targets the [CLI](/cli/agents) creates.
 
 The table also shows where the next request would go:
 
@@ -61,15 +61,12 @@ This view reads the same stored state the proxy uses to route, so it matches wha
 ### Create a group
 
 1. Open the **Groups** menu on the page title and choose **Create group**. While you have no groups, **Create group** is also in the middle of the page.
-2. In the first column, enter a **Name**. It is a label for you; clients never send it.
+2. Under **General**, enter a **Name**. It is a label for you; clients never send it.
 3. Enter the **Endpoint slug**: lowercase letters, digits and hyphens, 2 to 32 characters. The two base URLs it produces appear below it.
-4. In the third column, under **Group models**, type a **New model name** and choose **Add model**. Use the exact name your client sends. Names can contain `/` but no spaces.
-5. In the middle column, **Pick targets**:
-   1. Choose a provider tab across the top.
-   2. Choose an account in the list on the left. Its models appear.
-   3. Click a model. It is added as a target of the selected model name, tied to that account.
-6. Repeat the last step to add fallback targets. To add the same model on a second account, pick the other account and click the same model.
-7. Use **Move up** and **Move down** on a target to change its position. The first target is tried first.
+4. Choose the plus icon beside **Models** (**Add model**). Enter the **Model name** exactly as your client sends it. Names can contain `/` but no spaces. If you leave it empty, the first target you add fills it in.
+5. Choose **Add target** and press a model to add it. Press it again to take it out. Search, or choose a provider to narrow the list. After you choose a provider with an account pool, you can also choose one account; otherwise the target uses **Any account**.
+6. Add more targets as fallbacks, then go back. To use the same model on a second account, choose the other account and press the same model.
+7. Use the arrows on a target to change its position. The first target is tried first.
 8. Choose **Create group**.
 
 A group needs at least one model, and every model needs at least one target. Limits: 50 groups, 20 models per group, 20 targets per model.
@@ -88,9 +85,11 @@ The [CLI](/cli/agents) creates groups this way for Claude Code and Codex CLI, na
 ### Change targets or names
 
 1. Select the group and choose **Edit**.
-2. Click a model name in the third column to select it. New picks go to the selected name.
-3. Rename a model by editing its name field, remove one with **Remove model**, and reorder or remove targets on each target row.
+2. Choose a model in the list. On a narrow screen it opens over the list, and the back arrow returns.
+3. Edit **Model name** to rename it, or choose **Remove model**. On each target you can change its account, move it up or down, or remove it. **Add target** adds more.
 4. Choose **Save changes**.
+
+The group's name, slug and other settings are under **General**.
 
 Changing the slug moves the group's URLs immediately. The old URLs stop working, so update every client that uses them.
 
