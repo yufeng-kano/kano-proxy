@@ -842,6 +842,7 @@ export const en = {
   "remote.dialog.clipped": "The request is longer than the terminal screen. Read it in full on the host machine before you allow it.",
   "remote.truncated": "Earlier messages are omitted",
   "remote.offline": "This session is offline",
+  "remote.reconnect": "Reconnect",
   "remote.interrupted": "Interrupted",
   "remote.you": "You",
   "remote.thinking": "Thinking",

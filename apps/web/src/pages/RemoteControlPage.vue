@@ -12,6 +12,7 @@ import ContextUsage from "@/components/remote/ContextUsage.vue"
 import DialogCard from "@/components/remote/DialogCard.vue"
 import MarkdownText from "@/components/remote/MarkdownText.vue"
 import SessionStatus from "@/components/remote/SessionStatus.vue"
+import AppButton from "@/components/ui/AppButton.vue"
 import Banner from "@/components/ui/Banner.vue"
 import EmptyState from "@/components/ui/EmptyState.vue"
 import ListPicker from "@/components/ui/ListPicker.vue"
@@ -76,6 +77,9 @@ const listOpen = ref(false)
 const listEl = ref<HTMLElement | null>(null)
 const listButton = ref<HTMLElement | null>(null)
 
+/** The part of the window an on-screen keyboard leaves visible; null while there is none. */
+const keyboardView = ref<{ "--view-top": string; "--view-height": string } | null>(null)
+
 let ws: WebSocket | null = null
 let reconnectTimer: number | undefined
 let reconnectAttempts = 0
@@ -136,8 +140,7 @@ async function loadSessions(): Promise<void> {
       selectSession(answer.sessions[0].id)
     } else if (selectedId.value && !ws) {
       // Still live, but the socket gave up or is waiting to retry.
-      reconnectAttempts = 0
-      connect()
+      reconnect()
     }
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause)
@@ -234,8 +237,7 @@ function connect(): void {
         terminal.value = frame.terminal ?? ""
         dialog.value = parseDialog(frame.dialog)
         offline.value = false
-        nearBottom.value = true
-        scrollToBottom()
+        if (nearBottom.value) scrollToBottom()
         break
       }
       case "line":
@@ -295,9 +297,28 @@ function selectSession(id: string | null): void {
   error.value = null
   terminalOpen.value = false
   terminalAutoOpened = false
+  nearBottom.value = true
   reconnectAttempts = 0
   closeSocket()
   if (id) connect()
+}
+
+function reconnect(): void {
+  reconnectAttempts = 0
+  connect()
+}
+
+/** A phone closes the sockets of a page in the background, and the retries may have run out there. */
+function onVisibilityChange(): void {
+  if (document.visibilityState === "visible" && selectedId.value && !ws) reconnect()
+}
+
+/** The keyboard shrinks only the visual viewport. Pinch zoom does too, hence the scale. */
+function onViewportResize(): void {
+  const view = window.visualViewport
+  if (!view) return
+  const covered = document.documentElement.clientHeight - view.height * view.scale
+  keyboardView.value = covered > 120 ? { "--view-top": `${view.offsetTop}px`, "--view-height": `${view.height}px` } : null
 }
 
 function send(frame: object): boolean {
@@ -325,6 +346,8 @@ function sendKey(key: string): void {
 
 /** Safari ends a composition before its Enter keydown arrives; keyCode 229 still marks it. */
 function onComposerKeydown(event: KeyboardEvent): void {
+  // An on-screen keyboard has no Shift+Enter, so its Enter is the only way to add a line.
+  if (keyboardView.value) return
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault()
     sendPrompt()
@@ -379,6 +402,8 @@ function timeLabel(ms: number): string {
 // A dialog the page cannot offer as rows is answered in the terminal, so it brings that up.
 // A moment's grace: a dialog is first seen half drawn.
 const needsTerminal = computed(() => statusValue.value === "attention" && dialog.value === null)
+/** Nothing but an answer gets through now, so a phone gives the composer's room to it. */
+const answering = computed(() => dialog.value !== null || (needsTerminal.value && terminalOpen.value))
 let terminalTimer: number | undefined
 watch([selectedId, needsTerminal], () => {
   window.clearTimeout(terminalTimer)
@@ -423,18 +448,24 @@ watch(timelineEl, (el, previous) => {
 
 onMounted(() => {
   void loadSessions()
+  document.addEventListener("visibilitychange", onVisibilityChange)
+  window.visualViewport?.addEventListener("resize", onViewportResize)
+  window.visualViewport?.addEventListener("scroll", onViewportResize)
 })
 
 onBeforeUnmount(() => {
   disposed = true
   window.clearTimeout(terminalTimer)
   resizeObserver.disconnect()
+  document.removeEventListener("visibilitychange", onVisibilityChange)
+  window.visualViewport?.removeEventListener("resize", onViewportResize)
+  window.visualViewport?.removeEventListener("scroll", onViewportResize)
   closeSocket()
 })
 </script>
 
 <template>
-  <div class="remote-page" :class="{ 'list-open': listOpen || !selectedId }">
+  <div class="remote-page" :class="{ 'list-open': listOpen || !selectedId, keyboard: keyboardView }" :style="keyboardView ?? undefined">
     <aside class="rail" :aria-label="t('remote.sessions')">
       <PageHeader :title="t('nav.remoteControl')" :refreshing="loading" @refresh="refresh" />
       <label v-if="sessions.length > 0" class="search">
@@ -471,6 +502,17 @@ onBeforeUnmount(() => {
           </button>
           <h2 class="bar-title">{{ active?.title }}</h2>
           <span class="bar-cwd" :title="active?.cwd">{{ active?.cwd }}</span>
+          <button
+            type="button"
+            class="icon-button terminal-button"
+            :aria-label="terminalOpen ? t('remote.terminalHide') : t('remote.terminalShow')"
+            :title="terminalOpen ? t('remote.terminalHide') : t('remote.terminalShow')"
+            :aria-expanded="terminalOpen"
+            aria-controls="remote-terminal"
+            @click="toggleTerminal"
+          >
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4l4 4-4 4M8.5 12H13" /></svg>
+          </button>
         </header>
 
         <div class="timeline-frame">
@@ -515,8 +557,11 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div class="dock">
-          <p v-if="offline" class="offline" role="status">{{ t("remote.offline") }}</p>
+        <div class="dock" :class="{ answering }">
+          <p v-if="offline" class="offline-line">
+            <span role="status">{{ t("remote.offline") }}</span>
+            <AppButton variant="ghost" size="sm" @click="reconnect">{{ t("remote.reconnect") }}</AppButton>
+          </p>
 
           <section v-if="terminalOpen" id="remote-terminal" class="terminal" :aria-label="t('remote.terminal')">
             <div class="terminal-head">
@@ -552,17 +597,6 @@ onBeforeUnmount(() => {
           />
 
           <form class="composer" :class="{ disabled: !socketOpen }" @submit.prevent="sendPrompt">
-            <button
-              type="button"
-              class="icon-button"
-              :aria-label="terminalOpen ? t('remote.terminalHide') : t('remote.terminalShow')"
-              :title="terminalOpen ? t('remote.terminalHide') : t('remote.terminalShow')"
-              :aria-expanded="terminalOpen"
-              aria-controls="remote-terminal"
-              @click="toggleTerminal"
-            >
-              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4l4 4-4 4M8.5 12H13" /></svg>
-            </button>
             <textarea
               ref="inputEl"
               v-model="draft"
@@ -643,6 +677,14 @@ onBeforeUnmount(() => {
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
   height: calc(100dvh - var(--page-chrome, 0px));
   margin: calc(var(--page-top) * -1) calc(var(--page-gutter) * -1) calc(var(--page-bottom) * -1);
+}
+
+/* An on-screen keyboard covers the window instead of resizing it, and focusing the composer
+   scrolls the window under it, so the page takes what is left and follows that scroll. */
+.remote-page.keyboard {
+  position: relative;
+  top: var(--view-top);
+  height: calc(var(--view-height) - var(--page-chrome, 0px));
 }
 
 .icon {
@@ -852,6 +894,11 @@ onBeforeUnmount(() => {
   font-size: var(--text-xs);
 }
 
+.terminal-button {
+  margin-right: calc(var(--space-2) * -1);
+  margin-left: auto;
+}
+
 .timeline-frame {
   position: relative;
   flex: 1;
@@ -1015,11 +1062,14 @@ details[open] > summary > .chevron {
   padding: 0 var(--space-5) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
 }
 
-.offline {
+.offline-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
   margin: 0;
   color: var(--muted);
   font-size: var(--text-sm);
-  text-align: center;
 }
 
 .composer {
@@ -1236,6 +1286,60 @@ details[open] > summary > .chevron {
 
   .list-button {
     display: grid;
+  }
+
+  /* An open conversation is the whole screen; the list keeps the shell's bar and its menu. */
+  :global(.shell:has(.remote-page:not(.list-open)) .mobile-bar) {
+    display: none;
+  }
+
+  :global(#content:has(.remote-page:not(.list-open)) > .content-inner) {
+    --page-chrome: 0px;
+  }
+
+  .bar {
+    gap: var(--space-1);
+  }
+
+  .bar-title {
+    flex-shrink: 1;
+    max-width: none;
+    font-size: var(--text-base);
+  }
+
+  .bar-cwd,
+  .answering > .composer,
+  .answering > .status-line,
+  .keyboard .status-line {
+    display: none;
+  }
+
+  .status-line {
+    gap: 0 var(--space-1);
+  }
+
+  /* A long model name is cut to stay on the row; only a row too full for that wraps. */
+  .tools {
+    flex: 1 1 140px;
+    justify-content: flex-end;
+  }
+
+  /* The composer or the offline line already says these; the glyph is enough. */
+  .status-line > :is(.ready, .working, .offline) :deep(span:last-child) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .terminal-keys {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+  }
+
+  .keyboard .dock {
+    padding-bottom: var(--space-2);
   }
 }
 

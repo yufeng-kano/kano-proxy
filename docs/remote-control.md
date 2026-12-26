@@ -81,13 +81,16 @@ unbounded. Nothing content-shaped is logged at either end.
 
 A top-level **Remote Control** destination (`/remote-control`) follows Claude Desktop's
 conversation layout in the app's own colors: a searchable list of the caller's live sessions at the left, the selected
-conversation in a centered column, and a composer docked under it. Below 860px the list and
-the conversation take turns in one column.
+conversation in a centered column, and a composer docked under it. The bar above the
+conversation holds the title, the working directory and the Terminal button. Below 860px the
+list and the conversation take turns in one column (§ On a phone).
 
 - **Transcript:** answers are plain Markdown prose, user messages a soft tinted block, and each
   run of thinking, tool calls and results folds into one line ("Ran 2 commands") that expands
   to every step's input and output. An interrupted request is a divider.
 - **Composer:** Enter sends, Shift+Enter adds a line; it is disabled while the socket is down.
+  While an on-screen keyboard is up, which has no Shift+Enter, Enter adds a line and only the Send
+  button sends; a hardware keyboard on the same device keeps Enter to send.
   An Interrupt button (`Ctrl-C`) shows while Claude Code works.
 - **Dialog card:** an open dialog shows above the composer with its options as rows. A click, or
   the option's number while the focus is in the card, answers it. The rows lock until the relay
@@ -105,6 +108,22 @@ the conversation take turns in one column.
   closed by default. A dialog that cannot be shown as rows opens it, and it closes again with the
   dialog unless the user opened it.
 
+### On a phone
+
+Below 860px an open conversation is the whole screen, as in the Claude app:
+
+- **One bar:** the shell's own bar is hidden while a conversation is open, and the conversation's
+  bar is back, title and Terminal. Back leads to the list, where the shell's bar and menu are.
+- **One status row:** status glyph, mode, queued prompts, model, context. The status word shows only
+  where nothing else on screen says it (waiting, starting, local input in progress, or a request
+  whose terminal the user closed).
+- **An answer replaces the composer:** while a dialog card, or the terminal opened for one, is up,
+  the composer and the status row are hidden, because a prompt could only queue behind it. The
+  draft is kept.
+- **On-screen keyboard:** it covers the page instead of resizing it, so the page follows
+  `visualViewport` while the keyboard is up: the bar stays at the top, the composer sits on the
+  keyboard, and the status row is hidden.
+
 ### Context usage
 
 The gauge at the right of the line opens a panel. All counts are `message.usage` fields of the
@@ -121,8 +140,10 @@ session file; subagent entries are skipped.
 - Claude Code's `/context` categories (system prompt, tools, memory files) are not in the session
   file, so the panel does not show them.
 
-When the CLI socket drops the page marks the session offline and retries; Refresh reconnects a
-session that is still live and drops one that is gone.
+When the socket drops the page marks the session offline and retries six times. **Reconnect** in
+the offline line starts over, and so does coming back to the tab, because a phone closes the socket
+of a page in the background. A reconnect keeps the reader's place unless it was at the end. Refresh
+also drops a session that is gone.
 
 Chrome extension dialogs raised on the host machine's Chrome do not appear in the web page;
 Claude Code's own terminal permission dialogs do.
