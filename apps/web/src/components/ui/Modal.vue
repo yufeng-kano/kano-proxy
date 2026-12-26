@@ -17,12 +17,7 @@ import { getScrollRegion } from "@/services/scrollRegion"
 const props = withDefaults(
   defineProps<{
     title: string
-    /**
-     * `sm`/`md`/`lg` are fixed maximum widths. `wide` is the one relative size:
-     * a dialog whose content is a multi-column workspace rather than a form,
-     * sized to the viewport (docs/admin-ui.md § Groups page).
-     */
-    size?: "sm" | "md" | "lg" | "wide"
+    size?: "sm" | "md" | "lg"
     /**
      * A confirmation (`ConfirmDialog`): `role="alertdialog"` described by the
      * body, and focus opens on the footer's first button — Cancel — not the
@@ -31,7 +26,7 @@ const props = withDefaults(
     alert?: boolean
     /**
      * No body padding and no body scroll: the content lays itself out edge to
-     * edge and scrolls its own regions (the Settings dialog's list and pane).
+     * edge and scrolls its own regions (the Settings and group dialogs' list and pane).
      */
     flush?: boolean
   }>(),
@@ -223,28 +218,6 @@ onBeforeUnmount(() => {
   max-width: 880px;
 }
 
-/*
- * ~7/8 of the viewport, for a dialog that is a workspace: several columns side
- * by side rather than one column of fields. The Groups dialog (docs/admin-ui.md
- * § Groups page) is the one, and its third column holds model names *and*
- * their target lists.
- *
- * The floor matters as much as the ceiling. Below it, 88vw would hand a
- * multi-column layout less width than its columns need, so the panel instead
- * takes everything the overlay offers — `width: 100%` and the overlay's own
- * padding still cap it, which is what keeps the margins intact on a small
- * desktop. The ceiling stops it from stretching to an unreadable slab on an
- * ultrawide display.
- */
-.panel.wide {
-  max-width: min(1600px, max(88vw, 980px));
-  /* A workspace dialog uses the viewport's height too: the 760px cap that
-     suits a form would strand a third of a desktop screen as empty overlay
-     (rejected 2026-08-13). The content inside sizes itself to the viewport,
-     so the panel needs the room the fixed cap withheld. */
-  max-height: calc(100dvh - var(--space-10));
-}
-
 .panel-head {
   display: flex;
   align-items: center;
@@ -342,8 +315,7 @@ onBeforeUnmount(() => {
   .panel,
   .panel.sm,
   .panel.md,
-  .panel.lg,
-  .panel.wide {
+  .panel.lg {
     max-width: none;
     /* `dvh`, not `vh`: the dynamic viewport shrinks when the on-screen
        keyboard opens, so a focused field stays above it instead of being

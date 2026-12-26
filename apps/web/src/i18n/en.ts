@@ -558,9 +558,12 @@ export const en = {
   "groups.deleteAction": "Delete",
   "groups.dialog.editTitle": "Edit group",
   "groups.dialog.save": "Save changes",
-  // The three column heads. Nouns, not verbs: they name what each side holds,
-  // and they sit on one row, so they are read together.
-  "groups.dialog.identityLabel": "Group",
+  // The dialog's list: General, then the group's models. "Needs attention" is
+  // the row's warning dot, spelled out for screen readers.
+  "groups.dialog.sectionsLabel": "Group sections",
+  "groups.dialog.generalLabel": "General",
+  "groups.dialog.needsAttention": "Needs attention",
+  "groups.dialog.back": "Back",
   "groups.dialog.nameLabel": "Name",
   "groups.dialog.namePlaceholder": "Claude Code setup",
   // The endpoint identity: the slug is the URL, and the preview below shows it live.
@@ -574,23 +577,21 @@ export const en = {
   "groups.dialog.launchRemoteControl": "Remote Control",
   "groups.dialog.launchSeparateModel": "Separate model & effort",
   "groups.mcpAccount": "MCP: {account}",
-  "groups.dialog.pickerLabel": "Pick targets",
-  "groups.dialog.modelsLabel": "Group models",
-  "groups.dialog.modelField": "New model name",
+  "groups.dialog.pickerLabel": "Add targets",
+  "groups.dialog.modelsLabel": "Models",
+  "groups.dialog.modelField": "Model name",
   "groups.dialog.modelPlaceholder": "gpt-4o",
   "groups.dialog.addModel": "Add model",
-  "groups.dialog.addModelNamed": "Add model {name}",
-  "groups.dialog.removeModel": "Remove model {name}",
-  "groups.dialog.selectModel": "Edit targets of {name}",
-  "groups.dialog.modelNameLabel": "Model name {name}",
+  "groups.dialog.newModel": "New model",
+  "groups.dialog.removeModel": "Remove model",
+  "groups.dialog.removeModelNamed": "Remove model {name}",
+  "groups.dialog.targetsLabel": "Targets",
+  "groups.dialog.addTarget": "Add target",
   "groups.dialog.targetsEmpty": "No targets",
   // The account dimension. "Any account" is the unpinned state — the
   // provider's whole pool in its own order, rows shared with the viewer
-  // included — and it reads the same on the list page and here. The hint sits
-  // under it in the picker's account rail and counts the rows it stands for.
+  // included — and it reads the same on the list page and here.
   "groups.account.any": "Any account",
-  "groups.account.anyHint_one": "Pool order · {count} account",
-  "groups.account.anyHint_other": "Pool order · {count} accounts",
   "groups.account.missing": "Account unavailable",
   "groups.account.skipped": "Skipped until it is available again or you pick another account",
   // --- Where the next request goes. "Current" marks the target the group
@@ -604,17 +605,12 @@ export const en = {
   "groups.route.unresolved": "This model can't be reached anymore",
   "groups.route.noAccount": "No account can take this",
   "groups.dialog.accountLabel": "Account for {target}",
-  // --- Picker: providers across the top, accounts down the side, models in
-  // the middle. Each label names the region it heads, so the three read as one
-  // path rather than three unrelated lists.
-  "groups.dialog.providersLabel": "Providers",
-  "groups.dialog.accountsLabel": "Accounts",
-  "groups.dialog.accountsEmpty": "No accounts",
-  "groups.dialog.railEmpty.title": "No accounts here",
+  // --- Picker: a search, a provider choice and an account choice over one list.
+  "groups.dialog.providerLabel": "Provider",
+  "groups.dialog.allProviders": "All providers",
+  "groups.dialog.accountFilterLabel": "Account",
   "groups.dialog.searchPlaceholder": "Search models",
-  "groups.dialog.modelsEmpty": "This account lists no models.",
-  "groups.dialog.addModelOn": "Add {model} on {account}",
-  "groups.dialog.added": "Added",
+  "groups.dialog.catalogEmpty": "No models",
   "groups.dialog.noMatches": "No models match \"{query}\"",
   "groups.dialog.moveUp": "Move {target} up",
   "groups.dialog.moveDown": "Move {target} down",
@@ -632,14 +628,9 @@ export const en = {
   "groups.error.modelNameLength": "A model name can be at most {max} characters",
   "groups.error.modelNameWhitespace": "A model name can't contain spaces",
   "groups.error.modelNameDuplicate": "{name} is already a model of this group",
+  "groups.error.modelsMin": "Add at least one model",
   "groups.error.modelsMax": "A group holds at most {max} models",
   "groups.error.modelNeedsTargets": "Every model needs at least one target",
-  "groups.error.noActiveModel": "Add a model first — targets belong to a model",
-  "groups.error.targetFormat": "Use a full model id in the form {example}",
-  // A target may appear twice as long as the two entries use different
-  // accounts, so the message says how to make the second one legal.
-  "groups.error.targetDuplicate":
-    "That model is already a target here on this account. Pick another account to add it again.",
   "groups.error.targetsMax": "A model holds at most {max} targets",
   "groups.error.save": "Couldn't save the group",
   "groups.error.delete": "Couldn't delete the group",
