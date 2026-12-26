@@ -1,0 +1,54 @@
+# Tests and builds for the web app and the docs site. The web app is built twice: as every
+# instance gets it (public site off) and with the opt-in public site on (docs/public-pages.md),
+# so neither path can rot. `pnpm build` type-checks first. The web tests read
+# deploy/web/nginx.conf. Each app has its own CI workflow (docs/testing.md § CI).
+
+name: CI Web
+
+on:
+  push:
+    branches: [main]
+    paths: ["apps/web/**", "apps/docs/**", "deploy/web/nginx.conf", ".github/workflows/ci-web.yml"]
+  pull_request:
+    paths: ["apps/web/**", "apps/docs/**", "deploy/web/nginx.conf", ".github/workflows/ci-web.yml"]
+  workflow_dispatch:
+
+# A newer push to a PR supersedes its older run. Runs on main are never cancelled.
+concurrency:
+  group: ci-web-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Web app and docs site
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.12.4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+        working-directory: apps/web
+      - run: pnpm test
+        working-directory: apps/web
+      - run: pnpm build
+        working-directory: apps/web
+      - name: Build with the public site on (placeholder operator values)
+        run: pnpm exec vite build
+        working-directory: apps/web
+        env:
+          VITE_PUBLIC_SITE: "true"
+          VITE_OPERATOR_BRAND: Example Operator
+          VITE_OPERATOR_LEGAL_NAME: Example Operator Ltd
+          VITE_CONTACT_EMAIL: ops@example.test
+      - run: pnpm install --frozen-lockfile
+        working-directory: apps/docs
+      - run: pnpm build
+        working-directory: apps/docs

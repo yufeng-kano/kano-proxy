@@ -28,7 +28,7 @@ What a deploy should show: `/docs/` and a docs page return 200 with their own ti
 
 Local: `pnpm dev` inside `apps/docs` serves the docs alone at `http://127.0.0.1:5174/docs/`.
 
-CI (`ci.yml`) builds the docs beside the web app.
+CI (`ci-web.yml`) builds the docs beside the web app.
 
 ## The real hostname without hardcoding it
 

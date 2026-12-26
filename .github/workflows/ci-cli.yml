@@ -1,0 +1,61 @@
+# Tests for the CLI, and a build on each operating system it ships for, so a PR can never merge
+# a CLI that does not build there. The test job covers x86_64 Linux; cli-release.yml builds all
+# five release targets on a cli-v* Release (docs/deployment.md § CLI release). Each app has its
+# own CI workflow (docs/testing.md § CI).
+
+name: CI CLI
+
+on:
+  push:
+    branches: [main]
+    paths: ["apps/cli/**", ".github/workflows/ci-cli.yml"]
+  pull_request:
+    paths: ["apps/cli/**", ".github/workflows/ci-cli.yml"]
+  workflow_dispatch:
+
+# A newer push to a PR supersedes its older run. Runs on main are never cancelled.
+concurrency:
+  group: ci-cli-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: CLI cargo test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/cli
+      - run: cargo test
+        working-directory: apps/cli
+
+  build:
+    name: CLI build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, target: aarch64-apple-darwin }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-musl, cross: true }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/cli
+          key: ${{ matrix.target }}
+      - name: Install cross
+        if: ${{ matrix.cross }}
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+      - name: Build
+        working-directory: apps/cli
+        run: ${{ matrix.cross && 'cross' || 'cargo' }} build --target ${{ matrix.target }}

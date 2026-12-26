@@ -76,7 +76,7 @@ kano-proxy/
   deploy/                # one Dockerfile per service: api/, web/ (nginx.conf, public-origin.sh), caddy/ (Caddyfile, acme/auto.caddy, acme/tls-alpn.caddy)
   docs/                  # this documentation set
   scripts/               # install-cli.sh (the published CLI installer), ci/ (the CLI release's tap and bucket bump)
-  .github/workflows/     # ci (push to main and PR), cli-release (cli-v* Release)
+  .github/workflows/     # ci-api, ci-web, ci-cli, ci-images (push to main and PR, by changed path), cli-release (cli-v* Release)
   .rule                  # canonical repository guardrails
   AGENTS.md, CLAUDE.md   # symlinks to .rule
   .cursor/rules/kano-proxy.mdc # symlink to ../../.rule
