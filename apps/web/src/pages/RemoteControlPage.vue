@@ -317,7 +317,7 @@ function onVisibilityChange(): void {
 function onViewportResize(): void {
   const view = window.visualViewport
   if (!view) return
-  const covered = window.innerHeight - view.height * view.scale
+  const covered = document.documentElement.clientHeight - view.height * view.scale
   keyboardView.value = covered > 120 ? { "--view-top": `${view.offsetTop}px`, "--view-height": `${view.height}px` } : null
 }
 
@@ -346,8 +346,8 @@ function sendKey(key: string): void {
 
 /** Safari ends a composition before its Enter keydown arrives; keyCode 229 still marks it. */
 function onComposerKeydown(event: KeyboardEvent): void {
-  // A touch keyboard has no Shift+Enter, so its Enter is the only way to add a line.
-  if (window.matchMedia("(hover: none) and (pointer: coarse)").matches) return
+  // An on-screen keyboard has no Shift+Enter, so its Enter is the only way to add a line.
+  if (keyboardView.value) return
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault()
     sendPrompt()
@@ -679,8 +679,11 @@ onBeforeUnmount(() => {
   margin: calc(var(--page-top) * -1) calc(var(--page-gutter) * -1) calc(var(--page-bottom) * -1);
 }
 
-/* An on-screen keyboard covers the window instead of resizing it, so the page takes what is left. */
+/* An on-screen keyboard covers the window instead of resizing it, and focusing the composer
+   scrolls the window under it, so the page takes what is left and follows that scroll. */
 .remote-page.keyboard {
+  position: relative;
+  top: var(--view-top);
   height: calc(var(--view-height) - var(--page-chrome, 0px));
 }
 
@@ -1321,8 +1324,8 @@ details[open] > summary > .chevron {
     justify-content: flex-end;
   }
 
-  /* The composer, the dialog or the offline line already says these; the glyph is enough. */
-  .status-line > :is(.ready, .working, .attention, .offline) :deep(span:last-child) {
+  /* The composer or the offline line already says these; the glyph is enough. */
+  .status-line > :is(.ready, .working, .offline) :deep(span:last-child) {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -1333,18 +1336,6 @@ details[open] > summary > .chevron {
   .terminal-keys {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-  }
-
-  /* Focusing the composer also scrolls the window under the keyboard; fixed follows it. */
-  .remote-page.keyboard {
-    position: fixed;
-    top: var(--view-top);
-    right: 0;
-    left: 0;
-    z-index: 30;
-    height: var(--view-height);
-    margin: 0;
-    background: var(--surface);
   }
 
   .keyboard .dock {
