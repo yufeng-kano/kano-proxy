@@ -119,8 +119,8 @@ The browser's Back button and a phone's back gesture close what is open before t
 | The group dialog's picker | Every width |
 | Menus and popovers: title menus, `ListPicker`, `CopyPopover`, account menu, Logs' Columns, Overview's calendar, Remote Control's context panel, Team's usage details | Touch only (`pointer: coarse`); with a mouse they close on Escape or a press outside |
 
-- One press closes one layer, the top one first. A dialog that refuses to close while it saves stays, and keeps its entry.
-- A new layer calls `useBackLayer(open, close, media?)`; a new dialog gets it from `Modal`. A dialog that is part of the URL (Settings) passes `routed` instead, because its query already has an entry.
+- One press closes one layer, the top one first. A dialog that refuses to close while it saves stays, and keeps its entry. A link to a page that fails to load keeps the layers that were open.
+- A new layer calls `useBackLayer(open, close, media?)`; a new dialog gets it from `Modal`. A page's detail view calls `useBackView`, which stands aside while Settings is open over the page. A dialog that is part of the URL (Settings) passes `routed` instead, because its query already has an entry.
 - Tabs and filters are not layers: they replace the current entry, as before.
 - Forward does not reopen a closed layer, and a reload drops the open ones.
 

@@ -38,7 +38,7 @@ import type {
   ModelGroupTarget,
   ModelGroupTargetRouting,
 } from "@/types"
-import { useBackLayer } from "@/services/backLayers"
+import { useBackView } from "@/services/backLayers"
 
 const { t, format } = useI18n()
 const { user } = useAuth()
@@ -84,7 +84,7 @@ function selectGroup(group: ModelGroup) {
 function closeDetail() {
   detailOpen.value = false
 }
-useBackLayer(() => detailOpen.value && selectedGroup.value !== null, closeDetail, "(max-width: 767px)")
+useBackView(() => detailOpen.value && selectedGroup.value !== null, closeDetail, "(max-width: 767px)")
 
 /** ↑/↓ walk the list, moving focus with the selection. */
 function onListKeydown(event: KeyboardEvent) {

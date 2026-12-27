@@ -30,7 +30,7 @@ import {
   type ActivityStep,
   type ChatItem,
 } from "@/services/remoteControl"
-import { useBackLayer } from "@/services/backLayers"
+import { useBackView } from "@/services/backLayers"
 import type { RemoteDialog, RemoteSession, RemoteSessionsResponse } from "@/types"
 
 type Frame = {
@@ -395,7 +395,7 @@ function openList(): void {
   listOpen.value = true
   void nextTick(() => listEl.value?.querySelector<HTMLElement>("[aria-current]")?.focus())
 }
-useBackLayer(() => selectedId.value !== null && !listOpen.value, openList, "(max-width: 860px)")
+useBackView(() => selectedId.value !== null && !listOpen.value, openList, "(max-width: 860px)")
 
 function timeLabel(ms: number): string {
   return format.timestamp(new Date(ms).toISOString())

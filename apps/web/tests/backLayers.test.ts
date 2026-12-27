@@ -6,6 +6,7 @@ type Entry = { state: unknown; url: string }
 
 /** A tab's session history: `go()` lands later and fires `popstate`, as in a browser. */
 function browser(url: string) {
+  const tab = { delay: 1 }
   const entries: Entry[] = [{ state: null, url: "/before" }, { state: null, url }]
   let index = 1
   const listeners: ((event: PopStateEvent) => void)[] = []
@@ -26,7 +27,7 @@ function browser(url: string) {
         let stopped = false
         const event = { state: history.state, stopImmediatePropagation: () => { stopped = true } } as unknown as PopStateEvent
         for (const listener of listeners) if (!stopped) listener(event)
-      }, 1)
+      }, tab.delay)
     },
   }
   function path(to?: string): string {
@@ -37,12 +38,14 @@ function browser(url: string) {
     addEventListener: (type: string, listener: (event: PopStateEvent) => void) => { if (type === "popstate") listeners.push(listener) },
     removeEventListener: () => {},
   }
-  return { window, urls: () => entries.slice(0, index + 1).map(entry => entry.url) }
+  return { tab, window, reload: () => { listeners.length = 0 }, urls: () => entries.slice(0, index + 1).map(entry => entry.url) }
 }
 
 let tab: ReturnType<typeof browser>
 let router: Router
 let scope: EffectScope
+/** What the lazy page is waiting for. */
+let gate: Promise<never>
 let useBackLayer: typeof import("@/services/backLayers").useBackLayer
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
@@ -50,27 +53,36 @@ async function back() {
   tab.window.history.go(-1)
   await settle()
 }
-function layer(open: Ref<boolean>, close = () => { open.value = false }) {
-  scope.run(() => useBackLayer(() => open.value, close))
+function layer(open: Ref<boolean>, close = () => { open.value = false }, applies?: Ref<boolean>) {
+  scope.run(() => useBackLayer(() => open.value, close, undefined, applies && (() => applies.value)))
+}
+/** Loads the app on the entry the tab is on, as a reload does. */
+async function load() {
+  vi.resetModules()
+  tab.reload()
+  const service = await import("@/services/backLayers")
+  useBackLayer = service.useBackLayer
+  service.listenForBack()
+  const page = { render: () => null }
+  router = createRouter({ history: createWebHistory("/"), routes: [
+    { path: "/list", component: page },
+    { path: "/other", component: page },
+    { path: "/broken", component: () => gate },
+  ] })
+  service.attachBackLayers(router)
+  await router.push(tab.urls().at(-1)!)
+  await settle()
 }
 
 beforeEach(async () => {
-  vi.resetModules()
   tab = browser("/list")
   vi.stubGlobal("window", tab.window)
   vi.stubGlobal("location", tab.window.location)
   vi.stubGlobal("history", tab.window.history)
   vi.stubGlobal("document", { querySelector: () => null, addEventListener: () => {}, removeEventListener: () => {} })
   vi.spyOn(console, "warn").mockImplementation(() => {}) // onBeforeUnmount outside a component
-  const service = await import("@/services/backLayers")
-  useBackLayer = service.useBackLayer
-  service.listenForBack()
-  const page = { render: () => null }
-  router = createRouter({ history: createWebHistory("/"), routes: [{ path: "/list", component: page }, { path: "/other", component: page }] })
-  service.attachBackLayers(router)
   scope = effectScope()
-  await router.push("/list")
-  await settle()
+  await load()
 })
 
 afterEach(() => {
@@ -171,4 +183,101 @@ it("lets a navigation started with the close win over it", async () => {
   await settle()
   expect(tab.urls()).toEqual(["/before", "/list?g=new"])
   expect(router.currentRoute.value.query.g).toBe("new")
+})
+
+it("drops the entries of layers a reload closed, and still settles the next navigation", async () => {
+  layer(ref(true))
+  await settle()
+  scope.stop()
+  scope = effectScope()
+  await load()
+  expect(tab.urls()).toEqual(["/before", "/list"])
+  const drawer = ref(true)
+  layer(drawer)
+  await settle()
+  drawer.value = false
+  await router.push("/list?settings=general")
+  await settle()
+  expect(router.currentRoute.value.query.settings).toBe("general")
+  expect(tab.urls()).toEqual(["/before", "/list", "/list?settings=general"])
+})
+
+it("adds no entry over a routed dialog for the view beneath it", async () => {
+  const detail = ref(true), applies = ref(true)
+  layer(detail, undefined, applies)
+  await settle()
+  await router.push("/list?settings=general")
+  applies.value = false
+  await settle()
+  expect(tab.urls()).toEqual(["/before", "/list", "/list", "/list?settings=general"])
+  await back()
+  applies.value = true
+  await settle()
+  expect(router.currentRoute.value.fullPath).toBe("/list")
+  expect(detail.value).toBe(true)
+  await back()
+  expect(detail.value).toBe(false)
+})
+
+it("keeps a layer's place while it does not apply", async () => {
+  const detail = ref(true), dialog = ref(false), portrait = ref(true)
+  layer(detail, undefined, portrait)
+  layer(dialog)
+  await settle()
+  dialog.value = true
+  await settle()
+  portrait.value = false
+  await settle()
+  portrait.value = true
+  await settle()
+  await back()
+  expect([detail.value, dialog.value]).toEqual([true, false])
+})
+
+it("goes back only once when the browser is slow to report it", async () => {
+  const dialog = ref(true), other = ref(false)
+  layer(dialog)
+  layer(other)
+  await settle()
+  tab.tab.delay = 60
+  const go = vi.spyOn(tab.window.history, "go")
+  dialog.value = false
+  await settle()
+  other.value = true
+  await settle()
+  other.value = false
+  await settle()
+  expect(go).toHaveBeenCalledOnce()
+  await new Promise(resolve => setTimeout(resolve, 80))
+  expect(tab.urls()).toEqual(["/before", "/list"])
+})
+
+it("puts the layers back when the page they were left for fails to load", async () => {
+  const detail = ref(true)
+  layer(detail)
+  await settle()
+  gate = Promise.reject(new Error("chunk"))
+  gate.catch(() => {})
+  await router.push("/broken").catch(() => {})
+  await settle()
+  expect(tab.urls()).toEqual(["/before", "/list", "/list"])
+  await back()
+  expect(detail.value).toBe(false)
+  expect(router.currentRoute.value.path).toBe("/list")
+})
+
+it("hears a Forward that overtakes a Back still loading", async () => {
+  let fail = (_: Error) => {}
+  gate = new Promise<never>((_, reject) => { fail = reject })
+  gate.catch(() => {})
+  tab.window.history.replaceState({ ...(tab.window.history.state as object), current: "/broken" }, "", "/broken")
+  tab.window.history.pushState({ back: "/broken", current: "/other", forward: null, replaced: false, position: 2, scroll: null }, "", "/other")
+  await load()
+  await back()
+  tab.window.history.go(1)
+  await settle()
+  fail(new Error("chunk"))
+  await settle()
+  expect(tab.urls().at(-1)).toBe("/other")
+  expect(router.currentRoute.value.path).toBe("/other")
 })
