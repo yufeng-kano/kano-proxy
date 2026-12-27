@@ -52,6 +52,7 @@ import Banner from "./ui/Banner.vue"
 import FormField from "./ui/FormField.vue"
 import Modal from "./ui/Modal.vue"
 import TextInput from "./ui/TextInput.vue"
+import { useBackLayer } from "@/services/backLayers"
 
 const props = defineProps<{
   /** null/omitted = create mode. A group = edit mode, prefilled from it. */
@@ -400,6 +401,8 @@ async function back() {
   await nextTick()
   listEl.value?.querySelector<HTMLElement>('[aria-current="true"]')?.focus()
 }
+useBackLayer(() => paneOpen.value, back, "(max-width: 767px)")
+useBackLayer(() => picking.value, back)
 
 async function openPicker() {
   query.value = ""

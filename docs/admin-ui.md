@@ -107,6 +107,23 @@ No icon rail and no bottom tab bar. The text labels are what make the nav scanna
 - **An open dialog does not scroll the page behind it.** Scrolling a dialog to its end otherwise *chains* to the content region underneath, which scrolls to somewhere the user never chose and stays there once the dialog closes — on a phone that reads as the page having broken. `Modal` therefore locks the region while it is mounted (`overflow: hidden` plus a compensating `padding-right` for the scrollbar's width, so the content does not jump sideways as it locks) and restores it on unmount. `overscroll-behavior: contain` on the panel body is the second layer: it stops the chain at the source rather than relying on the lock alone. Note the region's own `contain` does **not** cover this — that stops scroll leaving the region, not arriving from an overlay above it.
 - Touch targets are ≥ 40px on coarse pointers, and inputs go to 16px there so iOS Safari does not zoom on focus.
 
+## Back
+
+The browser's Back button and a phone's back gesture close what is open before they leave the page (operator decision 2026-12-28). `apps/web/src/services/backLayers.ts` gives each open layer one history entry with the page's own URL, and takes the entry out again when the layer closes another way, so Back never needs a second press.
+
+| Layer | Where |
+|-------|-------|
+| Every `Modal`, `ConfirmDialog` included | Every width |
+| Navigation drawer | Below 1080px, where it exists |
+| A detail that takes its list's place: an open group, a section of the group dialog, a Remote Control conversation | Below that page's one-column width |
+| The group dialog's picker | Every width |
+| Menus and popovers: title menus, `ListPicker`, `CopyPopover`, account menu, Logs' Columns, Overview's calendar, Remote Control's context panel, Team's usage details | Touch only (`pointer: coarse`); with a mouse they close on Escape or a press outside |
+
+- One press closes one layer, the top one first. A dialog that refuses to close while it saves stays, and keeps its entry.
+- A new layer calls `useBackLayer(open, close, media?)`; a new dialog gets it from `Modal`. A dialog that is part of the URL (Settings) passes `routed` instead, because its query already has an entry.
+- Tabs and filters are not layers: they replace the current entry, as before.
+- Forward does not reopen a closed layer, and a reload drops the open ones.
+
 ## Theming
 
 - All colors live as CSS custom properties on `:root` in `apps/web/src/styles.css`. Components and pages reference tokens only — no hardcoded hex/rgb outside that token block. **The palette is fixed**: the token *values* are the product's identity and are not changed by a UI refactor.

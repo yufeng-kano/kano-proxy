@@ -113,7 +113,9 @@ list and the conversation take turns in one column (§ On a phone).
 Below 860px an open conversation is the whole screen, as in the Claude app:
 
 - **One bar:** the shell's own bar is hidden while a conversation is open, and the conversation's
-  bar is back, title and Terminal. Back leads to the list, where the shell's bar and menu are.
+  bar is back, title and Terminal. Back, the button or the
+  phone's gesture, leads to the list, where the shell's bar and menu are
+  ([admin-ui.md](./admin-ui.md) § Back).
 - **One status row:** status glyph, mode, queued prompts, model, context. The status word shows only
   where nothing else on screen says it (waiting, starting, local input in progress, or a request
   whose terminal the user closed).

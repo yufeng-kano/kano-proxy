@@ -73,7 +73,7 @@ function close() {
 </script>
 
 <template>
-  <Modal :title="t('settings.title')" size="lg" flush @close="close">
+  <Modal :title="t('settings.title')" size="lg" flush routed @close="close">
     <div class="settings">
       <nav class="sections" :aria-label="t('settings.sections')">
         <button

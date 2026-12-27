@@ -11,6 +11,7 @@ import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from "vue"
 import AppButton from "@/components/ui/AppButton.vue"
 import { useI18n } from "@/i18n"
 import { contextTokens, sessionTotals, type SessionFacts } from "@/services/remoteControl"
+import { TOUCH, useBackLayer } from "@/services/backLayers"
 
 const props = defineProps<{
   facts: SessionFacts
@@ -27,6 +28,7 @@ const emit = defineEmits<{ compact: [] }>()
 const { t, format } = useI18n()
 const id = useId()
 const open = ref(false)
+useBackLayer(() => open.value, () => close(true), TOUCH)
 const wrap = ref<HTMLElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
 const panel = ref<HTMLElement | null>(null)

@@ -6,6 +6,7 @@
  * and would clip it; anything that scrolls the trigger away closes it.
  */
 import { nextTick, onBeforeUnmount, ref, useId, watch } from "vue"
+import { TOUCH, useBackLayer } from "@/services/backLayers"
 
 defineProps<{
   /** The panel's accessible name. */
@@ -21,6 +22,7 @@ defineSlots<{
 
 const id = useId()
 const open = ref(false), pinned = ref(false)
+useBackLayer(() => pinned.value, close, TOUCH)
 const trigger = ref<HTMLButtonElement | null>(null), panel = ref<HTMLElement | null>(null)
 const position = ref({ top: "0px", left: "0px" })
 let timer: ReturnType<typeof setTimeout> | undefined
