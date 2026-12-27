@@ -24,6 +24,7 @@ import { resetScroll, setScrollRegion } from "@/services/scrollRegion"
 import { useWebExtensions } from "@/extensions"
 import NavIcon from "./NavIcon.vue"
 import SettingsDialog from "@/components/settings/SettingsDialog.vue"
+import { TOUCH, useBackLayer } from "@/services/backLayers"
 
 const { navigation = [], accountMenu = [], shell = {} } = useWebExtensions()
 // Shell options for the chrome itself (docs/admin-ui.md § Layout). By default
@@ -45,6 +46,10 @@ const accountRoot = ref<HTMLElement | null>(null)
 const accountButton = ref<HTMLElement | null>(null)
 const accountMenuEl = ref<HTMLElement | null>(null)
 const accountOpen = ref(false)
+/** Matches the 1080px breakpoint in this component's own stylesheet. */
+const DRAWER = "(max-width: 1080px)"
+useBackLayer(() => drawerOpen.value, () => (drawerOpen.value = false), DRAWER)
+useBackLayer(() => accountOpen.value, closeAccount, TOUCH)
 
 const NAV = [
   { name: "overview", to: "/overview", label: "nav.overview" },
@@ -155,9 +160,8 @@ function onPointerDown(event: PointerEvent) {
   if (!accountRoot.value?.contains(event.target as Node)) accountOpen.value = false
 }
 
-/** Matches the 1080px breakpoint in this component's own stylesheet. */
 function isDrawerLayout(): boolean {
-  return typeof matchMedia !== "undefined" && matchMedia("(max-width: 1080px)").matches
+  return typeof matchMedia !== "undefined" && matchMedia(DRAWER).matches
 }
 
 function onKeydown(event: KeyboardEvent) {

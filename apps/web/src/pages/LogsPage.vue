@@ -52,6 +52,7 @@ import {
   type PickerView,
 } from "@/services/logsView"
 import { getLogsPrefs, setLogsPrefs } from "@/services/prefs"
+import { TOUCH, useBackLayer } from "@/services/backLayers"
 import { PROVIDERS, type LogFacetTally, type ProviderId, type RequestLogRow } from "@/types"
 
 const { t, format } = useI18n()
@@ -294,6 +295,7 @@ function resetColumns() {
 /** The Columns checklist: a small popover of its own, closed by Escape or a press outside. */
 const columnsOpen = ref(false)
 const columnsWrap = ref<HTMLElement | null>(null)
+useBackLayer(() => columnsOpen.value, () => (columnsOpen.value = false), TOUCH)
 
 function onColumnsPointerDown(event: PointerEvent) {
   if (!columnsWrap.value?.contains(event.target as Node)) columnsOpen.value = false

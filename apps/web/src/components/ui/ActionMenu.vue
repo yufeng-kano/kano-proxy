@@ -13,6 +13,7 @@
  */
 import { nextTick, onBeforeUnmount, ref, watch } from "vue"
 import Spinner from "@/components/ui/Spinner.vue"
+import { TOUCH, useBackLayer } from "@/services/backLayers"
 
 export interface MenuItem {
   key: string
@@ -44,6 +45,7 @@ defineSlots<{
 }>()
 
 const open = ref(false)
+useBackLayer(() => open.value, () => close(true), TOUCH)
 const trigger = ref<HTMLButtonElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
 const position = ref<{ top: number; left?: number; right?: number }>({ top: 0 })

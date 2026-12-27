@@ -27,6 +27,7 @@ import { nextTick, onBeforeUnmount, ref, useId, watch } from "vue"
 import { useI18n } from "@/i18n"
 import ActionIcon from "./ActionIcon.vue"
 import AppButton from "./AppButton.vue"
+import { TOUCH, useBackLayer } from "@/services/backLayers"
 
 defineProps<{
   /** The trigger's accessible name and tooltip, and the panel's name. */
@@ -39,6 +40,7 @@ const emit = defineEmits<{ error: [string] }>()
 const { t } = useI18n()
 const id = useId()
 const open = ref(false)
+useBackLayer(() => open.value, () => close(true), TOUCH)
 const copiedKey = ref<string | null>(null)
 const wrap = ref<HTMLElement | null>(null)
 const panel = ref<HTMLElement | null>(null)

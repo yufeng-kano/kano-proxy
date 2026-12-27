@@ -2,9 +2,10 @@
 /**
  * Modal dialog.
  *
- * Does the four things a dialog must do and that a bare overlay `<div>` does
- * not: traps Tab inside itself, closes on Escape, returns focus to whatever
- * opened it, and hides the rest of the app from assistive tech (`aria-modal`).
+ * Does the five things a dialog must do and that a bare overlay `<div>` does
+ * not: traps Tab inside itself, closes on Escape and on the browser's Back,
+ * returns focus to whatever opened it, and hides the rest of the app from
+ * assistive tech (`aria-modal`).
  *
  * Below 640px it becomes a bottom sheet — a centered box on a phone leaves the
  * action buttons under the thumb-unfriendly middle of the screen and often
@@ -12,6 +13,7 @@
  */
 import { nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue"
 import { useI18n } from "@/i18n"
+import { useBackLayer } from "@/services/backLayers"
 import { getScrollRegion } from "@/services/scrollRegion"
 
 const props = withDefaults(
@@ -29,6 +31,8 @@ const props = withDefaults(
      * edge and scrolls its own regions (the Settings and group dialogs' list and pane).
      */
     flush?: boolean
+    /** The dialog is part of the URL and already has its own history entry (Settings). */
+    routed?: boolean
   }>(),
   { size: "sm" },
 )
@@ -36,6 +40,7 @@ const props = withDefaults(
 const emit = defineEmits<{ close: [] }>()
 
 const { t } = useI18n()
+useBackLayer(() => !props.routed, () => emit("close"))
 const panel = ref<HTMLElement | null>(null)
 const bodyId = useId()
 /** Restored on unmount, so closing a dialog does not dump focus on <body>. */

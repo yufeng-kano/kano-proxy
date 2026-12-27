@@ -12,6 +12,7 @@
  * its backdrop filter would trap a fixed child.
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue"
+import { TOUCH, useBackLayer } from "@/services/backLayers"
 
 /* Two roots (button and teleported panel): attributes go to the button by hand. */
 defineOptions({ inheritAttrs: false })
@@ -51,6 +52,7 @@ defineSlots<{
 }>()
 
 const open = ref(false)
+useBackLayer(() => open.value, () => close(true), TOUCH)
 const trigger = ref<HTMLButtonElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
 const position = ref<{ top: number; left: number }>({ top: 0, left: 0 })

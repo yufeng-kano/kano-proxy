@@ -35,6 +35,7 @@ import { useScrollRestore } from "@/composables/useScrollRestore"
 import { useUsage } from "@/composables/useUsage"
 import { useI18n } from "@/i18n"
 import { getOverviewPrefs, setOverviewPrefs, type ChartView } from "@/services/prefs"
+import { TOUCH, useBackLayer } from "@/services/backLayers"
 import type { ModelUsageRow, UsageRangeKind } from "@/types"
 
 const { t, format } = useI18n()
@@ -59,6 +60,7 @@ const manualRefreshing = ref(false)
 const expanded = ref<MetricId | null>(null)
 /** Whether the calendar date popover is open. */
 const calendarOpen = ref(false)
+useBackLayer(() => calendarOpen.value, () => (calendarOpen.value = false), TOUCH)
 
 watch(activityView, (value) => setOverviewPrefs({ chartView: value }))
 
