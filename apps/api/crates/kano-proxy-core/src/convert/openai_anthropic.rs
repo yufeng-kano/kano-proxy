@@ -7,8 +7,8 @@
 //! `cache_control` (no equivalent).
 //!
 //! Both SSE converters are incremental: a `Stream<Item = Bytes>` in, a `Stream<Item = Bytes>`
-//! out, line by line through [`crate::proxy::sse_lines`], piped with the bounded backpressure
-//! [`crate::proxy::backpressure`] provides — the stream is never collected.
+//! out, line by line through [`crate::convert::sse_lines`], piped with the bounded backpressure
+//! [`crate::convert::backpressure`] provides — the stream is never collected.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -18,9 +18,9 @@ use rand::RngCore;
 use serde_json::{json, Map, Value};
 
 use crate::app::now_seconds;
-use crate::proxy::anthropic_client_tools;
-use crate::proxy::backpressure::{backpressured_byte_stream, Emitter};
-use crate::proxy::sse_lines::read_sse_lines_default;
+use crate::convert::anthropic_client_tools;
+use crate::convert::backpressure::{backpressured_byte_stream, Emitter};
+use crate::convert::sse_lines::read_sse_lines_default;
 use crate::upstream::transport::ByteStream;
 
 // ---------------------------------------------------------------------------

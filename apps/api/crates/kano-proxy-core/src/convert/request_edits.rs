@@ -8,7 +8,7 @@ use regex::Regex;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::providers::types::{ChatCompletionRequest, RequestEdits};
+use crate::convert::request::{ChatCompletionRequest, RequestEdits};
 
 /// Serialized UTF-8 ceiling for `upstream_accounts.request_body_json` (docs/auth.md).
 pub const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;

@@ -11,7 +11,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{Map, Value};
 
-use crate::proxy::anthropic_client_tools;
+use crate::convert::anthropic_client_tools;
 
 /// A body text recognizer: the index of the tool the endpoint refused.
 type MissingSchemaParser = fn(&str) -> Option<usize>;

@@ -28,11 +28,11 @@ use super::types::{
     AdapterError, AudioForm, AudioInput, CallExtras, ChatCompletionRequest, DynAdapter, ListedModels, ProviderAdapter,
     UpstreamModel,
 };
+use crate::AppState;
+use crate::convert::request_edits::apply_request_body_template;
 use crate::db::custom_providers::CustomProviderRow;
 use crate::pool::acquire::AcquiredAccount;
-use crate::proxy::request_edits::apply_request_body_template;
 use crate::upstream::transport::{UpstreamRequest, UpstreamResponse, UpstreamTransport};
-use crate::AppState;
 
 pub(super) const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
 

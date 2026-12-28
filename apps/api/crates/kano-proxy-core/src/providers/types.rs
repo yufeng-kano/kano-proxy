@@ -9,8 +9,8 @@ use http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+pub use crate::convert::request::{AffinityIds, ChatCompletionRequest, RequestEdits};
 use crate::pool::acquire::AcquiredAccount;
-use crate::utils::reasoning::ReasoningEffort;
 use crate::AppState;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39,41 +39,6 @@ pub struct AccountUsage {
     /// by the core off the row's stored facts. A pool extension sets it only where it also shows the
     /// account's own windows (docs/extensions.md § Pool extension).
     pub show_credits: bool,
-}
-
-/// Opaque client-supplied ids; never generated here. The first three are Grok's stickiness
-/// headers, forwarded to it verbatim. `client_session` is the conversation id a coding agent
-/// sends in a header of its own, read by OpenCode Go alone (docs/providers.md § OpenCode Go).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct AffinityIds {
-    pub conv_id: Option<String>,
-    pub session_id: Option<String>,
-    pub turn_idx: Option<String>,
-    pub client_session: Option<String>,
-}
-
-/// The normalized chat request every adapter receives.
-#[derive(Debug, Clone, Default)]
-pub struct ChatCompletionRequest {
-    /// The exact client-sent model string (a group endpoint's model name, or `provider/model`).
-    pub raw_model: String,
-    pub upstream_model: String,
-    pub messages: Vec<Value>,
-    pub stream: Option<bool>,
-    pub max_tokens: Option<u64>,
-    pub tools: Option<Value>,
-    pub tool_choice: Option<Value>,
-    pub response_format: Option<Value>,
-    pub reasoning_effort: Option<ReasoningEffort>,
-    pub temperature: Option<f64>,
-    pub top_p: Option<f64>,
-    pub stop: Option<Vec<String>>,
-    pub prompt_cache_key: Option<String>,
-    pub affinity: Option<AffinityIds>,
-    /// Set only by `POST /openai/v1/responses` when every resolved candidate is codex.
-    pub responses_body: Option<Map<String, Value>>,
-    /// The OpenAI Chat Completions-shaped body this request came from.
-    pub raw_body: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -115,26 +80,6 @@ pub struct CallExtras {
     pub edits: RequestEdits,
 }
 
-/// One candidate's request edits (docs/providers.md § Request edits): the columns on its
-/// account row. A shared row is the owner's account, so it carries the owner's edits, the only
-/// ones that apply to it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RequestEdits {
-    pub strip_fast_mode: bool,
-    pub strip_claude_code_line: bool,
-    pub force_cache_ttl_1h: bool,
-    /// Parsed `upstream_accounts.request_body_json` (custom endpoints and CLI providers only).
-    /// Merged into the outgoing generation body right before sending, after template expansion.
-    pub request_body: Option<Arc<Map<String, Value>>>,
-}
-
-impl RequestEdits {
-    /// Whether any switch that mutates the shared body before the adapter runs is enabled.
-    pub fn has_body_switches(&self) -> bool {
-        self.strip_fast_mode || self.strip_claude_code_line || self.force_cache_ttl_1h
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum AdapterError {
     #[error("this adapter does not implement {0}")]
@@ -153,6 +98,18 @@ pub struct AudioForm {
     pub file_content_type: String,
     pub file: bytes::Bytes,
 }
+
+/// Proxy-internal reset hint (epoch ms), for adapters whose upstream states the reset in the
+/// **body** rather than a header — antigravity's 429 carries a `RetryInfo` detail, and only its
+/// adapter can classify quota exhaustion apart from a transient throttle (docs/providers.md
+/// § Antigravity). Set by an adapter on the response it hands back; no upstream ever sends it,
+/// so this cannot change what the other providers already do.
+pub const RATELIMIT_RESET_HINT_HEADER: &str = "x-kano-ratelimit-reset";
+
+/// Proxy-internal mark for a `403`/`429` that is about the model asked for and not about the
+/// account, set by an adapter whose one credential fronts models from many vendors
+/// (docs/providers.md § OpenCode Go "Refusals"). The walk reads and removes it.
+pub const MODEL_REFUSAL_HEADER: &str = "x-kano-model-refusal";
 
 #[async_trait]
 pub trait ProviderAdapter: Send + Sync {
@@ -174,6 +131,31 @@ pub trait ProviderAdapter: Send + Sync {
     ) -> Result<Response, AdapterError>;
 
     fn has_messages(&self) -> bool {
+        false
+    }
+    /// Whether [`messages`](Self::messages) rewrites the request into another wire format instead
+    /// of passing the body through.
+    fn converts_messages(&self) -> bool {
+        false
+    }
+    /// Whether an Anthropic request reaches this upstream as the client sent it. Decides
+    /// `cache_control` handling and whether the tool-loop guard runs (docs/api.md § Degenerate
+    /// tool-call loop guard).
+    fn passes_messages_through(&self) -> bool {
+        self.has_messages() && !self.converts_messages()
+    }
+    /// Whether the upstream answers auto mode's standalone subagent review (`max_tokens: 0` after
+    /// a trailing `tool_use`). Where it does not, the proxy classifies the tool uses itself.
+    fn answers_subagent_review(&self) -> bool {
+        self.passes_messages_through()
+    }
+    /// Whether the upstream runs the advisor tool; the proxy runs it for every other one
+    /// (docs/api.md § "Advisor tool").
+    fn runs_advisor(&self) -> bool {
+        false
+    }
+    /// Whether `chat_completions` answers `responses_body` in the Responses wire format.
+    fn speaks_responses(&self) -> bool {
         false
     }
     /// Anthropic Messages entry (claude-code / custom-anthropic passthrough, grok conversion).
@@ -240,6 +222,18 @@ pub trait ProviderAdapter: Send + Sync {
     /// window (docs/providers.md § Codex "Credit spillover"). Gates `allow_credits` writes; the
     /// adapter must store `credits` in the account facts for the flag to have any effect.
     fn supports_credit_spillover(&self) -> bool {
+        false
+    }
+
+    /// Whether the adapter can carry a client's fast-mode field upstream, so that an account may
+    /// opt in to having it removed (docs/providers.md § Request edits).
+    fn supports_strip_fast_mode(&self) -> bool {
+        true
+    }
+
+    /// Whether the upstream reads Anthropic `cache_control`, so that an account may opt in to the
+    /// 1h cache TTL (docs/providers.md § Request edits).
+    fn supports_cache_ttl(&self) -> bool {
         false
     }
 

@@ -132,7 +132,7 @@ fn list_item(row: &CustomProviderRow, accounts: &[AccountRow], now_ms: i64) -> V
         "strip_fast_mode": account.is_some_and(|a| a.strip_fast_mode),
         "strip_claude_code_line": account.is_some_and(|a| a.strip_claude_code_line),
         "force_cache_ttl_1h": account.is_some_and(|a| a.force_cache_ttl_1h),
-        "request_body": account.and_then(|a| crate::proxy::request_edits::parse_request_body_json(a.request_body_json.as_deref())).map(Value::Object),
+        "request_body": account.and_then(|a| crate::convert::request_edits::parse_request_body_json(a.request_body_json.as_deref())).map(Value::Object),
     })
 }
 
@@ -170,7 +170,7 @@ fn to_shared_item(shared: &SharedCustomProvider, shadowed: bool, now_ms: i64) ->
         "strip_fast_mode": shared.account.strip_fast_mode,
         "strip_claude_code_line": shared.account.strip_claude_code_line,
         "force_cache_ttl_1h": shared.account.force_cache_ttl_1h,
-        "has_request_body": crate::proxy::request_edits::parse_request_body_json(shared.account.request_body_json.as_deref()).is_some(),
+        "has_request_body": crate::convert::request_edits::parse_request_body_json(shared.account.request_body_json.as_deref()).is_some(),
     })
 }
 

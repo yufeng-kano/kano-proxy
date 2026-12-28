@@ -2,7 +2,7 @@
 //! event names and JSON payloads have to survive split reads.
 
 use super::*;
-use crate::proxy::sse_lines::chunked_bytes;
+use crate::convert::sse_lines::chunked_bytes;
 use futures::StreamExt;
 use serde_json::json;
 
@@ -1715,7 +1715,7 @@ async fn converters_stop_reading_when_the_client_pauses() {
 
 #[tokio::test]
 async fn converters_fail_an_oversized_event_rather_than_emitting_a_false_completion() {
-    use crate::proxy::sse_lines::is_sse_line_too_large;
+    use crate::convert::sse_lines::is_sse_line_too_large;
     use std::sync::atomic::{AtomicUsize, Ordering};
     for (name, convert) in [
         ("openai-to-anthropic", (|body| openai_sse_to_anthropic_stream(body, "test")) as fn(ByteStream) -> ByteStream),

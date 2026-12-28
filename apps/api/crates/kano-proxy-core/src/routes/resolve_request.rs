@@ -6,9 +6,16 @@
 //! → the route's 404) and then the request's `model` within that group. The group mounts pass
 //! `Some(slug)` and the shared bases pass `None` — the handlers themselves stay shared.
 
+use axum::http::StatusCode;
+
 use crate::db::model_groups::get_group_by_slug;
+use crate::extensions::ApiKeyIdentity;
+use crate::logging::request_log::LogEntry;
 use crate::routing::candidates::{resolve_candidates, resolve_group_model_candidates, RoutingResolution};
+use crate::utils::model::logging_provider_from_raw_model;
 use crate::AppState;
+
+use super::openai::{log_model, refusal, spawn_log};
 
 /// Why a request's model did not resolve. Each arm carries exactly what the routes need for
 /// their surface-shaped envelope and their `request_logs` row.
@@ -38,6 +45,42 @@ pub async fn resolve_request_model(
     Ok(resolve_group_model_candidates(cx, user_id, &group, model_raw)
         .await?
         .ok_or_else(|| ResolutionFailure::InvalidModel { group_slug: Some(slug.to_string()) }))
+}
+
+/// Log a failed resolution and return what the client is told, for the surface's own envelope.
+/// `surface` is the mount's path segment (`openai` or `anthropic`), and `shared_base_message` the
+/// shared base's `invalid_model` text.
+pub(crate) fn log_resolution_failure(
+    cx: &AppState,
+    id: &ApiKeyIdentity,
+    failure: ResolutionFailure,
+    model_raw: &str,
+    started: i64,
+    surface: &str,
+    shared_base_message: &str,
+) -> (StatusCode, String) {
+    let (status, code, message) = match failure {
+        ResolutionFailure::GroupNotFound { slug } => {
+            (StatusCode::NOT_FOUND, "group_not_found", format!("unknown group endpoint \"{slug}\""))
+        }
+        ResolutionFailure::InvalidModel { group_slug: Some(slug) } => (
+            StatusCode::BAD_REQUEST,
+            "invalid_model",
+            format!("model must be one of this group endpoint's configured models (see GET /g/{slug}/{surface}/v1/models)"),
+        ),
+        ResolutionFailure::InvalidModel { group_slug: None } => {
+            (StatusCode::BAD_REQUEST, "invalid_model", shared_base_message.to_string())
+        }
+    };
+    spawn_log(
+        cx,
+        LogEntry {
+            provider: logging_provider_from_raw_model(model_raw),
+            model: log_model(model_raw),
+            ..refusal(id, started, i32::from(status.as_u16()), code)
+        },
+    );
+    (status, message)
 }
 
 /// Fixtures shared by the LLM-surface route tests. Every upstream is a

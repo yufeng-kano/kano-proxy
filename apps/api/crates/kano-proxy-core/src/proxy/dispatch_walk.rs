@@ -18,24 +18,23 @@ use axum::response::Response;
 use futures::StreamExt;
 use rand::Rng;
 
+use crate::AppState;
 use crate::app::now_ms;
+use crate::convert::request_edits::parse_request_body_json;
 use crate::db::accounts::record_edge_timeout_strike;
 use crate::pool::acquire::{acquire, AcquiredAccount};
 use crate::pool::bench::{mark_benched, mark_scope_benched};
 use crate::pool::extension::{settle_lease, AttemptLease, LeaseOutcome, ReserveContext, ReserveOutcome};
 use crate::pool::sign_in::{clear_sign_in_failure, mark_sign_in_rejected, read_refresh_failure};
-use crate::providers::types::{AdapterError, CallExtras, RequestEdits};
 use crate::providers::ProviderId;
+use crate::providers::types::{AdapterError, CallExtras, RequestEdits, MODEL_REFUSAL_HEADER};
 use crate::proxy::dispatch::message_from_upstream_error_body;
-use crate::proxy::request_edits::parse_request_body_json;
 use crate::routing::facts::{candidate_facts_list, earliest_unusable_until};
 use crate::routing::feedback::{
     agent_fault_verdict, is_edge_timeout_status, is_overloaded_status, penalty_for_outcome, EDGE_TIMEOUT_COOLDOWN_MS,
-    MODEL_REFUSAL_HEADER,
 };
 use crate::routing::strategy::order_candidates;
 use crate::routing::types::RoutingCandidate;
-use crate::AppState;
 
 /// The candidate walk never makes more than this many real upstream calls in one request.
 pub const MAX_ATTEMPTS: usize = 8;

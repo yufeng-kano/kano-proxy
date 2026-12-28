@@ -13,20 +13,21 @@ use axum::response::Response;
 use http::{header, StatusCode};
 use serde_json::{json, Map, Value};
 
+use crate::AppState;
+use crate::convert::openai_anthropic::{
+    anthropic_to_openai_chat_request, openai_sse_to_anthropic_stream, openai_to_anthropic_message,
+    prompt_cache_key_from_anthropic_metadata, AnthropicToOpenAiChat,
+};
+use crate::http::json_response;
 use crate::pool::extension::HeaderAudience;
 use crate::providers::types::{AffinityIds, ChatCompletionRequest};
 use crate::proxy::dispatch::{
-    body_stream, dispatch_chat_completions, is_event_stream, json_response, passthrough_stream_headers,
+    body_stream, dispatch_chat_completions, is_event_stream, passthrough_stream_headers,
     safe_response_text, ChatDispatchOptions,
-};
-use crate::proxy::openai_anthropic::{
-    anthropic_to_openai_chat_request, openai_sse_to_anthropic_stream, openai_to_anthropic_message,
-    prompt_cache_key_from_anthropic_metadata, AnthropicToOpenAiChat,
 };
 use crate::proxy::sse::{stream_with_keepalive, StreamKeepaliveOpts, DEFAULT_KEEPALIVE_INTERVAL};
 use crate::routing::types::RoutingCandidate;
 use crate::utils::reasoning::parse_reasoning_effort;
-use crate::AppState;
 
 /// Options for [`dispatch_anthropic_via_openai`].
 #[derive(Default)]

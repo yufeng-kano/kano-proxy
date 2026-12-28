@@ -14,7 +14,12 @@ use futures::TryStreamExt;
 use http_body_util::BodyExt;
 use serde_json::Value;
 
+use crate::AppState;
 use crate::app::now_ms;
+use crate::convert::responses_openai::{
+    openai_sse_to_responses_stream, openai_to_responses_object, responses_to_chat_request,
+    rewrite_openai_error_frames_to_responses, ResponsesOutputOptions,
+};
 use crate::extensions::ApiKeyIdentity;
 use crate::http::errors::ApiError;
 use crate::logging::request_log::LogEntry;
@@ -23,25 +28,18 @@ use crate::proxy::dispatch::{
     canonical_model_id, copy_upstream_headers, dispatch_chat_completions, is_event_stream, ChatDispatchOptions,
 };
 use crate::proxy::request_json::read_proxy_json;
-use crate::proxy::responses_openai::{
-    openai_sse_to_responses_stream, openai_to_responses_object, responses_to_chat_request,
-    rewrite_openai_error_frames_to_responses, ResponsesOutputOptions,
-};
 use crate::proxy::sse::{stream_with_keepalive, StreamKeepaliveOpts, DEFAULT_KEEPALIVE_INTERVAL};
 use crate::upstream::ByteStream;
 use crate::utils::loop_guard::{detect_openai_tool_loop, loop_detected_message};
-use crate::utils::model::logging_provider_from_raw_model;
 use crate::utils::reasoning::parse_reasoning_effort;
-use crate::AppState;
 
 use super::openai::{
-    affinity_from, invalid_json, invalid_model_message, log_model, model_string, no_retry, number_as_u64, refusal,
-    spawn_log, CHAT_MODEL_EXAMPLE,
+    affinity_from, invalid_json, log_model, model_string, no_retry, number_as_u64, openai_resolution_failure,
+    refusal, spawn_log, CHAT_MODEL_EXAMPLE,
 };
-use super::resolve_request::{resolve_request_model, ResolutionFailure};
+use super::resolve_request::resolve_request_model;
 
-/// What a pre-dispatch rejection records: the target it had resolved (or the raw string's own
-/// provider guess when resolution itself failed).
+/// What a pre-dispatch rejection records: the target it had resolved.
 struct RejectTarget {
     provider: String,
     model: String,
@@ -89,25 +87,7 @@ pub async fn handle_responses(
     let resolved = match resolve_request_model(cx, &id.user_id, slug, &model_raw).await {
         Ok(Ok(resolution)) => resolution,
         Ok(Err(failure)) => {
-            let target = RejectTarget {
-                provider: logging_provider_from_raw_model(&model_raw),
-                model: model_raw.clone(),
-                group_name: None,
-            };
-            return match failure {
-                ResolutionFailure::GroupNotFound { slug } => reject(
-                    StatusCode::NOT_FOUND,
-                    "group_not_found",
-                    &format!("unknown group endpoint \"{slug}\""),
-                    &target,
-                ),
-                ResolutionFailure::InvalidModel { group_slug } => reject(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_model",
-                    &invalid_model_message(group_slug.as_deref(), CHAT_MODEL_EXAMPLE),
-                    &target,
-                ),
-            };
+            return openai_resolution_failure(cx, id, failure, &model_raw, started, CHAT_MODEL_EXAMPLE, "group_not_found")
         }
         Err(err) => return ApiError::from(err).into_response(),
     };
@@ -145,7 +125,7 @@ pub async fn handle_responses(
     // Native only when nothing in the candidate list could answer in another wire: a mixed
     // group's failover would otherwise hand a Responses client a Chat stream (docs/api.md
     // "Native path — every candidate is codex").
-    let native = !resolved.candidates.is_empty() && resolved.candidates.iter().all(|c| c.provider == "codex");
+    let native = !resolved.candidates.is_empty() && resolved.candidates.iter().all(|c| c.adapter.speaks_responses());
     let stream = chat.get("stream") == Some(&Value::Bool(true));
 
     let req = ChatCompletionRequest {

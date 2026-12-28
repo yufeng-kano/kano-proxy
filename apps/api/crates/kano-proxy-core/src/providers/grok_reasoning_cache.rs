@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::cache::Cache;
 use crate::providers::types::AffinityIds;
 
-use super::grok_encrypted_content::is_valid_grok_encrypted_content;
+use crate::convert::grok_encrypted_content::is_valid_grok_encrypted_content;
 
 const GROK_REASONING_REPLAY_TTL: Duration = Duration::from_secs(3600);
 
@@ -86,7 +86,7 @@ pub async fn delete_grok_reasoning_replay(cache: &Cache, api_key_id: &str, model
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::providers::grok_encrypted_content::test_fixtures::fake_grok_encrypted_content;
+    use crate::convert::grok_encrypted_content::test_fixtures::fake_grok_encrypted_content;
 
     fn affinity(conv: Option<&str>, session: Option<&str>) -> AffinityIds {
         AffinityIds {

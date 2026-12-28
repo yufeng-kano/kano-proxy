@@ -373,7 +373,7 @@ impl PoolView<'_> {
         let row = &shared.account;
         // The extension decides whether this borrower sees the owner's credits; the balance is
         // the row's own stored facts, and Codex's alone (docs/extensions.md § Pool extension).
-        let show_credits = self.provider == ProviderId::Codex && shared.usage.as_ref().is_some_and(|u| u.show_credits);
+        let show_credits = self.adapter.supports_credit_spillover() && shared.usage.as_ref().is_some_and(|u| u.show_credits);
         let usage_credits = show_credits
             .then(|| account_profile_meta(row).and_then(|meta| meta.get("credits").cloned()).filter(Value::is_object))
             .flatten();

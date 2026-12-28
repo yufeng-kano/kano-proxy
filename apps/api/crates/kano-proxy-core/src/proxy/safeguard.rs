@@ -30,18 +30,19 @@ use http::header;
 use serde_json::{json, Map, Value};
 use tokio::time::Instant;
 
+use crate::AppState;
+use crate::convert::backpressure::{backpressured_byte_stream, Emitter};
+use crate::convert::openai_anthropic::prompt_cache_key_from_anthropic_metadata;
+use crate::convert::sse_lines::read_sse_lines_default;
+use crate::http::json_response;
 use crate::providers::types::ChatCompletionRequest;
-use crate::proxy::backpressure::{backpressured_byte_stream, Emitter};
 use crate::proxy::dispatch::{
-    body_stream, dispatch_chat_completions, is_event_stream, json_response, safe_response_text,
+    body_stream, dispatch_chat_completions, is_event_stream, safe_response_text,
     ChatDispatchOptions,
 };
-use crate::proxy::openai_anthropic::prompt_cache_key_from_anthropic_metadata;
 use crate::proxy::sse::DEFAULT_KEEPALIVE_INTERVAL;
-use crate::proxy::sse_lines::read_sse_lines_default;
 use crate::routing::types::RoutingCandidate;
 use crate::utils::reasoning::ReasoningEffort;
-use crate::AppState;
 
 const SAFEGUARD_TYPE: &str = "dangerous_tool_use";
 const KEEPALIVE_COMMENT: Bytes = Bytes::from_static(b": keepalive\n\n");

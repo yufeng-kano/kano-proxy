@@ -2,6 +2,7 @@
 //! (docs/providers.md § Custom providers).
 
 use once_cell::sync::Lazy;
+use crate::provider_id::ProviderId;
 use regex::Regex;
 use serde_json::Value;
 
@@ -30,13 +31,9 @@ impl CustomProviderFormat {
 pub const MAX_MANUAL_MODELS: usize = 100;
 pub const MAX_MANUAL_MODEL_ID_LENGTH: usize = 128;
 
-/// Names that would collide with a builtin provider or a reserved route segment.
+/// Names, besides the builtin providers' ids, that would collide with a reserved route segment or
+/// read as a vendor's own.
 pub const RESERVED_SLUGS: &[&str] = &[
-    "claude-code",
-    "codex",
-    "grok",
-    "antigravity",
-    "opencode-go",
     "openai",
     "anthropic",
     "claude",
@@ -78,7 +75,7 @@ pub fn validate_slug(slug: &str) -> Option<String> {
                 .into(),
         );
     }
-    if RESERVED_SLUGS.contains(&slug) {
+    if ProviderId::parse(slug).is_some() || RESERVED_SLUGS.contains(&slug) {
         return Some(format!("slug \"{slug}\" is reserved"));
     }
     None

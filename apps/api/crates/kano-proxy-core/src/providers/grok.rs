@@ -2,7 +2,7 @@
 //!
 //! Two upstream surfaces behind one adapter:
 //!   - `/openai/v1` → Chat Completions on `api.x.ai` (near-passthrough, `include_reasoning`)
-//!   - `/anthropic` → Responses on `cli-chat-proxy.grok.com` via [`crate::proxy::grok_anthropic`],
+//!   - `/anthropic` → Responses on `cli-chat-proxy.grok.com` via [`crate::convert::grok_anthropic`],
 //!     with the session replay cache and the opaque-decode (compaction blob) recovery.
 //!
 //! Sticky ids (`x-grok-conv-id`, `x-grok-session-id`, `x-grok-turn-idx`) are forwarded only
@@ -18,9 +18,16 @@ use bytes::Bytes;
 use http::{header, HeaderMap, StatusCode};
 use serde_json::{json, Map, Value};
 
+use crate::AppState;
+use crate::convert::grok_anthropic::{
+    anthropic_to_grok_responses, collect_grok_responses_sse_to_anthropic, grok_responses_sse_to_anthropic_stream,
+    last_assistant_text_from_anthropic_messages, GrokStreamOptions, GrokTurnOutcome,
+};
 use crate::db::accounts::iso_from_ms;
+use crate::http::json_response;
 use crate::ids::random_uuid;
 use crate::pool::{AcquiredAccount, StoredCredential};
+use crate::providers::ProviderId;
 use crate::providers::grok_reasoning_cache::{
     delete_grok_reasoning_replay, grok_reasoning_replay_session_key, hash_assistant_text, read_grok_reasoning_replay,
     write_grok_reasoning_replay, GrokReasoningReplayEntry,
@@ -33,15 +40,8 @@ use crate::providers::types::{
     AdapterError, AffinityIds, AudioInput, CallExtras, ChatCompletionRequest, DynAdapter, FetchedUsage, ListedModels,
     ProviderAdapter, UpstreamModel, UsageWindow,
 };
-use crate::providers::ProviderId;
-use crate::proxy::dispatch::json_response;
-use crate::proxy::grok_anthropic::{
-    anthropic_to_grok_responses, collect_grok_responses_sse_to_anthropic, grok_responses_sse_to_anthropic_stream,
-    last_assistant_text_from_anthropic_messages, GrokStreamOptions, GrokTurnOutcome,
-};
 use crate::upstream::transport::{TransportError, UpstreamRequest, UpstreamResponse};
 use crate::utils::reasoning::map_reasoning;
-use crate::AppState;
 
 const XAI_API: &str = "https://api.x.ai/v1";
 const CLI_CHAT_PROXY: &str = "https://cli-chat-proxy.grok.com/v1";
@@ -317,6 +317,15 @@ impl ProviderAdapter for GrokAdapter {
 
     fn has_messages(&self) -> bool {
         true
+    }
+
+    fn converts_messages(&self) -> bool {
+        true
+    }
+
+    // The upstream body is built field by field and never carries a fast-mode field.
+    fn supports_strip_fast_mode(&self) -> bool {
+        false
     }
 
     /// Anthropic surface: Messages ↔ cli-chat-proxy Responses with encrypted reasoning.
@@ -620,8 +629,8 @@ async fn post_responses(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::convert::grok_encrypted_content::test_fixtures::fake_grok_encrypted_content;
     use crate::db::test_support::{insert_account, insert_user, skip_without_db, test_pool, test_state};
-    use crate::providers::grok_encrypted_content::test_fixtures::fake_grok_encrypted_content;
     use crate::upstream::transport::MockTransport;
     use http::Method;
     use http_body_util::BodyExt;

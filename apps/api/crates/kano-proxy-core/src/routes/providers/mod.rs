@@ -157,7 +157,7 @@ async fn patch_account(
             let Ok(serialized) = serde_json::to_string(map) else {
                 return error(StatusCode::BAD_REQUEST, "invalid request_body");
             };
-            if serialized.len() > crate::proxy::request_edits::MAX_REQUEST_BODY_BYTES {
+            if serialized.len() > crate::convert::request_edits::MAX_REQUEST_BODY_BYTES {
                 return error(StatusCode::BAD_REQUEST, "request_body too large");
             }
             Some(Some(serialized))
@@ -173,9 +173,9 @@ async fn patch_account(
     if allow_credits.is_some() && !builtin.is_some_and(|p| get_adapter(p).supports_credit_spillover()) {
         return error(StatusCode::BAD_REQUEST, "allow_credits is not supported for this provider");
     }
-    // Both adapters build the upstream body field by field and never carry a fast-mode field,
-    // so the switch would promise something it cannot do (docs/providers.md § Request edits).
-    if strip_fast_mode.is_some() && matches!(builtin, Some(ProviderId::Grok | ProviderId::Antigravity)) {
+    // Where the adapter never carries a fast-mode field, the switch would promise something it
+    // cannot do (docs/providers.md § Request edits).
+    if strip_fast_mode.is_some() && builtin.is_some_and(|p| !get_adapter(p).supports_strip_fast_mode()) {
         return error(StatusCode::BAD_REQUEST, "strip_fast_mode is not supported for this provider");
     }
     // Custom request fields are for custom endpoints and CLI providers only — builtin adapters
@@ -188,7 +188,7 @@ async fn patch_account(
     // that is not one of the caller's endpoints or CLI providers goes on to the row's 404.
     if force_cache_ttl_1h.is_some() {
         let anthropic = match builtin {
-            Some(builtin) => builtin == ProviderId::ClaudeCode,
+            Some(builtin) => get_adapter(builtin).supports_cache_ttl(),
             None => {
                 let user_id = &session.user.id;
                 let format = match get_custom_provider_by_slug(state.pool(), user_id, &provider).await {
@@ -228,7 +228,7 @@ async fn patch_account(
             "strip_fast_mode": stored.strip_fast_mode,
             "strip_claude_code_line": stored.strip_claude_code_line,
             "force_cache_ttl_1h": stored.force_cache_ttl_1h,
-            "request_body": crate::proxy::request_edits::parse_request_body_json(stored.request_body_json.as_deref()).map(Value::Object),
+            "request_body": crate::convert::request_edits::parse_request_body_json(stored.request_body_json.as_deref()).map(Value::Object),
         }))
         .into_response(),
         // A row the viewer borrows exists, but changing it is the owner's right.
@@ -953,7 +953,7 @@ mod tests {
             assert_eq!(res.status(), StatusCode::BAD_REQUEST);
             assert_eq!(body_json(res).await["error"], "invalid request_body");
         }
-        let oversized = json!({ "big": "x".repeat(crate::proxy::request_edits::MAX_REQUEST_BODY_BYTES + 1) });
+        let oversized = json!({ "big": "x".repeat(crate::convert::request_edits::MAX_REQUEST_BODY_BYTES + 1) });
         let too_large = call(
             &state,
             request("PATCH", "/api/providers/gw-openai/accounts/acc_gw_o", Some(&cookie), Some(json!({ "request_body": oversized }))),

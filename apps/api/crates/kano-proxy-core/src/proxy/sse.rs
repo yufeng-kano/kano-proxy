@@ -10,7 +10,7 @@
 //!   starts: keepalives fire from t=0 while `run` acquires an account and reaches upstream,
 //!   then `pipe_upstream` relays the body under the same rules.
 //!
-//! Backpressure is [`crate::proxy::backpressure`]'s bounded channel: `Emitter::enqueue` parks
+//! Backpressure is [`crate::convert::backpressure`]'s bounded channel: `Emitter::enqueue` parks
 //! while the client is not consuming, so timers pause with the pump — a client stall is not an
 //! upstream silence gap.
 //!
@@ -29,7 +29,7 @@ use bytes::Bytes;
 use futures::StreamExt;
 use tokio::time::Instant;
 
-use crate::proxy::backpressure::{backpressured_byte_stream, Emitter};
+use crate::convert::backpressure::{backpressured_byte_stream, Emitter};
 use crate::upstream::transport::ByteStream;
 
 const KEEPALIVE_COMMENT: Bytes = Bytes::from_static(b": keepalive\n\n");

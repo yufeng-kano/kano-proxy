@@ -18,11 +18,11 @@ use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Map, Value};
 
 use crate::app::now_seconds;
+use crate::convert::codex_openai::codex_error_message;
+use crate::convert::openai_anthropic::js_string;
+use crate::convert::sse_error_rewrite::rewrite_sse_errors;
+use crate::convert::sse_lines::read_sse_lines_default;
 use crate::ids::new_id;
-use crate::proxy::codex_openai::codex_error_message;
-use crate::proxy::openai_anthropic::js_string;
-use crate::proxy::sse_error_rewrite::rewrite_sse_errors;
-use crate::proxy::sse_lines::read_sse_lines_default;
 
 /// A request field the proxy cannot honour (needs server-side state, or an unconvertible
 /// part). Route → `400 unsupported_field`.
@@ -1247,7 +1247,7 @@ fn responses_failed_line(line: &str, model: &str) -> String {
 /// Rewrites dispatch's OpenAI-shaped in-stream error lines (`data: {"error":…}` — pool
 /// exhaustion, upstream non-2xx, stall) into a `response.failed` event, leaving every other
 /// byte of the relayed Responses SSE untouched. Only error candidates are buffered, up to
-/// [`crate::proxy::sse_error_rewrite::MAX_PROXY_ERROR_BYTES`].
+/// [`crate::convert::sse_error_rewrite::MAX_PROXY_ERROR_BYTES`].
 pub fn rewrite_openai_error_frames_to_responses<S>(
     body: S,
     model: String,

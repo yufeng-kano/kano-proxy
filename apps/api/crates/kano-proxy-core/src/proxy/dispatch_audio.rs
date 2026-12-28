@@ -16,10 +16,11 @@ use bytes::Bytes;
 use futures::StreamExt;
 use http::header;
 
+use crate::AppState;
+use crate::convert::backpressure::backpressured_byte_stream;
 use crate::logging::usage_capture::{from_openai_usage, NormalizedUsage, UsageSniffer};
 use crate::pool::extension::HeaderAudience;
 use crate::providers::types::{AdapterError, AudioForm, CallExtras};
-use crate::proxy::backpressure::backpressured_byte_stream;
 use crate::proxy::dispatch::{
     apply_usage, body_stream, canonical_model_id, dispatch_non_stream_with, is_event_stream,
     passthrough_stream_headers, settle_and_log, stream_close_error_code, Delivery, NonStreamDelivery,
@@ -32,7 +33,6 @@ use crate::proxy::sse::{
 use crate::proxy::wire_openai::OpenAiWire;
 use crate::routing::types::RoutingCandidate;
 use crate::upstream::transport::ByteStream;
-use crate::AppState;
 
 /// At most this much of a JSON body is buffered to read `usage` from once it ends; the bytes
 /// themselves still pass through untouched.

@@ -17,13 +17,13 @@ use std::collections::{HashMap, VecDeque};
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
 
-use crate::providers::types::ChatCompletionRequest;
-use crate::proxy::gemini_wire::{
+use crate::convert::gemini_wire::{
     block_reason, effort_thinking_config, empty_turn_failure, first_finish_reason, gemini_parts,
     inline_data_of, inline_part, normalize_gemini_usage, open_with_user_turn, openai_finish_reason,
     prompt_blocked, push_content, random_hex, sanitize_json_schema, schema_dialect_for, thought_signature,
     truthy, unwrap_antigravity_response, InlineData, SchemaDialect, SseDataLines, UPSTREAM_HEARTBEAT,
 };
+use crate::convert::request::ChatCompletionRequest;
 use crate::upstream::transport::ByteStream;
 use crate::utils::audio::audio_inline;
 

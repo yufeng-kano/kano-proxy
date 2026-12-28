@@ -26,15 +26,15 @@ use super::custom_openai::{
 use super::types::{
     AdapterError, CallExtras, ChatCompletionRequest, DynAdapter, ListedModels, ProviderAdapter,
 };
-use crate::db::custom_providers::CustomProviderRow;
-use crate::pool::acquire::AcquiredAccount;
-use crate::proxy::openai_anthropic::{
+use crate::AppState;
+use crate::convert::openai_anthropic::{
     add_conversion_cache_control, anthropic_sse_to_openai_stream, anthropic_to_openai_response,
     openai_to_anthropic_messages, prompt_cache_key_from_anthropic_metadata, AnthropicMessagesInput,
 };
-use crate::proxy::request_edits::apply_request_body_template;
+use crate::convert::request_edits::apply_request_body_template;
+use crate::db::custom_providers::CustomProviderRow;
+use crate::pool::acquire::AcquiredAccount;
 use crate::upstream::transport::{UpstreamRequest, UpstreamTransport};
-use crate::AppState;
 
 /// The beta whose presence marks a request as Claude Code to Anthropic's usage accounting
 /// (docs/providers.md § Request edits). Dropped from a forwarded client list with the
