@@ -148,16 +148,11 @@ export function defineDocsConfig(): UserConfig<DefaultTheme.Config> {
     title: SITE_NAME,
     cleanUrls: true,
     lastUpdated: LAST_UPDATED,
-    // Same mark as the admin UI's favicon (apps/web/index.html). Not
-    // base-prefixed automatically, so the path is written in full.
+    // The web app's own icon files (apps/web/public), served from the same host.
+    // The paths carry no base: VitePress does not add it to head tags.
     head: [
-      [
-        "link",
-        {
-          rel: "icon",
-          href: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23111111'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='16' font-family='system-ui' fill='%23f5f5f5'%3Ek%3C/text%3E%3C/svg%3E",
-        },
-      ],
+      ["link", { rel: "icon", href: "/favicon.ico", sizes: "32x32" }],
+      ["link", { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" }],
       ["meta", { property: "og:type", content: "website" }],
       ["meta", { property: "og:site_name", content: SITE_NAME }],
       ["meta", { name: "twitter:card", content: "summary" }],

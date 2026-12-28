@@ -55,7 +55,7 @@ kano-proxy/
             test_support.rs # test only: a fresh database per test with both histories
     cli/                 # the kano-proxy CLI — its own crate and release pipeline
     web/                 # Vue + Vite, built to static files
-      public/            # robots.txt (the noindex header is nginx's, deploy/web/nginx.conf)
+      public/            # the brand mark (favicon.svg, favicon.ico) and robots.txt (the noindex header is nginx's, deploy/web/nginx.conf)
       src/
         main.ts          # the app: createWebApp with Teams, App connect and, when the public site is on, the public pages
         bootstrap.ts     # createWebApp: app, router and extension composition

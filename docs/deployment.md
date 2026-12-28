@@ -217,7 +217,7 @@ object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
 
 - `script-src 'unsafe-inline'`: the SPA shell's inline script resolves the theme before the first paint, VitePress writes inline scripts into every docs page (the appearance check, and the page hash map, which changes with each build), and the public pages' static HTML carries one that marks JavaScript as running ([public-pages.md](./public-pages.md) § Without JavaScript). A hash list would break on the next build. Scripts still load from this origin only.
 - `style-src 'unsafe-inline'`: the SPA shell's `<style>`, and `style` attributes on the static pages and in VitePress.
-- `img-src`: `data:` is the favicon and the docs' icons, `https://*.googleusercontent.com` the signed-in user's Google picture.
+- `img-src`: `data:` is the docs' icons, `https://*.googleusercontent.com` the signed-in user's Google picture.
 - `font-src 'self' data:`: fonts load from this origin or inline.
 - `connect-src 'self'`: the SPA and the docs search call only this origin. On API responses the headers change nothing for clients: a CSP governs the document it arrives with, and CORS is untouched.
 - `object-src 'none'`, `base-uri 'none'`: no page embeds plugins or sets a `<base>`.

@@ -52,7 +52,7 @@ function cancel() {
   <div class="page">
     <AppCard class="panel">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">k</span>
+        <img class="brand-mark" src="/favicon.svg" alt="" />
         <span class="brand-name">{{ SITE.name }}</span>
       </div>
 
@@ -114,15 +114,9 @@ function cancel() {
 }
 
 .brand-mark {
-  display: inline-grid;
-  place-items: center;
   width: 24px;
   height: 24px;
-  border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-bold);
+  flex-shrink: 0;
 }
 
 .brand-name {

@@ -142,6 +142,14 @@ Two conventions worth stating because they are easy to violate accidentally:
 - **Weight carries as much signal as color.** The active nav item is a filled pill *and* a step up in font weight; the fill alone is a ~2% luminance delta and reads as noise without it.
 - **Never transition `all`** — name the properties. Hover and press use `--duration-fast`; a panel entering uses `--ease-enter` at `--duration-slow` and leaving uses `--ease-exit` at `--duration`, asymmetric on purpose: an entrance should be seen, an exit should get out of the way.
 
+### Brand mark
+
+A deer antler with a gold star, a silver star and a pink ribbon on a rounded square of blue (`#4c60ab`; the antler `#f3e6d2`, the gold `#fbd164`, the ribbon `#f9bccb`). The antler, the gold star and the ribbon together read as a K. It is a logo, not a control, so it keeps its own colors in both themes and never takes `--accent`.
+
+- `apps/web/public/favicon.svg` is the source, with the rounded corners drawn in. Every place that shows the mark (sidebar, mobile header, sign-in layout, public pages, both authorize pages) is an `<img>` of that file, so the tab and the page show one icon.
+- `apps/web/public/favicon.ico` holds 16, 32 and 48px for clients that do not take SVG. Its 16px picture is a simplified cut: larger, without the silver star. Redraw it whenever the SVG changes.
+- `index.html` and the docs site link both files.
+
 ## Component primitives
 
 `apps/web/src/components/ui/` holds the shared vocabulary. Pages compose these rather than restyling their own variants:
@@ -481,7 +489,7 @@ The one page allowed to scroll the content region: release notes are prose, read
 ## Login page
 
 - Two-column split: dark brand panel (left) + sign-in panel (right). Collapses to a single column below **860px**, where the brand panel becomes a compact header strip.
-- Brand panel content: enlarged `k` mark, product pitch, and the provider list sourced from the shared `PROVIDERS` constant in `apps/web/src/types/index.ts` (single source of truth with Providers/Models — do not retype provider names; their display names and blurbs come from the message catalog). On an instance with the public site on, the mark and wordmark link to the home page (the `landing` option, [public-pages.md](./public-pages.md) § Routes).
+- Brand panel content: the brand mark, enlarged, product pitch, and the provider list sourced from the shared `PROVIDERS` constant in `apps/web/src/types/index.ts` (single source of truth with Providers/Models — do not retype provider names; their display names and blurbs come from the message catalog). On an instance with the public site on, the mark and wordmark link to the home page (the `landing` option, [public-pages.md](./public-pages.md) § Routes).
 - Sign-in button follows Google Sign-In branding: white surface, `#dadce0` border, official four-color G mark inlined as SVG (no CDN/remote asset). Dark theme uses Google's dark variant (`#131314` surface, `#8e918f` border).
 - Auth errors render in-panel via the shared banner style.
 - Site footer pinned to the bottom of the sign-in panel: `© <year> <site name>` on the left, a **Documentation** link (`/docs/`, catalog key `nav.docs`), the `loginLinks` `main.ts` passes (Terms of Service and Privacy Notice, only with the public site on) and the contact `mailto:` link on the right. The year is computed at render so it never goes stale.

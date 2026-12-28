@@ -36,11 +36,11 @@ const year = String(new Date().getFullYear())
     <aside class="login-brand">
       <div class="login-brand-inner">
         <RouterLink v-if="landing" :to="landing" class="login-logo">
-          <span class="login-mark" aria-hidden="true">k</span>
+          <img class="login-mark" src="/favicon.svg" alt="" />
           <span class="login-wordmark">{{ SITE.name }}</span>
         </RouterLink>
         <div v-else class="login-logo">
-          <span class="login-mark" aria-hidden="true">k</span>
+          <img class="login-mark" src="/favicon.svg" alt="" />
           <span class="login-wordmark">{{ SITE.name }}</span>
         </div>
 
@@ -173,17 +173,9 @@ body:has(.login-page) {
 }
 
 .login-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   width: var(--space-10);
   height: var(--space-10);
-  border-radius: var(--radius);
-  background: var(--brand-text);
-  color: var(--brand-bg);
-  font-size: var(--text-lg);
-  font-weight: var(--weight-bold);
-  letter-spacing: var(--tracking-tighter);
+  flex-shrink: 0;
 }
 
 .login-wordmark {

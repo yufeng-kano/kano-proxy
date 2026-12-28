@@ -26,7 +26,7 @@ const year = String(new Date().getFullYear())
     <header class="public-header">
       <div class="public-bar">
         <RouterLink to="/home" class="public-logo" :aria-label="copy.brandHome">
-          <span class="public-mark" aria-hidden="true">k</span>
+          <img class="public-mark" src="/favicon.svg" alt="" />
           <span class="public-wordmark">{{ SITE.name }}</span>
         </RouterLink>
         <nav class="public-nav" :aria-label="copy.primaryNav">
@@ -107,17 +107,9 @@ body:has(.public-page) {
 }
 
 .public-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   width: var(--space-8);
   height: var(--space-8);
-  border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: var(--text-md);
-  font-weight: var(--weight-bold);
-  letter-spacing: var(--tracking-tighter);
+  flex-shrink: 0;
 }
 
 .public-wordmark {
