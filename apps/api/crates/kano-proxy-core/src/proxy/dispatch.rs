@@ -21,13 +21,15 @@ use bytes::Bytes;
 use http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use serde_json::{Map, Value};
 
+use crate::AppState;
 use crate::app::now_ms;
+use crate::convert::request_edits::{edit_anthropic_body, edit_chat_request};
+use crate::http::json_response;
 use crate::logging::request_log::{log_request, LogEntry};
 use crate::logging::usage_capture::{NormalizedUsage, UsageSniffer};
-use crate::pricing::litellm::{model_price, ModelPrice};
 use crate::pool::extension::{settle_lease, AttemptLease, HeaderAudience, LeaseOutcome};
+use crate::pricing::litellm::{model_price, ModelPrice};
 use crate::providers::types::{AdapterError, CallExtras, ChatCompletionRequest};
-use crate::proxy::request_edits::{edit_anthropic_body, edit_chat_request};
 use crate::proxy::dispatch_walk::{
     recompute_unavailable_until, walk_candidates, CandidateCaller, WalkOpts, WalkOutcome,
     WalkProgress,
@@ -42,7 +44,6 @@ use crate::proxy::wire::{NonStreamResponse, Wire};
 use crate::proxy::wire_anthropic::AnthropicWire;
 use crate::proxy::wire_openai::OpenAiWire;
 use crate::routing::types::RoutingCandidate;
-use crate::AppState;
 
 /// `request_logs.model`/`provider` always store the expanded canonical `provider/upstream_model`
 /// target, never a model-group alias.
@@ -84,14 +85,6 @@ fn retry_after_seconds(until_ms: i64) -> u64 {
     let remaining_ms = until_ms - now_ms();
     let seconds = remaining_ms.div_euclid(1000) + i64::from(remaining_ms.rem_euclid(1000) > 0);
     seconds.clamp(1, 60) as u64
-}
-
-pub(crate) fn json_response(status: StatusCode, body: &Value) -> Response {
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .expect("response builds")
 }
 
 fn with_header(mut res: Response, name: HeaderName, value: &str) -> Response {

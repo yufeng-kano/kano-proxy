@@ -11,7 +11,7 @@
 use base64::Engine;
 use serde_json::Value;
 
-use crate::proxy::anthropic_client_tools;
+use crate::convert::anthropic_client_tools;
 
 /// Fallback image token estimate when dimensions cannot be read (e.g. remote URL or unknown format).
 const FALLBACK_IMAGE_TOKENS: u64 = 1000;

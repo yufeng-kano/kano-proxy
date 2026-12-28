@@ -19,16 +19,16 @@ use http::StatusCode;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::AppState;
+use crate::convert::codex_openai::{codex_sse_to_openai_stream, collect_codex_sse, CodexSseOptions};
+use crate::convert::request_edits::{extract_session_uuid, fit_session_id};
+use crate::convert::responses_openai::collect_responses_sse;
 use crate::db::accounts::{iso_from_ms, parse_iso_ms};
+use crate::http::json_response;
 use crate::ids::random_uuid;
 use crate::pool::{AcquiredAccount, StoredCredential};
-use crate::proxy::codex_openai::{codex_sse_to_openai_stream, collect_codex_sse, CodexSseOptions};
-use crate::proxy::dispatch::json_response;
-use crate::proxy::request_edits::{extract_session_uuid, fit_session_id};
-use crate::proxy::responses_openai::collect_responses_sse;
 use crate::upstream::{UpstreamRequest, UpstreamResponse};
 use crate::utils::reasoning::map_reasoning;
-use crate::AppState;
 
 use super::codex_models::fetch_codex_models;
 use super::codex_reasoning_cache::{
@@ -738,6 +738,14 @@ impl ProviderAdapter for CodexAdapter {
         true
     }
 
+    fn speaks_responses(&self) -> bool {
+        true
+    }
+
+    fn estimate_count_tokens(&self) -> bool {
+        true
+    }
+
     async fn refresh_if_needed(&self, cx: &AppState, account: AcquiredAccount) -> Result<AcquiredAccount, AdapterError> {
         Ok(refresh_codex(cx, account).await)
     }
@@ -896,11 +904,11 @@ impl ProviderAdapter for CodexAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::convert::openai_anthropic::anthropic_to_openai_chat_request;
     use crate::db::test_support::{insert_account, insert_user, skip_without_db, test_pool, test_state};
     use crate::providers::codex_models::CODEX_CLIENT_VERSION;
-    use crate::proxy::openai_anthropic::anthropic_to_openai_chat_request;
-    use crate::upstream::transport::RecordedRequest;
     use crate::upstream::MockTransport;
+    use crate::upstream::transport::RecordedRequest;
     use serde_json::json;
     use std::time::Duration;
 

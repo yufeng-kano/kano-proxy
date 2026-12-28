@@ -12,12 +12,12 @@ use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Map, Value};
 
-use crate::providers::grok_encrypted_content::is_valid_grok_encrypted_content;
-use crate::providers::ProviderId;
-use crate::proxy::anthropic_client_tools;
-use crate::proxy::gemini_wire::{truthy, UPSTREAM_HEARTBEAT};
-use crate::proxy::openai_anthropic::{anthropic_output_format, strip_cache_control};
-use crate::proxy::sse_lines::read_sse_lines_default;
+use crate::convert::anthropic_client_tools;
+use crate::convert::gemini_wire::{truthy, UPSTREAM_HEARTBEAT};
+use crate::convert::grok_encrypted_content::is_valid_grok_encrypted_content;
+use crate::convert::openai_anthropic::{anthropic_output_format, strip_cache_control};
+use crate::convert::sse_lines::read_sse_lines_default;
+use crate::provider_id::ProviderId;
 use crate::utils::reasoning::{map_reasoning, parse_reasoning_effort, ReasoningEffort};
 
 // ── Request conversion ─────────────────────────────────────────────────────
@@ -1444,7 +1444,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::providers::grok_encrypted_content::test_fixtures::fake_grok_encrypted_content;
+    use crate::convert::grok_encrypted_content::test_fixtures::fake_grok_encrypted_content;
     use std::sync::{Arc, Mutex};
 
     fn sse(events: &[Value]) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {

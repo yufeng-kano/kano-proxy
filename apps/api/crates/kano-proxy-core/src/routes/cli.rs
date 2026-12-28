@@ -116,7 +116,7 @@ fn shared_item(state: &AppState, shared: &ViewerSharedCli) -> Value {
         "strip_fast_mode": account.strip_fast_mode,
         "strip_claude_code_line": account.strip_claude_code_line,
         "force_cache_ttl_1h": account.force_cache_ttl_1h,
-        "has_request_body": crate::proxy::request_edits::parse_request_body_json(account.request_body_json.as_deref()).is_some(),
+        "has_request_body": crate::convert::request_edits::parse_request_body_json(account.request_body_json.as_deref()).is_some(),
     })
 }
 

@@ -3,7 +3,7 @@
 //! OpenAI-shaped error line with no finish chunk and no `[DONE]`, so a failure is never
 //! fabricated into a successful turn.
 //!
-//! Lines are split incrementally by [`crate::proxy::sse_lines`]; the output stream is
+//! Lines are split incrementally by [`crate::convert::sse_lines`]; the output stream is
 //! pull-based, so nothing is read from upstream until the client polls.
 
 use std::collections::{HashMap, VecDeque};
@@ -15,8 +15,8 @@ use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Map, Value};
 
 use crate::app::{now_ms, now_seconds};
+use crate::convert::sse_lines::read_sse_lines_default;
 use crate::ids::new_id;
-use crate::proxy::sse_lines::read_sse_lines_default;
 
 /// Called once for a successful completed turn, without buffering the stream: the opaque
 /// replayable output items and the assistant text of the turn.

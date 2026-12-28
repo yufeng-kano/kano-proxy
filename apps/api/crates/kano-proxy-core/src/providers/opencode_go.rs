@@ -23,17 +23,16 @@ use super::custom_openai::{list_models_with, model_entry, non_empty_header, outg
 use super::refresh::{refresh_lead_ms, refresh_oauth_credential, RefreshError};
 use super::types::{
     AdapterError, AudioInput, CallExtras, ChatCompletionRequest, DynAdapter, FetchedUsage, ListedModels,
-    ProviderAdapter, UsageWindow,
+    ProviderAdapter, UsageWindow, MODEL_REFUSAL_HEADER, RATELIMIT_RESET_HINT_HEADER,
 };
 use super::ProviderId;
+use crate::AppState;
 use crate::app::now_ms;
+use crate::convert::openai_anthropic::{content_to_text, prompt_cache_key_from_anthropic_metadata};
+use crate::convert::request_edits::fit_session_id;
 use crate::db::accounts::{iso_from_ms, parse_iso_ms};
 use crate::pool::{AcquiredAccount, StoredCredential};
-use crate::proxy::openai_anthropic::{content_to_text, prompt_cache_key_from_anthropic_metadata};
-use crate::proxy::request_edits::fit_session_id;
-use crate::routing::feedback::{MODEL_REFUSAL_HEADER, RATELIMIT_RESET_HINT_HEADER};
 use crate::upstream::UpstreamRequest;
-use crate::AppState;
 
 const API_BASE: &str = "https://opencode.ai/inference/go";
 
@@ -321,6 +320,16 @@ impl ProviderAdapter for OpencodeGoAdapter {
     }
 
     fn has_messages(&self) -> bool {
+        true
+    }
+
+    // Takes Messages but converts them for most of its models, so it counts with those that
+    // cannot answer the review.
+    fn answers_subagent_review(&self) -> bool {
+        false
+    }
+
+    fn estimate_count_tokens(&self) -> bool {
         true
     }
 

@@ -15,7 +15,7 @@
 use futures::stream::StreamExt;
 use serde_json::{json, Map, Value};
 
-use crate::providers::ProviderId;
+use crate::provider_id::ProviderId;
 use crate::upstream::transport::ByteStream;
 use crate::utils::reasoning::{map_reasoning, ReasoningEffort};
 
@@ -303,15 +303,15 @@ pub fn empty_response_failure(json_body: &Value) -> Option<String> {
 // ── SSE line splitting ─────────────────────────────────────────────────────
 
 /// Split an SSE body into `data:` payload strings without buffering the whole
-/// stream — the shared `proxy::sse_lines` reader (16 MiB line budget) supplies
+/// stream — the shared `convert::sse_lines` reader (16 MiB line budget) supplies
 /// the lines. `[DONE]` is yielded as-is so callers can end cleanly.
 pub struct SseDataLines {
-    lines: crate::proxy::sse_lines::SseLines<ByteStream>,
+    lines: crate::convert::sse_lines::SseLines<ByteStream>,
 }
 
 impl SseDataLines {
     pub fn new(body: ByteStream) -> Self {
-        Self { lines: crate::proxy::sse_lines::read_sse_lines_default(body) }
+        Self { lines: crate::convert::sse_lines::read_sse_lines_default(body) }
     }
 
     /// The next `data:` payload, `None` at end of stream.

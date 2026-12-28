@@ -20,8 +20,8 @@ use std::collections::{HashMap, VecDeque};
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
 
-use crate::proxy::anthropic_client_tools;
-use crate::proxy::gemini_wire::{
+use crate::convert::anthropic_client_tools;
+use crate::convert::gemini_wire::{
     anthropic_stop_reason, block_reason, effort_thinking_config, empty_turn_failure, first_finish_reason,
     gemini_parts, inline_data_of, inline_part, normalize_gemini_usage, open_with_user_turn, prompt_blocked,
     push_content, random_hex, sanitize_json_schema, schema_dialect_for, thought_signature, truthy,

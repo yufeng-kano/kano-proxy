@@ -200,7 +200,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::sse_lines::chunked_bytes;
+    use crate::convert::sse_lines::chunked_bytes;
     use futures::StreamExt;
 
     /// Stands in for `rewriteOpenAIErrorFramesToResponses`: parses the line's JSON and re-frames

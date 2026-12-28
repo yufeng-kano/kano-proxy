@@ -22,13 +22,13 @@ use http::{header, HeaderMap, HeaderValue};
 use serde_json::{json, Map, Value};
 use tokio::time::Instant;
 
+use crate::AppState;
+use crate::convert::backpressure::{backpressured_byte_stream, Emitter};
+use crate::convert::sse_lines::{read_sse_lines_default, SseLines};
 use crate::extensions::ApiKeyIdentity;
-use crate::proxy::backpressure::{backpressured_byte_stream, Emitter};
 use crate::proxy::dispatch::{body_stream, is_event_stream, safe_response_text};
 use crate::proxy::sse::DEFAULT_KEEPALIVE_INTERVAL;
-use crate::proxy::sse_lines::{read_sse_lines_default, SseLines};
 use crate::upstream::transport::ByteStream;
-use crate::AppState;
 
 /// The advisor tool versions this module runs.
 const ADVISOR_TOOL_TYPES: [&str; 1] = ["advisor_20260301"];

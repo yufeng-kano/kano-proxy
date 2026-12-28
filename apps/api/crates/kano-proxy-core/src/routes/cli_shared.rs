@@ -101,7 +101,7 @@ fn cli_provider_list_item(
         "strip_fast_mode": account.is_some_and(|a| a.strip_fast_mode),
         "strip_claude_code_line": account.is_some_and(|a| a.strip_claude_code_line),
         "force_cache_ttl_1h": account.is_some_and(|a| a.force_cache_ttl_1h),
-        "request_body": account.and_then(|a| crate::proxy::request_edits::parse_request_body_json(a.request_body_json.as_deref())).map(Value::Object),
+        "request_body": account.and_then(|a| crate::convert::request_edits::parse_request_body_json(a.request_body_json.as_deref())).map(Value::Object),
     })
 }
 

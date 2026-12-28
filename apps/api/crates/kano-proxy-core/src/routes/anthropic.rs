@@ -20,7 +20,6 @@ use crate::http::errors::ApiError;
 use crate::logging::request_log::LogEntry;
 use crate::providers::codex_count::count_anthropic_tokens;
 use crate::providers::opencode_go::SESSION_HEADER;
-use crate::providers::ProviderId;
 use crate::proxy::dispatch::{
     canonical_model_id, dispatch_anthropic_messages, AnthropicDispatchOptions, AnthropicEndpoint,
 };
@@ -32,23 +31,10 @@ use crate::proxy::safeguard::{
     SafeguardDispatch, SafeguardSpec,
 };
 use crate::utils::loop_guard::{detect_anthropic_tool_loop, loop_detected_message};
-use crate::utils::model::logging_provider_from_raw_model;
 use crate::AppState;
 
-use super::openai::{affinity_from, log_model, model_string, no_retry, refusal, spawn_log};
-use super::resolve_request::{resolve_request_model, ResolutionFailure};
-
-/// Builtins that expose `adapter.messages` but **convert** to a non-Anthropic upstream format
-/// rather than passing the body through: grok → xAI Responses, antigravity → Gemini
-/// `GenerateContent`. Everything else with a `messages()` (claude-code, opencode-go, custom
-/// anthropic-format) is a true native passthrough, which is what decides `cache_control`
-/// handling and whether the tool-loop guard runs (docs/api.md § Degenerate tool-call loop
-/// guard).
-const CONVERTING_MESSAGES_PROVIDERS: [&str; 2] = ["grok", "antigravity"];
-
-pub(crate) fn is_native_anthropic_passthrough(provider: &str, has_messages: bool) -> bool {
-    has_messages && !CONVERTING_MESSAGES_PROVIDERS.contains(&provider)
-}
+use super::openai::{affinity_from, model_string, no_retry, refusal, spawn_log};
+use super::resolve_request::{log_resolution_failure, resolve_request_model, ResolutionFailure};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -85,34 +71,17 @@ fn resolution_failure(
     model_raw: &str,
     started: i64,
 ) -> Response {
-    let (status, code) = match failure {
-        ResolutionFailure::GroupNotFound { .. } => (404, "group_not_found"),
-        ResolutionFailure::InvalidModel { .. } => (400, "invalid_model"),
-    };
-    spawn_log(
+    let (status, message) = log_resolution_failure(
         cx,
-        LogEntry {
-            provider: logging_provider_from_raw_model(model_raw),
-            model: log_model(model_raw),
-            ..refusal(id, started, status, code)
-        },
+        id,
+        failure,
+        model_raw,
+        started,
+        "anthropic",
+        "model must be provider/model (e.g. claude-code/claude-opus-5, grok/grok-4.5)",
     );
-    match failure {
-        ResolutionFailure::GroupNotFound { slug } => no_retry(ApiError::anthropic(
-            StatusCode::NOT_FOUND,
-            "not_found_error",
-            &format!("unknown group endpoint \"{slug}\""),
-        )),
-        ResolutionFailure::InvalidModel { group_slug } => {
-            let message = match group_slug {
-                Some(slug) => format!(
-                    "model must be one of this group endpoint's configured models (see GET /g/{slug}/anthropic/v1/models)"
-                ),
-                None => "model must be provider/model (e.g. claude-code/claude-opus-5, grok/grok-4.5)".to_string(),
-            };
-            no_retry(ApiError::anthropic(StatusCode::BAD_REQUEST, "invalid_request_error", &message))
-        }
-    }
+    let error_type = if status == StatusCode::NOT_FOUND { "not_found_error" } else { "invalid_request_error" };
+    no_retry(ApiError::anthropic(status, error_type, &message))
 }
 
 fn invalid_json() -> Response {
@@ -198,11 +167,6 @@ fn advisor_route_call(
     Box::pin(async move { handle_messages(&cx, &id, slug.as_deref(), &headers, body, now_ms(), false).await })
 }
 
-/// Whether the advisor tool is the proxy's to run for this target: everything but `claude-code`.
-fn proxy_runs_advisor(provider: &str, body: &Map<String, Value>) -> bool {
-    provider != ProviderId::ClaudeCode.as_str() && advisor::involved(body)
-}
-
 async fn handle_messages(
     cx: &AppState,
     id: &ApiKeyIdentity,
@@ -239,7 +203,7 @@ async fn handle_messages(
     // The advisor tool off claude-code: the proxy runs it, and auto mode's classifier sees the
     // whole relayed message. A `max_tokens: 0` review only needs the request rewrite.
     let advisor_headers;
-    let (body, headers) = if advisor_allowed && proxy_runs_advisor(&resolved.primary.provider, &body) {
+    let (body, headers) = if advisor_allowed && !resolved.primary.adapter.runs_advisor() && advisor::involved(&body) {
         if body.get("max_tokens").and_then(Value::as_u64) != Some(0) {
             let context = AdvisorContext::new(cx.clone(), id.clone(), slug.map(str::to_string), headers.clone(), advisor_route_call);
             let response = advisor::run(context, body).await;
@@ -254,14 +218,13 @@ async fn handle_messages(
         (body, headers)
     };
 
-    let native = is_native_anthropic_passthrough(&resolved.primary.provider, resolved.primary.adapter.has_messages());
+    let native = resolved.primary.adapter.passes_messages_through();
 
     // Standalone auto-mode subagent review (`max_tokens: 0` with a trailing assistant `tool_use`):
     // non-native upstreams reject `max_tokens: 0` or trailing assistant turns, so classify the
-    // trailing tool uses directly using the resolved candidates. OpenCode Go takes Messages but
-    // converts them for most of its models, so it counts with those.
+    // trailing tool uses directly using the resolved candidates.
     if let (Some(spec), Some(dispatch)) = (&safeguard_spec, &safeguard_dispatch) {
-        if (!native || resolved.primary.provider == ProviderId::OpencodeGo.as_str()) && is_subagent_review_request(&body) {
+        if !resolved.primary.adapter.answers_subagent_review() && is_subagent_review_request(&body) {
             return handle_subagent_review(cx, dispatch, spec, &body).await;
         }
     }
@@ -385,25 +348,6 @@ async fn handle_messages(
 // POST /anthropic/v1/messages/count_tokens
 // ---------------------------------------------------------------------------------------
 
-/// How count_tokens answers when the provider has no upstream counting endpoint.
-#[derive(Clone, Copy)]
-enum LocalCountMode {
-    /// The in-process `o200k_base` tokenizer (codex and opencode-go, providers/codex_count.rs).
-    Local,
-    /// The sentinel `{"input_tokens": 0}` (grok, url-less custom-openai).
-    Stub,
-}
-
-/// A builtin's local answer, or `None` when a real upstream count exists and dispatch handles
-/// it (claude-code forwards natively, antigravity calls `v1internal:countTokens`).
-fn count_tokens_local_mode(provider: ProviderId) -> Option<LocalCountMode> {
-    match provider {
-        ProviderId::Codex | ProviderId::OpencodeGo => Some(LocalCountMode::Local),
-        ProviderId::Grok => Some(LocalCountMode::Stub),
-        _ => None,
-    }
-}
-
 async fn count_tokens(
     State(state): State<AppState>,
     Extension(id): Extension<ApiKeyIdentity>,
@@ -430,7 +374,7 @@ pub async fn handle_anthropic_count_tokens(
     };
     // The advisor tool off claude-code: counted as the executor would receive it.
     let advisor_headers;
-    let (body, headers) = if proxy_runs_advisor(&resolved.primary.provider, &body) {
+    let (body, headers) = if !resolved.primary.adapter.runs_advisor() && advisor::involved(&body) {
         advisor_headers = advisor::without_advisor_beta(headers);
         (advisor::rewrite_request(&body), &advisor_headers)
     } else {
@@ -442,20 +386,9 @@ pub async fn handle_anthropic_count_tokens(
     // custom-openai endpoints with the sentinel zero. Never a 400: a failed count_tokens sends
     // Claude Code into a parallel max_tokens:1 probe burst against the real upstream
     // (docs/api.md § count_tokens, measured 2026-08-22).
-    let local_mode = if resolved.primary.is_builtin {
-        ProviderId::parse(&resolved.primary.provider).and_then(count_tokens_local_mode)
-    } else if resolved.primary.adapter.has_count_tokens() {
-        None
-    } else if resolved.primary.adapter.estimate_count_tokens() {
-        Some(LocalCountMode::Local)
-    } else {
-        Some(LocalCountMode::Stub)
-    };
-    if let Some(mode) = local_mode {
-        let tokens = match mode {
-            LocalCountMode::Local => count_anthropic_tokens(&Value::Object(body)),
-            LocalCountMode::Stub => None,
-        };
+    let adapter = &resolved.primary.adapter;
+    if !adapter.has_count_tokens() {
+        let tokens = if adapter.estimate_count_tokens() { count_anthropic_tokens(&Value::Object(body)) } else { None };
         spawn_log(
             cx,
             LogEntry {
@@ -475,7 +408,7 @@ pub async fn handle_anthropic_count_tokens(
 
     // Native passthrough gets the full anthropic-* + client-fingerprint header set; converting
     // providers such as antigravity keep the narrow passthrough_headers set.
-    let count_headers = if is_native_anthropic_passthrough(&resolved.primary.provider, resolved.primary.adapter.has_messages()) {
+    let count_headers = if resolved.primary.adapter.passes_messages_through() {
         native_anthropic_passthrough_headers(headers)
     } else {
         passthrough_headers(headers)
@@ -527,6 +460,7 @@ mod tests {
     use super::super::resolve_request::test_support::{body_json, drain_sse, fixture, sse_events, Fixture};
     use super::*;
     use crate::db::test_support::skip_without_db;
+    use crate::providers::ProviderId;
     use axum::http::StatusCode;
     use serde_json::json;
     use tower::ServiceExt;
@@ -553,12 +487,13 @@ mod tests {
 
     #[test]
     fn only_a_true_anthropic_passthrough_skips_the_loop_guard() {
-        assert!(is_native_anthropic_passthrough("claude-code", true));
-        assert!(is_native_anthropic_passthrough("mygw", true));
+        let passes = |provider| crate::providers::registry::get_adapter(provider).passes_messages_through();
+        assert!(passes(ProviderId::ClaudeCode));
+        assert!(passes(ProviderId::OpencodeGo));
         // grok and antigravity expose `messages()` but convert to another wire.
-        assert!(!is_native_anthropic_passthrough("grok", true));
-        assert!(!is_native_anthropic_passthrough("antigravity", true));
-        assert!(!is_native_anthropic_passthrough("codex", false));
+        assert!(!passes(ProviderId::Grok));
+        assert!(!passes(ProviderId::Antigravity));
+        assert!(!passes(ProviderId::Codex));
     }
 
     // ---- routes ----
@@ -988,7 +923,7 @@ mod tests {
         f.mock.respond_json(StatusCode::FORBIDDEN, region.clone());
         let response = f.router().oneshot(post("opencode-go/deepseek-v4-pro", "/anthropic/v1/messages")).await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "upstream's own refusal, not a 503");
-        assert!(!response.headers().contains_key(crate::routing::feedback::MODEL_REFUSAL_HEADER));
+        assert!(!response.headers().contains_key(crate::providers::types::MODEL_REFUSAL_HEADER));
         assert_eq!(body_json(response).await, region);
 
         // A spent limit is the account's: it is benched until the time upstream states.

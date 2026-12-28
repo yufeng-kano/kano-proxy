@@ -4,7 +4,7 @@
 //!
 //! Wire details are derived from CLIProxyAPI (MIT), which is the source of truth for this
 //! undocumented backend — each non-obvious choice cites the file it came from. Both public
-//! surfaces are conversions (`proxy::gemini_openai`, `proxy::gemini_anthropic`); there is no
+//! surfaces are conversions (`convert::gemini_openai`, `convert::gemini_anthropic`); there is no
 //! native passthrough here.
 
 use std::sync::Arc;
@@ -20,25 +20,25 @@ use rand::Rng;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::AppState;
 use crate::app::now_ms;
-use crate::db::accounts::parse_iso_ms;
-use crate::ids::random_uuid;
-use crate::pool::acquire::{save_credential, AcquiredAccount, StoredCredential};
-use crate::proxy::dispatch::json_response;
-use crate::proxy::gemini_anthropic::{
+use crate::convert::gemini_anthropic::{
     anthropic_to_gemini_request, gemini_response_to_anthropic, gemini_sse_to_anthropic_stream,
 };
-use crate::proxy::gemini_openai::{gemini_response_to_openai, gemini_sse_to_openai_stream, openai_to_gemini_request};
-use crate::proxy::gemini_wire::empty_response_failure;
-use crate::routing::feedback::RATELIMIT_RESET_HINT_HEADER;
+use crate::convert::gemini_openai::{gemini_response_to_openai, gemini_sse_to_openai_stream, openai_to_gemini_request};
+use crate::convert::gemini_wire::empty_response_failure;
+use crate::db::accounts::parse_iso_ms;
+use crate::http::json_response;
+use crate::ids::random_uuid;
+use crate::pool::acquire::{save_credential, AcquiredAccount, StoredCredential};
 use crate::upstream::transport::{TransportError, UpstreamRequest, UpstreamResponse};
-use crate::AppState;
 
 use super::antigravity_limits::{antigravity_bench_until, is_antigravity_no_capacity};
 use super::refresh::{refresh_oauth_credential, RefreshError};
 use super::types::{
     AdapterError, AudioInput, CallExtras, ChatCompletionRequest, DynAdapter, FetchedUsage, ListedModels,
     ProviderAdapter, UpstreamModel, UsageWindow,
+    RATELIMIT_RESET_HINT_HEADER,
 };
 
 /// Tried in order. `daily-` is the one the desktop app prefers and is the higher-capacity of
@@ -930,6 +930,15 @@ impl ProviderAdapter for AntigravityAdapter {
 
     fn has_messages(&self) -> bool {
         true
+    }
+
+    fn converts_messages(&self) -> bool {
+        true
+    }
+
+    // The upstream body is built field by field and never carries a fast-mode field.
+    fn supports_strip_fast_mode(&self) -> bool {
+        false
     }
 
     /// `/anthropic`: Messages ↔ Gemini `GenerateContent`. A conversion, not a passthrough.

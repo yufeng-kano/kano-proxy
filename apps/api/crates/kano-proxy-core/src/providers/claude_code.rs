@@ -3,7 +3,7 @@
 //!
 //! Two surfaces share one upstream: the native `/anthropic` passthrough (auth injection,
 //! faithful beta merge, fixed system prepend) and the `/openai/v1` conversion path, which
-//! authors the Anthropic body itself through `proxy::openai_anthropic`. Every call goes
+//! authors the Anthropic body itself through `convert::openai_anthropic`. Every call goes
 //! through `cx.transport()`; SSE bodies are piped, never buffered.
 
 use std::borrow::Cow;
@@ -15,22 +15,22 @@ use axum::response::Response;
 use http::{header, HeaderMap, StatusCode};
 use serde_json::{json, Map, Value};
 
+use crate::AppState;
+use crate::convert::openai_anthropic::{
+    add_conversion_cache_control, anthropic_sse_to_openai_stream, anthropic_to_openai_response, move_retired_output_format,
+    openai_to_anthropic_messages, AnthropicMessagesInput,
+};
+use crate::convert::request_edits::{BILLING_HEADER_PREFIX, CLAUDE_CODE_LINES};
+use crate::http::json_response;
 use crate::pool::{AcquiredAccount, StoredCredential};
+use crate::providers::ProviderId;
 use crate::providers::refresh::{refresh_lead_ms, refresh_oauth_credential, RefreshError};
 use crate::providers::types::{
     AdapterError, CallExtras, ChatCompletionRequest, DynAdapter, FetchedUsage, ListedModels, ProviderAdapter, UpstreamModel,
     UsageWindow,
 };
-use crate::providers::ProviderId;
-use crate::proxy::dispatch::json_response;
-use crate::proxy::openai_anthropic::{
-    add_conversion_cache_control, anthropic_sse_to_openai_stream, anthropic_to_openai_response, move_retired_output_format,
-    openai_to_anthropic_messages, AnthropicMessagesInput,
-};
-use crate::proxy::request_edits::{BILLING_HEADER_PREFIX, CLAUDE_CODE_LINES};
 use crate::upstream::{TransportError, UpstreamRequest, UpstreamResponse};
 use crate::utils::reasoning::map_reasoning;
-use crate::AppState;
 
 const ANTHROPIC_API: &str = "https://api.anthropic.com";
 pub(crate) const OAUTH_TOKEN: &str = "https://console.anthropic.com/v1/oauth/token";
@@ -392,6 +392,14 @@ impl ProviderAdapter for ClaudeCodeAdapter {
     }
 
     fn has_messages(&self) -> bool {
+        true
+    }
+
+    fn runs_advisor(&self) -> bool {
+        true
+    }
+
+    fn supports_cache_ttl(&self) -> bool {
         true
     }
 

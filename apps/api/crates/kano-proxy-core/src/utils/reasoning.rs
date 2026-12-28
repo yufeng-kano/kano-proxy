@@ -4,7 +4,7 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::providers::ProviderId;
+use crate::provider_id::ProviderId;
 
 /// Ladder order is the variant order: the derived `Ord` is the ladder comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

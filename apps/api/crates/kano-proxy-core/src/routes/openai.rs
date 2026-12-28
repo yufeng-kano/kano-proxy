@@ -30,8 +30,7 @@ use crate::utils::model::logging_provider_from_raw_model;
 use crate::utils::reasoning::parse_reasoning_effort;
 use crate::AppState;
 
-use super::anthropic::is_native_anthropic_passthrough;
-use super::resolve_request::{resolve_request_model, ResolutionFailure};
+use super::resolve_request::{log_resolution_failure, resolve_request_model, ResolutionFailure};
 use super::responses::handle_responses;
 
 pub fn routes() -> Router<AppState> {
@@ -91,58 +90,26 @@ pub(crate) fn no_retry(error: ApiError) -> Response {
     error.should_retry(false).into_response()
 }
 
-/// The OpenAI-surface answer for a failed resolution, logged with the failure's own status and
-/// error code. Shared by chat completions and audio transcriptions; `shared_base_example` is
-/// the shared base's `provider/model` hint for the `invalid_model` message.
-fn openai_resolution_failure(
+/// The OpenAI-surface answer for a failed resolution. `group_code` is the `error.code` for an
+/// unknown group slug, which `/responses` spells its own way (docs/api.md § Errors).
+pub(crate) fn openai_resolution_failure(
     cx: &AppState,
     id: &ApiKeyIdentity,
     failure: ResolutionFailure,
     model_raw: &str,
     started: i64,
-    shared_base_example: &str,
+    shared_base_message: &str,
+    group_code: &str,
 ) -> Response {
-    let (status, code) = match failure {
-        ResolutionFailure::GroupNotFound { .. } => (404, "group_not_found"),
-        ResolutionFailure::InvalidModel { .. } => (400, "invalid_model"),
-    };
-    spawn_log(
-        cx,
-        LogEntry {
-            provider: logging_provider_from_raw_model(model_raw),
-            model: log_model(model_raw),
-            ..refusal(id, started, status, code)
-        },
-    );
-    match failure {
-        ResolutionFailure::GroupNotFound { slug } => no_retry(ApiError::openai(
-            StatusCode::NOT_FOUND,
-            &format!("unknown group endpoint \"{slug}\""),
-            "invalid_request_error",
-            "not_found",
-        )),
-        ResolutionFailure::InvalidModel { group_slug } => no_retry(ApiError::openai(
-            StatusCode::BAD_REQUEST,
-            &invalid_model_message(group_slug.as_deref(), shared_base_example),
-            "invalid_request_error",
-            "invalid_model",
-        )),
-    }
+    let (status, message) = log_resolution_failure(cx, id, failure, model_raw, started, "openai", shared_base_message);
+    let code = if status == StatusCode::NOT_FOUND { group_code } else { "invalid_model" };
+    no_retry(ApiError::openai(status, &message, "invalid_request_error", code))
 }
 
 /// The shared bases' `invalid_model` hints, per endpoint.
 pub(crate) const CHAT_MODEL_EXAMPLE: &str = "model must be provider/model (e.g. claude-code/claude-opus-5)";
 const AUDIO_MODEL_EXAMPLE: &str =
     "model must be provider/model (e.g. openrouter/openai/whisper-large-v3-turbo)";
-
-pub(crate) fn invalid_model_message(group_slug: Option<&str>, shared_base: &str) -> String {
-    match group_slug {
-        Some(slug) => format!(
-            "model must be one of this group endpoint's configured models (see GET /g/{slug}/openai/v1/models)"
-        ),
-        None => shared_base.to_string(),
-    }
-}
 
 /// Where coding agents put their own conversation id, in the order they are read
 /// (docs/providers.md § OpenCode Go "Conversation id").
@@ -225,7 +192,7 @@ pub async fn handle_chat_completions(
     let model_raw = model_string(&body);
     let resolved = match resolve_request_model(cx, &id.user_id, slug, &model_raw).await {
         Ok(Ok(resolution)) => resolution,
-        Ok(Err(failure)) => return openai_resolution_failure(cx, id, failure, &model_raw, started, CHAT_MODEL_EXAMPLE),
+        Ok(Err(failure)) => return openai_resolution_failure(cx, id, failure, &model_raw, started, CHAT_MODEL_EXAMPLE, "not_found"),
         Err(err) => return ApiError::from(err).into_response(),
     };
 
@@ -246,7 +213,7 @@ pub async fn handle_chat_completions(
     // Loop guard applies on conversion ingress (grok / codex / antigravity / custom-openai);
     // never on native Anthropic passthrough adapters (docs/api.md § Degenerate tool-call loop
     // guard). Decided from the highest-priority resolved target only — a structural property.
-    if !is_native_anthropic_passthrough(&resolved.primary.provider, resolved.primary.adapter.has_messages()) {
+    if !resolved.primary.adapter.passes_messages_through() {
         let loop_detection = detect_openai_tool_loop(&messages);
         if loop_detection.tripped {
             spawn_log(
@@ -417,7 +384,7 @@ pub async fn handle_audio_transcriptions(
     let resolved = match resolve_request_model(cx, &id.user_id, slug, &model_raw).await {
         Ok(Ok(resolution)) => resolution,
         // Same envelopes as chat completions, with this endpoint's own `provider/model` example.
-        Ok(Err(failure)) => return openai_resolution_failure(cx, id, failure, &model_raw, started, AUDIO_MODEL_EXAMPLE),
+        Ok(Err(failure)) => return openai_resolution_failure(cx, id, failure, &model_raw, started, AUDIO_MODEL_EXAMPLE, "not_found"),
         Err(err) => return ApiError::from(err).into_response(),
     };
 
