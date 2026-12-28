@@ -3,9 +3,9 @@
 //! statement's WHERE, so concurrent presentations cannot both win.
 
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{Acquire, PgPool, Postgres};
 
-use crate::db::accounts::iso_from_ms;
+use crate::db::accounts::{delete_accounts_for_provider, iso_from_ms};
 use crate::db::custom_providers::MAX_CUSTOM_PROVIDERS_PER_USER;
 use crate::ids::{new_id, now_iso};
 
@@ -305,10 +305,6 @@ pub async fn get_cli_provider_by_slug(db: &PgPool, user_id: &str, slug: &str) ->
         .await
 }
 
-pub async fn count_cli_providers(db: &PgPool, user_id: &str) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar("SELECT COUNT(*) FROM cli_providers WHERE user_id = $1").bind(user_id).fetch_one(db).await
-}
-
 #[derive(Debug, Clone)]
 pub struct NewCliProvider<'a> {
     pub user_id: &'a str,
@@ -323,20 +319,22 @@ pub struct NewCliProvider<'a> {
 /// The slug namespace is shared with `custom_providers`, and a check-then-insert pair can race
 /// a concurrent custom create for the same slug — so the guard rides inside the INSERT itself:
 /// the row lands only while no custom provider owns the slug and the combined cap allows it.
-/// `None` on that conflict; the own-table half is the `UNIQUE(user_id, slug)` constraint.
+/// `None` on either, or when the slug is a CLI provider's already
+/// ([`create_refusal`](super::custom_providers::create_refusal) says which). Takes the pool, or
+/// the transaction the provider's account row lands in too.
 pub async fn insert_cli_provider(
-    db: &PgPool,
+    db: impl Acquire<'_, Database = Postgres> + Send,
     input: NewCliProvider<'_>,
 ) -> Result<Option<CliProviderRow>, sqlx::Error> {
     let id = new_id("cliprov");
     let ts = now_iso();
+    let mut tx = db.begin().await?;
     let max: i32 = sqlx::query_scalar("SELECT COALESCE(MAX(sort_order), 0) FROM cli_providers WHERE user_id = $1")
         .bind(input.user_id)
-        .fetch_one(db)
+        .fetch_one(&mut *tx)
         .await?;
     let sort_order = max + 1;
     let models_updated_at = input.models_json.map(|_| ts.clone());
-    let mut tx = db.begin().await?;
     let r = sqlx::query(
         "INSERT INTO cli_providers
          (id, user_id, device_id, slug, name, format, models_json, models_updated_at, model_filter_json, sort_order, created_at, updated_at)
@@ -344,7 +342,8 @@ pub async fn insert_cli_provider(
                 $10::int, $11::text, $11::text
          WHERE NOT EXISTS (SELECT 1 FROM custom_providers WHERE user_id = $2 AND slug = $4)
            AND ((SELECT COUNT(*) FROM cli_providers WHERE user_id = $2)
-              + (SELECT COUNT(*) FROM custom_providers WHERE user_id = $2)) < $12::bigint",
+              + (SELECT COUNT(*) FROM custom_providers WHERE user_id = $2)) < $12::bigint
+         ON CONFLICT (user_id, slug) DO NOTHING",
     )
     .bind(&id)
     .bind(input.user_id)
@@ -399,8 +398,10 @@ pub async fn rename_cli_provider(db: &PgPool, user_id: &str, id: &str, name: &st
     Ok(r.rows_affected() > 0)
 }
 
-/// Deletes the provider row and its `provider_settings` row in one transaction, so a later
-/// provider under the same slug inherits nothing (docs/database.md § `provider_settings`).
+/// Deletes the provider row, its `provider_settings` row and its account rows in one
+/// transaction, so a later provider under the same slug inherits nothing (docs/database.md
+/// § `provider_settings`). The slug is the one the deleted row held, not one the caller read
+/// earlier. The bench is two columns on the account row, so it goes with it.
 pub async fn delete_cli_provider(db: &PgPool, user_id: &str, id: &str) -> Result<bool, sqlx::Error> {
     let mut tx = db.begin().await?;
     let slug: Option<String> = sqlx::query_scalar("DELETE FROM cli_providers WHERE id = $1 AND user_id = $2 RETURNING slug")
@@ -414,6 +415,7 @@ pub async fn delete_cli_provider(db: &PgPool, user_id: &str, id: &str) -> Result
         .bind(&slug)
         .execute(&mut *tx)
         .await?;
+    delete_accounts_for_provider(&mut *tx, user_id, &slug).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -550,7 +552,7 @@ mod tests {
         assert_eq!(row.sort_order, 1);
         assert!(row.models_updated_at.is_some());
         assert_eq!(exposed_cli_models(row.models_json.as_deref(), row.model_filter_json.as_deref()), vec!["m2"]);
-        assert_eq!(count_cli_providers(&pool, &user.id).await.unwrap(), 1);
+        assert_eq!(list_cli_providers(&pool, &user.id).await.unwrap().len(), 1);
         assert_eq!(get_cli_provider_by_slug(&pool, &user.id, "agent").await.unwrap().unwrap().id, row.id);
         assert!(get_cli_provider_by_slug(&pool, "someone-else", "agent").await.unwrap().is_none());
         assert!(get_cli_provider_by_id(&pool, &user.id, &row.id).await.unwrap().is_some());

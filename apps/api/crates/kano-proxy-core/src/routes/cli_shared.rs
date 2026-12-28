@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
-use crate::db::accounts::{delete_accounts_for_provider, list_accounts, list_accounts_by_provider, AccountRow};
+use crate::db::accounts::{list_accounts, list_accounts_by_provider, AccountRow};
 use crate::db::cli::{
     delete_cli_provider, exposed_cli_models, list_cli_devices, list_cli_providers, write_cli_provider_models,
     CliProviderRow,
@@ -126,14 +126,12 @@ pub(crate) async fn list_cli_provider_items(state: &AppState, user_id: &str) -> 
         .collect())
 }
 
-/// Provider + internal account rows + live socket, in that order. The bench is two
-/// columns on the account row, so deleting the row clears it (docs/providers.md).
+/// The provider with its internal account row, then the live socket.
 pub(crate) async fn remove_cli_provider(
     state: &AppState,
     user_id: &str,
     row: &CliProviderRow,
 ) -> Result<(), sqlx::Error> {
-    delete_accounts_for_provider(state.pool(), user_id, &row.slug).await?;
     delete_cli_provider(state.pool(), user_id, &row.id).await?;
     // An unreachable socket has nothing to close; `close` is a no-op then.
     state.tunnels().close(&row.id);

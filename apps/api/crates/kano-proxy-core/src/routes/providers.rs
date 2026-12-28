@@ -15,6 +15,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
+use futures::stream::{self, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
@@ -27,6 +28,7 @@ use crate::auth::provider_oauth::{
 use crate::auth::session::SessionUser;
 use crate::crypto::token_crypto::encrypt_json;
 use crate::db::accounts::{
+    UsageSnapshot,
     account_profile_meta, acquire_usage_lock, get_account, insert_account, is_usage_fresh, iso_from_ms, list_accounts,
     parse_iso_ms, read_usage_snapshot, remove_account, replace_account_credential,
     set_account_priorities, update_account_settings, AccountRow, AccountSettingsUpdate, NewAccount,
@@ -256,17 +258,25 @@ fn merged_meta(base: Option<Map<String, Value>>, extra: Option<&Map<String, Valu
     Some(out)
 }
 
+/// How many of the viewer's own accounts are asked for usage at once. One slow upstream then
+/// delays its own row, not the sum of the pool, and a large pool cannot take every connection.
+const USAGE_FETCH_CONCURRENCY: usize = 4;
+
+/// What [`account_usage`] found for one row. The default is an account whose adapter reports no
+/// usage, or whose first fetch another caller is still making.
+#[derive(Default)]
+struct OwnUsage {
+    snapshot: Option<UsageSnapshot>,
+    error: Option<String>,
+    /// The upstream refused the sign-in itself, so the row reads `reauth`.
+    unauthorized: bool,
+}
+
 /// Usage for one of the viewer's own rows: cache hit, single-flight fetch, or the stored
 /// snapshot when another caller holds the lock (docs/providers.md § Usage cache).
-async fn account_usage(
-    cx: &AppState,
-    row: &AccountRow,
-    adapter: &DynAdapter,
-    force: bool,
-    view: &mut AccountView,
-) {
+async fn account_usage(cx: &AppState, row: &AccountRow, adapter: &DynAdapter, force: bool) -> OwnUsage {
     if !adapter.has_fetch_usage() {
-        return;
+        return OwnUsage::default();
     }
     let fresh = !force && is_usage_fresh(row, cx.now_ms());
     let mut cached = if fresh { read_usage_snapshot(row) } else { None };
@@ -280,46 +290,31 @@ async fn account_usage(
         cached = read_usage_snapshot(row);
     }
 
-    // Sign-in expired (docs/providers.md § Usage cache): an unauthorized usage error, whether
-    // or not old windows survived the snapshot merge — a dead refresh token keeps them, and
-    // they must not make the row read active. Wins over benched; a bot-wall never counts.
-    let mark_reauth = |view: &mut AccountView, error: Option<&str>, edge_blocked: bool| {
-        if !edge_blocked && error.is_some_and(looks_unauthorized) {
-            view.status = "reauth";
+    let (snapshot, error) = match (cached, lock_token) {
+        (Some(cached), _) => {
+            let error = cached.error.clone();
+            (Some(cached), error)
         }
-    };
-
-    if let Some(cached) = cached {
-        mark_reauth(view, cached.error.as_deref(), cached.edge_blocked);
-        view.usage_windows = Some(cached.windows);
-        view.account = merged_meta(view.account.take(), cached.account.as_ref());
-        view.error = cached.error;
-        return;
-    }
-    let Some(lock_token) = lock_token else { return };
-
-    // Shared core with the routing module's background refresh — the lock/fetch/write sequence
-    // itself lives in `usage_refresh`, never duplicated here.
-    match fetch_and_persist_usage(cx, row, adapter.as_ref(), &lock_token).await {
-        Ok(snap) => {
-            // A usage 403 bot-wall must NOT mark the account reauth — chat can still work.
-            mark_reauth(view, snap.error.as_deref(), snap.edge_blocked);
-            view.usage_windows = Some(snap.windows);
-            view.account = merged_meta(view.account.take(), snap.account.as_ref());
-            view.error = snap.error;
-        }
-        Err(error) => {
+        (None, None) => return OwnUsage::default(),
+        // Shared core with the routing module's background refresh — the lock/fetch/write
+        // sequence itself lives in `usage_refresh`, never duplicated here.
+        (None, Some(lock_token)) => match fetch_and_persist_usage(cx, row, adapter.as_ref(), &lock_token).await {
+            Ok(snapshot) => {
+                let error = snapshot.error.clone();
+                (Some(snapshot), error)
+            }
             // Serve the unchanged snapshot too: one upstream hiccup must not blank the usage
             // bars for the request that encountered it.
-            let prior = read_usage_snapshot(row);
-            mark_reauth(view, Some(error.as_str()), prior.as_ref().is_some_and(|p| p.edge_blocked));
-            if let Some(prior) = prior {
-                view.usage_windows = Some(prior.windows);
-                view.account = merged_meta(view.account.take(), prior.account.as_ref());
-            }
-            view.error = Some(error);
-        }
-    }
+            Err(error) => (read_usage_snapshot(row), Some(error)),
+        },
+    };
+    // Sign-in expired (docs/providers.md § Usage cache): an unauthorized usage error, whether
+    // or not old windows survived the snapshot merge — a dead refresh token keeps them, and
+    // they must not make the row read active. A usage 403 bot-wall never counts: chat can still
+    // work.
+    let edge_blocked = snapshot.as_ref().is_some_and(|s| s.edge_blocked);
+    let unauthorized = !edge_blocked && error.as_deref().is_some_and(looks_unauthorized);
+    OwnUsage { snapshot, error, unauthorized }
 }
 
 async fn list_accounts_route(
@@ -343,8 +338,20 @@ async fn list_accounts_route(
     let fable_scope = (provider == ProviderId::ClaudeCode).then_some(FABLE_QUOTA_SCOPE);
     let now = state.now_ms();
 
+    // A task of its own, so a page closed mid-read does not cancel it: a fetch may first refresh
+    // the account's sign-in, and a refresh dropped before it is stored loses the new token.
+    let reads = tokio::spawn({
+        let (cx, adapter) = (state.clone(), adapter.clone());
+        async move {
+            let fetches: Vec<_> = rows.iter().map(|row| account_usage(&cx, row, &adapter, force)).collect();
+            let usages: Vec<OwnUsage> = stream::iter(fetches).buffered(USAGE_FETCH_CONCURRENCY).collect().await;
+            (rows, usages)
+        }
+    });
+    let Ok((rows, usages)) = reads.await else { return internal_error() };
+
     let mut accounts: Vec<AccountView> = Vec::with_capacity(rows.len());
-    for row in &rows {
+    for (row, usage) in rows.iter().zip(usages) {
         let benched = bench_until_from_row(row, now).is_some();
         // An expired sign-in is read off the row's recorded sign-in failures, which outlive the
         // bench: the row keeps reading `reauth` after its 401 bench runs out, until a request
@@ -352,22 +359,24 @@ async fn list_accounts_route(
         // its own too, since recording the refusal beside it is best-effort.
         let sign_in = sign_in_state(row, now);
         let provisional = match (sign_in, benched, row.bench_reason.as_deref()) {
+            _ if usage.unauthorized => "reauth",
             (SignIn::Expired, _, _) | (_, true, Some("401")) => "reauth",
             (_, true, _) => "benched",
             (_, false, _) => "standby",
         };
+        let account = merged_meta(meta_object(row), usage.snapshot.as_ref().and_then(|s| s.account.as_ref()));
         let mut view = AccountView {
             id: row.id.clone(),
             priority: row.priority,
             // Provisional only — the pass after this loop assigns active / standby / limited
             // from the routing facts, in list order.
             status: provisional,
-            label: String::new(),
+            label: display_label(row, account.as_ref()),
             custom_label: row.custom_label.clone(),
-            account: meta_object(row),
-            usage_windows: None,
+            account,
+            usage_windows: usage.snapshot.map(|s| s.windows),
             usage_credits: None,
-            error: None,
+            error: usage.error,
             share: None,
             allow_credits: row.allow_credits,
             strip_fast_mode: row.strip_fast_mode,
@@ -385,8 +394,6 @@ async fn list_accounts_route(
             limited_until: None,
             serves_fable: true,
         };
-        account_usage(&state, row, &adapter, force, &mut view).await;
-        view.label = display_label(row, view.account.as_ref());
 
         // The dot has no model to scope by, so it reads only the account-wide windows. An
         // exhausted one does not limit a row that spills over to usable credits — the same rule
@@ -2010,6 +2017,80 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// Answers a usage read only once `barrier` holds as many as it was built for, with each
+    /// account's own `used_percent`.
+    struct UsageTogether {
+        barrier: tokio::sync::Barrier,
+        used_percent: HashMap<String, i64>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::upstream::UpstreamTransport for UsageTogether {
+        async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse, crate::upstream::TransportError> {
+            self.barrier.wait().await;
+            let used = self.used_percent[req.headers["chatgpt-account-id"].to_str().unwrap()];
+            let window = json!({ "used_percent": used, "limit_window_seconds": 604800, "reset_at": 4102444800_i64 });
+            Ok(UpstreamResponse::json(StatusCode::OK, &json!({ "plan_type": "plus", "rate_limit": { "primary_window": window } })))
+        }
+    }
+
+    #[tokio::test]
+    async fn usage_is_read_for_several_accounts_at_once_and_stays_with_its_account() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let transport = Arc::new(UsageTogether {
+            barrier: tokio::sync::Barrier::new(3),
+            used_percent: [("chatgpt_acc_a", 10), ("chatgpt_acc_b", 20), ("chatgpt_acc_c", 30)]
+                .map(|(id, used)| (id.to_string(), used))
+                .into(),
+        });
+        let state = test_state(pool.clone(), transport);
+        let (user, cookie) = signed_in(&state, "user_1@example.com").await;
+        seed_codex_account(&pool, &user.id, "acc_a", 1, false).await;
+        seed_codex_account(&pool, &user.id, "acc_b", 3, false).await;
+        seed_codex_account(&pool, &user.id, "acc_c", 2, false).await;
+
+        // One at a time, the first read would wait for the other two forever.
+        let json = tokio::time::timeout(std::time::Duration::from_secs(20), codex_accounts(&state, &cookie, false))
+            .await
+            .expect("the three usage reads overlap");
+        let read: Vec<(&str, f64)> = json["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| (a["id"].as_str().unwrap(), a["usage"]["windows"][0]["utilization"].as_f64().unwrap()))
+            .collect();
+        assert_eq!(read, vec![("acc_b", 20.0), ("acc_c", 30.0), ("acc_a", 10.0)]);
+    }
+
+    #[tokio::test]
+    async fn a_usage_read_outlives_the_request_that_started_it() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let transport = Arc::new(UsageTogether {
+            barrier: tokio::sync::Barrier::new(2),
+            used_percent: [("chatgpt_acc_a".to_string(), 10)].into(),
+        });
+        let state = test_state(pool.clone(), transport.clone());
+        let (user, cookie) = signed_in(&state, "user_1@example.com").await;
+        seed_codex_account(&pool, &user.id, "acc_a", 1, false).await;
+
+        // The client goes away once the fetch holds its lock, and only then upstream answers.
+        {
+            let request = codex_accounts(&state, &cookie, false);
+            tokio::pin!(request);
+            while stored_row(&pool, &user.id, "acc_a").await.usage_fetching_at.is_none() {
+                assert!(tokio::time::timeout(std::time::Duration::from_millis(10), &mut request).await.is_err());
+            }
+        }
+        transport.barrier.wait().await;
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while stored_row(&pool, &user.id, "acc_a").await.usage_snapshot_json.is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the read is stored after its request is gone");
     }
 
     #[tokio::test]

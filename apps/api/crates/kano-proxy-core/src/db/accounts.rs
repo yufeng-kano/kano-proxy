@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 
 use crate::ids::{iso_ms, new_id, now_iso};
 
@@ -63,7 +63,11 @@ pub fn iso_from_ms(ms: i64) -> String {
     iso_ms(t)
 }
 
-pub async fn list_accounts(db: &PgPool, user_id: &str, provider: &str) -> Result<Vec<AccountRow>, sqlx::Error> {
+pub async fn list_accounts(
+    db: impl PgExecutor<'_>,
+    user_id: &str,
+    provider: &str,
+) -> Result<Vec<AccountRow>, sqlx::Error> {
     sqlx::query_as::<_, AccountRow>(
         "SELECT * FROM upstream_accounts
          WHERE user_id = $1 AND provider = $2
@@ -235,32 +239,31 @@ pub struct NewAccount<'a> {
     pub priority: Option<i32>,
 }
 
-pub async fn insert_account(db: &PgPool, input: NewAccount<'_>) -> Result<AccountRow, sqlx::Error> {
+/// Takes the pool, or a transaction the row has to land in together with others.
+pub async fn insert_account(
+    db: impl PgExecutor<'_>,
+    input: NewAccount<'_>,
+) -> Result<AccountRow, sqlx::Error> {
     let id = new_id("acc");
     let ts = now_iso();
-    let max: i32 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(priority), 0) FROM upstream_accounts WHERE user_id = $1 AND provider = $2",
-    )
-    .bind(input.user_id)
-    .bind(input.provider)
-    .fetch_one(db)
-    .await?;
-    let priority = input.priority.unwrap_or(max + 1);
-    sqlx::query(
+    let priority: i32 = sqlx::query_scalar(
         "INSERT INTO upstream_accounts
          (id, user_id, provider, external_account_id, label, priority, encrypted_payload, account_meta_json, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)",
+         VALUES ($1, $2, $3, $4, $5,
+                 COALESCE($6, (SELECT COALESCE(MAX(priority), 0) + 1 FROM upstream_accounts WHERE user_id = $2 AND provider = $3)),
+                 $7, $8, $9, $9)
+         RETURNING priority",
     )
     .bind(&id)
     .bind(input.user_id)
     .bind(input.provider)
     .bind(input.external_account_id)
     .bind(input.label)
-    .bind(priority)
+    .bind(input.priority)
     .bind(input.encrypted_payload)
     .bind(input.account_meta_json)
     .bind(&ts)
-    .execute(db)
+    .fetch_one(db)
     .await?;
     Ok(AccountRow {
         id,
@@ -299,7 +302,7 @@ pub struct AccountIdentity<'a> {
 }
 
 pub async fn update_account_payload(
-    db: &PgPool,
+    db: impl PgExecutor<'_>,
     account_id: &str,
     encrypted_payload: &str,
     meta: Option<AccountIdentity<'_>>,
@@ -578,7 +581,11 @@ pub async fn remove_account(db: &PgPool, user_id: &str, account_id: &str) -> Res
 
 /// Bulk-deletes every account row for one (user, provider) — used when a custom or CLI
 /// provider is removed (its accounts have no FK to cascade on). Returns how many rows went.
-pub async fn delete_accounts_for_provider(db: &PgPool, user_id: &str, provider: &str) -> Result<u64, sqlx::Error> {
+pub async fn delete_accounts_for_provider(
+    db: impl PgExecutor<'_>,
+    user_id: &str,
+    provider: &str,
+) -> Result<u64, sqlx::Error> {
     let done = sqlx::query("DELETE FROM upstream_accounts WHERE user_id = $1 AND provider = $2")
         .bind(user_id)
         .bind(provider)

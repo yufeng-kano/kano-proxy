@@ -2,12 +2,49 @@
 //! shared with `cli_providers` (docs/cli.md § Data model), so the cross-table guard and the
 //! per-user cap ride inside the INSERT rather than a check-then-insert pair.
 
-use sqlx::PgPool;
+use sqlx::{Acquire, PgExecutor, PgPool, Postgres};
 
+use crate::db::accounts::delete_accounts_for_provider;
 use crate::ids::{new_id, now_iso};
 
 /// Combined cap across custom and CLI providers.
 pub const MAX_CUSTOM_PROVIDERS_PER_USER: i64 = 20;
+
+/// Why a create was refused: both provider kinds share one slug namespace and one cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreateRefusal {
+    /// The user already has [`MAX_CUSTOM_PROVIDERS_PER_USER`] providers.
+    CapReached,
+    /// A custom provider of the user's owns the slug.
+    CustomSlug,
+    /// A CLI provider of the user's owns the slug.
+    CliSlug,
+}
+
+/// What stands in the way of a new provider under `slug`, for the message a refused
+/// [`insert_custom_provider`] or [`insert_cli_provider`](super::cli::insert_cli_provider) answers
+/// with. The INSERT is the guard; `None` here means the obstacle went away since.
+pub async fn create_refusal(db: &PgPool, user_id: &str, slug: &str) -> Result<Option<CreateRefusal>, sqlx::Error> {
+    let (total, custom, cli): (i64, bool, bool) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM custom_providers WHERE user_id = $1)
+              + (SELECT COUNT(*) FROM cli_providers WHERE user_id = $1),
+                EXISTS (SELECT 1 FROM custom_providers WHERE user_id = $1 AND slug = $2),
+                EXISTS (SELECT 1 FROM cli_providers WHERE user_id = $1 AND slug = $2)",
+    )
+    .bind(user_id)
+    .bind(slug)
+    .fetch_one(db)
+    .await?;
+    Ok(if total >= MAX_CUSTOM_PROVIDERS_PER_USER {
+        Some(CreateRefusal::CapReached)
+    } else if custom {
+        Some(CreateRefusal::CustomSlug)
+    } else if cli {
+        Some(CreateRefusal::CliSlug)
+    } else {
+        None
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct CustomProviderRow {
@@ -63,13 +100,6 @@ pub async fn get_custom_provider_by_slug(
         .await
 }
 
-pub async fn count_custom_providers(db: &PgPool, user_id: &str) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar("SELECT COUNT(*) FROM custom_providers WHERE user_id = $1")
-        .bind(user_id)
-        .fetch_one(db)
-        .await
-}
-
 #[derive(Debug, Clone)]
 pub struct NewCustomProvider<'a> {
     pub user_id: &'a str,
@@ -84,22 +114,23 @@ pub struct NewCustomProvider<'a> {
     pub manual_models_json: Option<&'a str>,
 }
 
-/// `None` means the slug is taken by a CLI provider or the combined cap is reached — the
-/// guard rides inside the INSERT so it cannot race a concurrent CLI create for the same slug.
+/// `None` means the slug is taken or the combined cap is reached ([`create_refusal`] says which):
+/// the guard rides inside the INSERT so it cannot race a concurrent CLI create for the same slug.
+/// Takes the pool, or the transaction the key's account row lands in too.
 pub async fn insert_custom_provider(
-    db: &PgPool,
+    db: impl Acquire<'_, Database = Postgres> + Send,
     input: NewCustomProvider<'_>,
 ) -> Result<Option<CustomProviderRow>, sqlx::Error> {
     let id = new_id("cprov");
     let ts = now_iso();
-    let count = count_custom_providers(db, input.user_id).await?;
-    let max: i32 = sqlx::query_scalar("SELECT COALESCE(MAX(sort_order), 0) FROM custom_providers WHERE user_id = $1")
-        .bind(input.user_id)
-        .fetch_one(db)
-        .await?;
+    let mut tx = db.begin().await?;
+    let (count, max): (i64, i32) =
+        sqlx::query_as("SELECT COUNT(*), COALESCE(MAX(sort_order), 0) FROM custom_providers WHERE user_id = $1")
+            .bind(input.user_id)
+            .fetch_one(&mut *tx)
+            .await?;
     let sort_order = if count > 0 { max.max((count - 1) as i32) + 1 } else { 0 };
     let count_tokens_mode = input.count_tokens_mode.unwrap_or(if input.count_tokens_url.is_some() { "url" } else { "estimate" });
-    let mut tx = db.begin().await?;
     let r = sqlx::query(
         "INSERT INTO custom_providers
          (id, user_id, slug, name, format, base_url, count_tokens_mode, count_tokens_url, models_mode, manual_models_json, sort_order, created_at, updated_at)
@@ -107,7 +138,8 @@ pub async fn insert_custom_provider(
                 $9::text, $10::text, $11::int, $12::text, $12::text
          WHERE NOT EXISTS (SELECT 1 FROM cli_providers WHERE user_id = $2 AND slug = $3)
            AND ((SELECT COUNT(*) FROM cli_providers WHERE user_id = $2)
-              + (SELECT COUNT(*) FROM custom_providers WHERE user_id = $2)) < $13::bigint",
+              + (SELECT COUNT(*) FROM custom_providers WHERE user_id = $2)) < $13::bigint
+         ON CONFLICT (user_id, slug) DO NOTHING",
     )
     .bind(&id)
     .bind(input.user_id)
@@ -183,11 +215,12 @@ pub struct CustomProviderPatch<'a> {
 }
 
 pub async fn update_custom_provider_fields(
-    db: &PgPool,
+    db: impl Acquire<'_, Database = Postgres> + Send,
     id: &str,
     patch: CustomProviderPatch<'_>,
 ) -> Result<(), sqlx::Error> {
     let ts = now_iso();
+    let mut tx = db.begin().await?;
     sqlx::query(
         "UPDATE custom_providers SET
            name = COALESCE($1, name),
@@ -205,7 +238,7 @@ pub async fn update_custom_provider_fields(
     .bind(patch.manual_models_json)
     .bind(&ts)
     .bind(id)
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
 
     if let Some(count_tokens_url) = patch.count_tokens_url {
@@ -213,10 +246,10 @@ pub async fn update_custom_provider_fields(
             .bind(count_tokens_url)
             .bind(&ts)
             .bind(id)
-            .execute(db)
+            .execute(&mut *tx)
             .await?;
     }
-    Ok(())
+    tx.commit().await
 }
 
 /// What `rename_custom_provider_slug` rewrote besides the provider row itself.
@@ -236,6 +269,16 @@ pub enum SlugRename {
     NotFound,
 }
 
+/// Locks the provider row until the caller's transaction ends and returns the slug it holds, so
+/// what the transaction writes under that slug cannot be split from the row by a rename.
+pub async fn lock_custom_provider(db: impl PgExecutor<'_>, user_id: &str, id: &str) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT slug FROM custom_providers WHERE id = $1 AND user_id = $2 FOR UPDATE")
+        .bind(id)
+        .bind(user_id)
+        .fetch_optional(db)
+        .await
+}
+
 /// Renames a custom provider's model prefix and everything keyed by it in one transaction:
 /// `upstream_accounts.provider`, `provider_settings.provider` (an orphaned row already under the
 /// new slug is dropped first) and every `<old>/<model>` target in the user's model
@@ -244,20 +287,14 @@ pub enum SlugRename {
 /// concurrent create for the same slug surfaces as `Taken`, never as a half-applied rename
 /// (docs/providers.md § Custom endpoints).
 pub async fn rename_custom_provider_slug(
-    db: &PgPool,
+    db: impl Acquire<'_, Database = Postgres> + Send,
     user_id: &str,
     id: &str,
     new_slug: &str,
 ) -> Result<SlugRename, sqlx::Error> {
     let ts = now_iso();
     let mut tx = db.begin().await?;
-    let old_slug: Option<String> =
-        sqlx::query_scalar("SELECT slug FROM custom_providers WHERE id = $1 AND user_id = $2 FOR UPDATE")
-            .bind(id)
-            .bind(user_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let Some(old_slug) = old_slug else { return Ok(SlugRename::NotFound) };
+    let Some(old_slug) = lock_custom_provider(&mut *tx, user_id, id).await? else { return Ok(SlugRename::NotFound) };
     if old_slug == new_slug {
         return Ok(SlugRename::Renamed(SlugRenameOutcome::default()));
     }
@@ -338,9 +375,10 @@ pub async fn rename_custom_provider_slug(
     Ok(SlugRename::Renamed(SlugRenameOutcome { accounts, group_targets }))
 }
 
-/// Deletes the provider row and its `provider_settings` row in one transaction, so a later
-/// provider under the same slug inherits nothing (docs/database.md § `provider_settings`). The
-/// caller removes the account rows.
+/// Deletes the provider row, its `provider_settings` row and its account rows in one
+/// transaction, so a later provider under the same slug inherits nothing (docs/database.md
+/// § `provider_settings`). The slug is the one the deleted row held, not one the caller read
+/// earlier. The bench is two columns on the account row, so it goes with it.
 pub async fn delete_custom_provider(db: &PgPool, user_id: &str, id: &str) -> Result<bool, sqlx::Error> {
     let mut tx = db.begin().await?;
     let slug: Option<String> = sqlx::query_scalar("DELETE FROM custom_providers WHERE id = $1 AND user_id = $2 RETURNING slug")
@@ -354,6 +392,7 @@ pub async fn delete_custom_provider(db: &PgPool, user_id: &str, id: &str) -> Res
         .bind(&slug)
         .execute(&mut *tx)
         .await?;
+    delete_accounts_for_provider(&mut *tx, user_id, &slug).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -361,6 +400,7 @@ pub async fn delete_custom_provider(db: &PgPool, user_id: &str, id: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::accounts::{insert_account, list_accounts, NewAccount};
     use crate::db::test_support::{insert_user, skip_without_db, test_pool};
 
     fn input<'a>(user_id: &'a str, slug: &'a str) -> NewCustomProvider<'a> {
@@ -377,6 +417,20 @@ mod tests {
         }
     }
 
+    /// A delete whose caller read the endpoint before a rename still takes the key with it.
+    #[tokio::test]
+    async fn a_delete_after_a_rename_removes_the_key_under_the_new_slug() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let user = insert_user(&pool, "rename-delete@example.com").await;
+        let row = insert_custom_provider(&pool, input(&user.id, "before")).await.unwrap().unwrap();
+        let account = NewAccount { user_id: &user.id, provider: "before", encrypted_payload: "x", ..Default::default() };
+        insert_account(&pool, account).await.unwrap();
+        rename_custom_provider_slug(&pool, &user.id, &row.id, "after").await.unwrap();
+
+        assert!(delete_custom_provider(&pool, &user.id, &row.id).await.unwrap());
+        assert!(list_accounts(&pool, &user.id, "after").await.unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn insert_read_patch_delete() {
         let Some(pool) = test_pool().await else { return skip_without_db() };
@@ -384,7 +438,7 @@ mod tests {
         let row = insert_custom_provider(&pool, input(&user.id, "mine")).await.unwrap().unwrap();
         assert!(row.id.starts_with("cprov_"));
         assert_eq!(row.sort_order, 0);
-        assert_eq!(count_custom_providers(&pool, &user.id).await.unwrap(), 1);
+        assert_eq!(list_custom_providers(&pool, &user.id).await.unwrap().len(), 1);
         assert_eq!(get_custom_provider_by_slug(&pool, &user.id, "mine").await.unwrap().unwrap(), row);
         assert!(get_custom_provider_by_slug(&pool, "someone-else", "mine").await.unwrap().is_none());
         assert!(get_custom_provider_by_id(&pool, &user.id, &row.id).await.unwrap().is_some());
