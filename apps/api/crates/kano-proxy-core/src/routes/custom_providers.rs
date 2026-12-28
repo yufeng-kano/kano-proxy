@@ -15,14 +15,13 @@ use serde_json::{json, Value};
 use crate::auth::session::SessionUser;
 use crate::crypto::token_crypto::{decrypt_json, encrypt_json};
 use crate::db::accounts::{
-    delete_accounts_for_provider, insert_account, list_accounts, list_accounts_by_provider, update_account_payload, AccountIdentity, AccountRow,
+    insert_account, list_accounts, list_accounts_by_provider, update_account_payload, AccountIdentity, AccountRow,
     NewAccount,
 };
-use crate::db::cli::{count_cli_providers, get_cli_provider_by_slug};
 use crate::db::custom_providers::{
-    count_custom_providers, delete_custom_provider, get_custom_provider_by_id, get_custom_provider_by_slug,
-    insert_custom_provider, list_custom_providers, rename_custom_provider_slug, reorder_custom_providers,
-    update_custom_provider_fields, CustomProviderPatch, CustomProviderRow, NewCustomProvider, SlugRename,
+    create_refusal, delete_custom_provider, get_custom_provider_by_id,
+    insert_custom_provider, list_custom_providers, lock_custom_provider, rename_custom_provider_slug, reorder_custom_providers,
+    update_custom_provider_fields, CreateRefusal, CustomProviderPatch, CustomProviderRow, NewCustomProvider, SlugRename, SlugRenameOutcome,
     MAX_CUSTOM_PROVIDERS_PER_USER,
 };
 use crate::http::errors::{admin_error as error, internal_error, not_found};
@@ -193,6 +192,23 @@ async fn list(State(state): State<AppState>, session: SessionUser) -> Response {
 
 // ------------------------------------------------------------------------------ POST /
 
+/// Why a provider create was refused, for both kinds: custom endpoints here and CLI providers on
+/// `/cli/v1` share one slug namespace and one cap (docs/cli.md § Data model). `own` is the slug
+/// clash with the kind being created, which needs no naming.
+pub(super) async fn create_refused(state: &AppState, user_id: &str, slug: &str, own: CreateRefusal) -> Response {
+    let taken = |by: &str| error(StatusCode::CONFLICT, &format!("slug \"{slug}\" is already in use{by}"));
+    match create_refusal(state.pool(), user_id, slug).await {
+        Err(_) => internal_error(),
+        Ok(Some(CreateRefusal::CapReached)) => {
+            bad_request(&format!("maximum of {MAX_CUSTOM_PROVIDERS_PER_USER} providers reached (custom + CLI)"))
+        }
+        Ok(Some(refusal)) if refusal == own => taken(""),
+        Ok(Some(CreateRefusal::CustomSlug)) => taken(" by a custom provider"),
+        Ok(Some(CreateRefusal::CliSlug)) => taken(" by a CLI provider"),
+        Ok(None) => error(StatusCode::CONFLICT, "could not create the provider — try again"),
+    }
+}
+
 async fn create(
     State(state): State<AppState>,
     session: SessionUser,
@@ -286,85 +302,46 @@ async fn create(
         }
     };
 
-    // The 20-per-user provider budget and slug namespace are shared with CLI providers — both
-    // kinds resolve from the same `<slug>/<model>` position (docs/cli.md § Data model).
-    let (Ok(custom_count), Ok(cli_count)) = (
-        count_custom_providers(state.pool(), &session.user.id).await,
-        count_cli_providers(state.pool(), &session.user.id).await,
-    ) else {
-        return internal_error();
-    };
-    let cap_message =
-        format!("maximum of {MAX_CUSTOM_PROVIDERS_PER_USER} providers reached (custom + CLI)");
-    if custom_count + cli_count >= MAX_CUSTOM_PROVIDERS_PER_USER {
-        return bad_request(&cap_message);
-    }
-
-    match get_custom_provider_by_slug(state.pool(), &session.user.id, &slug).await {
-        Err(_) => return internal_error(),
-        Ok(Some(_)) => return error(StatusCode::CONFLICT, &format!("slug \"{slug}\" is already in use")),
-        Ok(None) => {}
-    }
-    let cli_taken = match get_cli_provider_by_slug(state.pool(), &session.user.id, &slug).await {
-        Ok(row) => row.is_some(),
-        Err(_) => return internal_error(),
-    };
-    if cli_taken {
-        return error(StatusCode::CONFLICT, &format!("slug \"{slug}\" is already in use by a CLI provider"));
-    }
-
-    let manual_models_json = (!manual_models.is_empty()).then(|| json!(manual_models).to_string());
-    let inserted = insert_custom_provider(
-        state.pool(),
-        NewCustomProvider {
-            user_id: &session.user.id,
-            slug: &slug,
-            name: &name,
-            format: format.as_str(),
-            base_url: &base_url,
-            count_tokens_mode: Some(count_tokens_mode),
-            count_tokens_url: count_tokens_url.as_deref(),
-            models_mode: models_mode.as_str().unwrap_or("auto"),
-            manual_models_json: manual_models_json.as_deref(),
-        },
-    )
-    .await;
-    let row = match inserted {
-        Err(_) => return internal_error(),
-        Ok(Some(row)) => row,
-        // The atomic guard refused — distinguish a raced CLI slug from a raced cap.
-        Ok(None) => {
-            let raced_cli = matches!(get_cli_provider_by_slug(state.pool(), &session.user.id, &slug).await, Ok(Some(_)));
-            return if raced_cli {
-                error(StatusCode::CONFLICT, &format!("slug \"{slug}\" is already in use by a CLI provider"))
-            } else {
-                bad_request(&cap_message)
-            };
-        }
-    };
-
     let credential = StoredCredential { access_token: api_key.clone(), ..Default::default() };
     let Ok(encrypted) = encrypt_json(state.config().token_encryption_key.as_deref(), &credential) else {
         return internal_error();
     };
     let meta = json!({ "key_mask": mask_api_key(&api_key) }).to_string();
-    if insert_account(
-        state.pool(),
-        NewAccount {
-            user_id: &session.user.id,
-            provider: &slug,
-            encrypted_payload: &encrypted,
-            label: Some(&name),
-            external_account_id: None,
-            account_meta_json: Some(&meta),
-            priority: None,
-        },
-    )
-    .await
-    .is_err()
-    {
-        return internal_error();
+    let manual_models_json = (!manual_models.is_empty()).then(|| json!(manual_models).to_string());
+    let input = NewCustomProvider {
+        user_id: &session.user.id,
+        slug: &slug,
+        name: &name,
+        format: format.as_str(),
+        base_url: &base_url,
+        count_tokens_mode: Some(count_tokens_mode),
+        count_tokens_url: count_tokens_url.as_deref(),
+        models_mode: models_mode.as_str().unwrap_or("auto"),
+        manual_models_json: manual_models_json.as_deref(),
+    };
+    let account = NewAccount {
+        user_id: &session.user.id,
+        provider: &slug,
+        encrypted_payload: &encrypted,
+        label: Some(&name),
+        account_meta_json: Some(&meta),
+        ..Default::default()
+    };
+    // The endpoint and its key land together: an endpoint without its key would hold the slug
+    // and answer nothing.
+    let created = async {
+        let mut tx = state.pool().begin().await?;
+        let Some(row) = insert_custom_provider(&mut *tx, input).await? else { return Ok(None) };
+        insert_account(&mut *tx, account).await?;
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(Some(row))
     }
+    .await;
+    let row = match created {
+        Ok(Some(row)) => row,
+        Ok(None) => return create_refused(&state, &session.user.id, &slug, CreateRefusal::CustomSlug).await,
+        Err(_) => return internal_error(),
+    };
 
     match to_list_item(&state, &session.user.id, &row).await {
         Ok(item) => (StatusCode::CREATED, Json(item)).into_response(),
@@ -539,77 +516,77 @@ async fn update(
         api_key = Some(value.to_string());
     }
 
-    // The rename goes first: it is the one write that can be refused after validation (409),
-    // and everything below addresses the account rows by the slug they end up under.
-    if let Some(slug) = &new_slug {
-        match rename_custom_provider_slug(state.pool(), &session.user.id, &id, slug).await {
-            Ok(SlugRename::Renamed(_)) => {}
-            Ok(SlugRename::Taken) => {
-                return error(StatusCode::CONFLICT, &format!("slug \"{slug}\" is already in use"));
+    let new_key = match &api_key {
+        None => None,
+        Some(api_key) => {
+            if state.config().token_encryption_key.is_none() {
+                return error(StatusCode::INTERNAL_SERVER_ERROR, "TOKEN_ENCRYPTION_KEY not configured");
             }
-            Ok(SlugRename::NotFound) => return not_found(),
-            Err(_) => return internal_error(),
+            let credential = StoredCredential { access_token: api_key.clone(), ..Default::default() };
+            let Ok(encrypted) = encrypt_json(state.config().token_encryption_key.as_deref(), &credential) else {
+                return internal_error();
+            };
+            Some((encrypted, json!({ "key_mask": mask_api_key(api_key) }).to_string()))
         }
+    };
+    // One transaction, so an edit is stored whole or not at all. The rename goes first: it is the
+    // one write that can be refused after validation (409). The slug is read back from the locked
+    // row: `existing` was loaded before this transaction, and another edit may have renamed it.
+    let written = async {
+        let mut tx = state.pool().begin().await?;
+        if let Some(slug) = &new_slug {
+            let renamed = rename_custom_provider_slug(&mut *tx, &session.user.id, &id, slug).await?;
+            if !matches!(renamed, SlugRename::Renamed(_)) {
+                return Ok(renamed);
+            }
+        }
+        let Some(slug) = lock_custom_provider(&mut *tx, &session.user.id, &id).await? else {
+            return Ok(SlugRename::NotFound);
+        };
+        update_custom_provider_fields(
+            &mut *tx,
+            &id,
+            CustomProviderPatch {
+                name: name.as_deref(),
+                base_url: base_url.as_deref(),
+                count_tokens_mode,
+                count_tokens_url: count_tokens_url.as_ref().map(|v| v.as_deref()),
+                models_mode: models_mode.as_deref(),
+                manual_models_json: manual_models_json.as_deref(),
+            },
+        )
+        .await?;
+        if let Some((encrypted, meta)) = &new_key {
+            match list_accounts(&mut *tx, &session.user.id, &slug).await?.first() {
+                Some(row) => {
+                    let identity = AccountIdentity { label: None, account_meta_json: Some(meta) };
+                    update_account_payload(&mut *tx, &row.id, encrypted, Some(identity)).await?;
+                }
+                None => {
+                    let account = NewAccount {
+                        user_id: &session.user.id,
+                        provider: &slug,
+                        encrypted_payload: encrypted,
+                        label: Some(name.as_deref().unwrap_or(&existing.name)),
+                        account_meta_json: Some(meta),
+                        ..Default::default()
+                    };
+                    insert_account(&mut *tx, account).await?;
+                }
+            }
+        }
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(SlugRename::Renamed(SlugRenameOutcome::default()))
     }
-    let slug = new_slug.as_deref().unwrap_or(&existing.slug);
-
-    if update_custom_provider_fields(
-        state.pool(),
-        &id,
-        CustomProviderPatch {
-            name: name.as_deref(),
-            base_url: base_url.as_deref(),
-            count_tokens_mode,
-            count_tokens_url: count_tokens_url.as_ref().map(|v| v.as_deref()),
-            models_mode: models_mode.as_deref(),
-            manual_models_json: manual_models_json.as_deref(),
-        },
-    )
-    .await
-    .is_err()
-    {
-        return internal_error();
-    }
-
-    if let Some(api_key) = api_key {
-        if state.config().token_encryption_key.is_none() {
-            return error(StatusCode::INTERNAL_SERVER_ERROR, "TOKEN_ENCRYPTION_KEY not configured");
+    .await;
+    match written {
+        Ok(SlugRename::Renamed(_)) => {}
+        Ok(SlugRename::Taken) => {
+            let slug = new_slug.unwrap_or_default();
+            return error(StatusCode::CONFLICT, &format!("slug \"{slug}\" is already in use"));
         }
-        let Ok(rows) = list_accounts(state.pool(), &session.user.id, slug).await else {
-            return internal_error();
-        };
-        let credential = StoredCredential { access_token: api_key.clone(), ..Default::default() };
-        let Ok(encrypted) = encrypt_json(state.config().token_encryption_key.as_deref(), &credential) else {
-            return internal_error();
-        };
-        let meta = json!({ "key_mask": mask_api_key(&api_key) }).to_string();
-        let wrote = match rows.first() {
-            Some(row) => update_account_payload(
-                state.pool(),
-                &row.id,
-                &encrypted,
-                Some(AccountIdentity { label: None, account_meta_json: Some(&meta) }),
-            )
-            .await
-            .is_ok(),
-            None => insert_account(
-                state.pool(),
-                NewAccount {
-                    user_id: &session.user.id,
-                    provider: slug,
-                    encrypted_payload: &encrypted,
-                    label: Some(name.as_deref().unwrap_or(&existing.name)),
-                    external_account_id: None,
-                    account_meta_json: Some(&meta),
-                    priority: None,
-                },
-            )
-            .await
-            .is_ok(),
-        };
-        if !wrote {
-            return internal_error();
-        }
+        Ok(SlugRename::NotFound) => return not_found(),
+        Err(_) => return internal_error(),
     }
 
     let updated = match get_custom_provider_by_id(state.pool(), &session.user.id, &id).await {
@@ -625,22 +602,11 @@ async fn update(
 // ------------------------------------------------------------------------- DELETE /:id
 
 async fn remove(State(state): State<AppState>, session: SessionUser, Path(id): Path<String>) -> Response {
-    let existing = match get_custom_provider_by_id(state.pool(), &session.user.id, &id).await {
-        Ok(Some(row)) => row,
-        Ok(None) => return not_found(),
-        Err(_) => return internal_error(),
-    };
-
-    // Accounts first: if this crashes partway, a leftover account row without a provider row is
-    // unreachable dead data — the reverse order would leave it silently acquirable by the pool.
-    // The bench is two columns on the account row, so deleting the row clears it.
-    if delete_accounts_for_provider(state.pool(), &session.user.id, &existing.slug).await.is_err() {
-        return internal_error();
+    match delete_custom_provider(state.pool(), &session.user.id, &id).await {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => not_found(),
+        Err(_) => internal_error(),
     }
-    if delete_custom_provider(state.pool(), &session.user.id, &id).await.is_err() {
-        return internal_error();
-    }
-    Json(json!({ "ok": true })).into_response()
 }
 
 // -------------------------------------------------------------------- POST /:id/unpause
@@ -894,7 +860,7 @@ mod tests {
 
         // Simulate the account row going missing without the provider row itself being deleted
         // (should never happen via the normal API, but the field must degrade to null).
-        delete_accounts_for_provider(&pool, &user.id, "my-endpoint").await.unwrap();
+        crate::db::accounts::delete_accounts_for_provider(&pool, &user.id, "my-endpoint").await.unwrap();
         assert_eq!(listed(&state, &cookie).await["providers"][0]["account_id"], Value::Null);
     }
 
@@ -965,6 +931,43 @@ mod tests {
         }
         let capped = create_provider(&state, &cookie, json!({ "slug": "one-too-many", "name": "Too many" })).await;
         assert_eq!(capped.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_create_whose_key_cannot_be_stored_leaves_the_slug_free() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let state = test_state(pool.clone(), MockTransport::new());
+        let (_, cookie) = signed_in(&state, "user_1@example.com").await;
+        sqlx::query("ALTER TABLE upstream_accounts ADD CONSTRAINT refuse_writes CHECK (provider <> 'my-endpoint')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let failed = create_provider(&state, &cookie, json!({})).await;
+        assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(listed(&state, &cookie).await["providers"], json!([]));
+
+        sqlx::query("ALTER TABLE upstream_accounts DROP CONSTRAINT refuse_writes").execute(&pool).await.unwrap();
+        created(&state, &cookie, json!({})).await;
+    }
+
+    #[tokio::test]
+    async fn an_edit_whose_key_cannot_be_stored_changes_nothing() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let state = test_state(pool.clone(), MockTransport::new());
+        let (_, cookie) = signed_in(&state, "user_1@example.com").await;
+        let id = created(&state, &cookie, json!({})).await["id"].as_str().unwrap().to_string();
+        let before = listed(&state, &cookie).await;
+        // The rename and the field edits pass, the key write after them does not.
+        sqlx::query("ALTER TABLE upstream_accounts ADD CONSTRAINT refuse_writes CHECK (account_meta_json NOT LIKE '%sk-new%') NOT VALID")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let edit = json!({ "slug": "renamed-endpoint", "name": "Renamed", "api_key": "sk-new-key-after-rename" });
+        let failed = call(&state, request("PUT", &format!("/api/custom-providers/{id}"), Some(&cookie), Some(edit))).await;
+        assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(listed(&state, &cookie).await, before);
     }
 
     // ------------------------------------------------------------------ GET / (list)

@@ -34,6 +34,8 @@ UPDATE upstream_accounts SET usage_fetching_at = ?now
 
 One affected row wins and calls upstream; none means someone else is already fetching, and that caller returns the stored snapshot rather than queueing. The `< now-30s` clause breaks a lock orphaned by a crashed process or a hung upstream.
 
+**The accounts of one list are read side by side**, up to 4 at a time (`routes/providers.rs`), so the page waits for the slowest upstream answer and not for their sum. Each account still takes its own lock, and the bound keeps a large pool from holding every database connection. The reads run in a task of their own, so closing the page does not cancel one: a fetch may first refresh the account's sign-in, and a refresh dropped before it is stored loses the new token.
+
 **Release must be compare-and-release** (`WHERE id = ? AND usage_fetching_at = ?mine`), folded into the same statement that writes the snapshot. An unconditional release is a real bug, not a style point: if A hangs, the breaker lets B acquire at t+31s, and A's late unconditional release would clear *B's* lock and let C start a third concurrent fetch — exactly what the lock exists to prevent.
 
 **On upstream failure, never overwrite a good snapshot.** Release the lock and return the previous stored windows in that response, with the live failure beside them in the row's `error`; one upstream hiccup must not blank the bars. If no stored snapshot exists, usage remains `null`. The snapshot stores `error`, `stale` and `edgeBlocked` beside the windows — `status: "reauth"` is derived from them (`routes/providers.rs`), so a cache hit that dropped them would silently flip a signed-out account back to active.

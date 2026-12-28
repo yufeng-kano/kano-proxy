@@ -139,6 +139,17 @@ function readTimed<T>(storageKey: string): Timed<T> | null {
   }
 }
 
+/** Written and removed at once by the logout sweep, to tell the user's other tabs about it. */
+const SIGNED_OUT_KEY = "kano-proxy:signed-out"
+
+/**
+ * Set by the logout sweep and never cleared: a response still in flight then
+ * belongs to the user who just left, and its loader would write the entry
+ * straight back. Signing in is always a full navigation, so the next user
+ * starts with a fresh module.
+ */
+let signedOut = false
+
 /** A current-version entry saved less than `ttlMs` ago. */
 function isFresh(storageKey: string, ttlMs: number): boolean {
   const entry = readTimed<unknown>(storageKey)
@@ -146,7 +157,7 @@ function isFresh(storageKey: string, ttlMs: number): boolean {
 }
 
 function writeTimed<T>(storageKey: string, data: T): void {
-  if (typeof localStorage === "undefined") return
+  if (signedOut || typeof localStorage === "undefined") return
   try {
     const entry: Timed<T> = { v: CACHE_SCHEMA_VERSION, savedAt: Date.now(), data }
     localStorage.setItem(storageKey, JSON.stringify(entry))
@@ -184,9 +195,29 @@ export function writeAccountsCache(
  * groups, CLI, usage, logs, changelog) — used on logout, so nothing the
  * previous user's session fetched survives on disk for the next person on the
  * machine. With a `userId`, other users' entries stay; the changelog entry,
- * which belongs to no user, always goes.
+ * which belongs to no user, always goes. Nothing is cached again afterwards on
+ * this page (see `signedOut`) or in the browser's other tabs, which share the
+ * session that just ended.
  */
 export function clearDataCaches(userId?: string | null): void {
+  sweep(userId)
+  if (typeof localStorage === "undefined") return
+  try {
+    localStorage.setItem(SIGNED_OUT_KEY, userId ?? "")
+    localStorage.removeItem(SIGNED_OUT_KEY)
+  } catch {
+    /* private mode: no other tab shares this storage */
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key === SIGNED_OUT_KEY && event.newValue !== null) sweep(event.newValue)
+  })
+}
+
+function sweep(userId?: string | null): void {
+  signedOut = true
   if (typeof localStorage === "undefined") return
   try {
     const keys: string[] = []

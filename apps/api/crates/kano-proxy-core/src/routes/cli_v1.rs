@@ -24,13 +24,13 @@ use crate::crypto::token_crypto::encrypt_json;
 use crate::catalog::models::{list_models_for_user, ListModelsOptions};
 use crate::db::accounts::{insert_account, NewAccount};
 use crate::db::cli::{
-    count_cli_devices, count_cli_providers, delete_cli_provider, find_cli_device_by_prev_refresh_hash,
-    find_cli_device_by_refresh_hash, get_cli_device, get_cli_provider_by_id, get_cli_provider_by_slug,
+    count_cli_devices, find_cli_device_by_prev_refresh_hash,
+    find_cli_device_by_refresh_hash, get_cli_device, get_cli_provider_by_id,
     get_login_request, insert_cli_device, insert_cli_provider, insert_login_request, mark_login_request_used,
     record_login_code_attempt, revoke_cli_device, rotate_cli_device_refresh_token, touch_cli_device_last_seen, CliDeviceRow,
     NewCliProvider, MAX_CLI_DEVICES_PER_USER, MAX_LOGIN_CODE_ATTEMPTS,
 };
-use crate::db::custom_providers::{count_custom_providers, get_custom_provider_by_slug, MAX_CUSTOM_PROVIDERS_PER_USER};
+use crate::db::custom_providers::CreateRefusal;
 use crate::db::keys::{create_key_for_device, delete_key_for_device};
 use crate::http::errors::{admin_error as error, internal_error};
 use crate::pool::StoredCredential;
@@ -40,6 +40,7 @@ use crate::utils::custom_provider::{validate_name, validate_slug, CustomProvider
 use crate::AppState;
 
 use super::cli_shared::{list_cli_provider_items, remove_cli_provider};
+use super::custom_providers::create_refused;
 use super::keys::key_json;
 use super::model_groups::{create_for_user, list_for_user, remove_for_user, update_for_user};
 
@@ -321,32 +322,17 @@ async fn create_provider(State(state): State<AppState>, headers: HeaderMap, body
         Err(message) => return error(StatusCode::BAD_REQUEST, &message),
     };
 
-    // Shared slug namespace and shared 20-per-user cap with custom providers.
-    let cap_reached = format!("maximum of {MAX_CUSTOM_PROVIDERS_PER_USER} providers reached (custom + CLI)");
-    let (Ok(custom_count), Ok(cli_count)) = (
-        count_custom_providers(state.pool(), &user_id).await,
-        count_cli_providers(state.pool(), &user_id).await,
-    ) else {
+    // The internal pool-state row (docs/cli.md § Data model): a placeholder
+    // credential that decrypts fine and authorizes nothing — the CLI injects the
+    // local server's real key on its side of the tunnel. It lands with the provider
+    // row or not at all, or a slug-reserving orphan would answer
+    // no_upstream_account until manually deleted.
+    let Ok(encrypted) = encrypt_json(Some(&token_key), &StoredCredential::default()) else {
         return internal_error();
     };
-    if custom_count + cli_count >= MAX_CUSTOM_PROVIDERS_PER_USER {
-        return error(StatusCode::BAD_REQUEST, &cap_reached);
-    }
-    let taken_by_custom = format!("slug \"{slug}\" is already in use by a custom provider");
-    match get_cli_provider_by_slug(state.pool(), &user_id, &slug).await {
-        Ok(Some(_)) => return error(StatusCode::CONFLICT, &format!("slug \"{slug}\" is already in use")),
-        Err(_) => return internal_error(),
-        Ok(None) => {}
-    }
-    match get_custom_provider_by_slug(state.pool(), &user_id, &slug).await {
-        Ok(Some(_)) => return error(StatusCode::CONFLICT, &taken_by_custom),
-        Err(_) => return internal_error(),
-        Ok(None) => {}
-    }
-
-    let inserted = insert_cli_provider(
-        state.pool(),
-        NewCliProvider {
+    let created = async {
+        let mut tx = state.pool().begin().await?;
+        let input = NewCliProvider {
             user_id: &user_id,
             device_id: Some(&auth.device.id),
             slug: &slug,
@@ -354,49 +340,28 @@ async fn create_provider(State(state): State<AppState>, headers: HeaderMap, body
             format: format.as_str(),
             models_json: models_json.as_deref(),
             model_filter_json: model_filter_json.as_deref(),
-        },
-    )
+        };
+        let Some(row) = insert_cli_provider(&mut *tx, input).await? else { return Ok(None) };
+        let account = NewAccount {
+            user_id: &user_id,
+            provider: &slug,
+            encrypted_payload: &encrypted,
+            label: Some(&name),
+            ..Default::default()
+        };
+        insert_account(&mut *tx, account).await?;
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(Some(row))
+    }
     .await;
-    let row = match inserted {
+    let row = match created {
         Ok(Some(row)) => row,
-        Err(_) => return internal_error(),
-        // The atomic guard refused — say which condition actually failed rather
-        // than blaming a free slug for a cap that filled in the race window.
-        Ok(None) => {
-            return match get_custom_provider_by_slug(state.pool(), &user_id, &slug).await {
-                Ok(Some(_)) => error(StatusCode::CONFLICT, &taken_by_custom),
-                Err(_) => internal_error(),
-                Ok(None) => error(StatusCode::BAD_REQUEST, &cap_reached),
-            }
+        Ok(None) => return create_refused(&state, &user_id, &slug, CreateRefusal::CliSlug).await,
+        Err(error_value) => {
+            tracing::error!(error = %error_value, "provider create failed");
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "could not create the provider — try again");
         }
     };
-
-    // The internal pool-state row (docs/cli.md § Data model): a placeholder
-    // credential that decrypts fine and authorizes nothing — the CLI injects the
-    // local server's real key on its side of the tunnel. A failed account write
-    // compensates by deleting the provider row, or a slug-reserving orphan would
-    // answer no_upstream_account until manually deleted.
-    let account = async {
-        let encrypted = encrypt_json(Some(&token_key), &StoredCredential::default())?;
-        insert_account(
-            state.pool(),
-            NewAccount {
-                user_id: &user_id,
-                provider: &slug,
-                encrypted_payload: &encrypted,
-                label: Some(&name),
-                ..Default::default()
-            },
-        )
-        .await?;
-        Ok::<(), anyhow::Error>(())
-    }
-    .await;
-    if let Err(error_value) = account {
-        let _ = delete_cli_provider(state.pool(), &user_id, &row.id).await;
-        tracing::error!(provider_id = %row.id, error = %error_value, "provider account insert failed");
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "could not create the provider — try again");
-    }
 
     (StatusCode::CREATED, Json(json!({ "id": row.id, "slug": row.slug }))).into_response()
 }
@@ -890,6 +855,22 @@ mod tests {
         let accounts = list_accounts(state.pool(), &user.id, "my-mac").await.unwrap();
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].user_id, user.id);
+    }
+
+    #[tokio::test]
+    async fn a_create_whose_account_row_cannot_be_stored_leaves_no_provider() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let state = test_state(pool, MockTransport::new());
+        let user = insert_user(state.pool(), "create@example.com").await;
+        let tokens = sign_in_device(&state, &user, "test-box").await;
+        sqlx::query("ALTER TABLE upstream_accounts ADD CONSTRAINT refuse_writes CHECK (provider <> 'my-mac')")
+            .execute(state.pool())
+            .await
+            .unwrap();
+
+        let response = create(&state, &tokens, json!({ "slug": "my-mac", "format": "openai" })).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(crate::db::cli::get_cli_provider_by_slug(state.pool(), &user.id, "my-mac").await.unwrap().is_none());
     }
 
     #[tokio::test]
