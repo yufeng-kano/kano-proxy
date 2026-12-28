@@ -1,6 +1,6 @@
 # Changelog
 
-Signed-in operators see **what changed** and **which version they are running**, sourced from the published GitHub Releases of the repository `GITHUB_REPO` names. The surface is on for every instance: the web app's `main.ts` passes no `shell` option, so the Changelog link and the version badge are always in the sidebar ([admin-ui.md](./admin-ui.md) § Layout: the shell). The `ShellOptions.changelog` seam that would remove them has no caller in this repository ([extensions.md](./extensions.md) § Web shell).
+Signed-in operators see **what changed** and **which version they are running**, sourced from the published GitHub Releases of the repository `GITHUB_REPO` names. The surface is on for every instance: the web app's `main.ts` passes no `shell` option, so the Changelog entry and its version badge are always in the account menu ([admin-ui.md](./admin-ui.md) § Layout: the shell). The `ShellOptions.changelog` seam that would remove them has no caller in this repository ([extensions.md](./extensions.md) § Web shell).
 
 There is no hand-maintained `CHANGELOG.md` and no changelog table in the database. The release notes written at release time ([deployment.md](./deployment.md) § Releases) are the single source of truth; the admin UI reads them through the server.
 
@@ -12,7 +12,7 @@ Which makes those notes a **user-facing surface with no fallback**: whatever the
 |---------|---------|
 | `GET /api/changelog` | Session-auth JSON: `current` (running version), `latest` (newest published tag), `updateAvailable`, `releases` (sanitized, newest first), `available` (`false` when `GITHUB_REPO` is unset or malformed), plus `cached`, `stale` and `error` describing where the data came from |
 | `/changelog` (web) | One entry per release, newest first, as a two-column timeline (version rail + notes — [admin-ui.md](./admin-ui.md) § Changelog page); the running version is marked, and a banner names a newer release |
-| Sidebar badge | Running version on every signed-in page; a dot appears when a newer release exists |
+| Account menu badge | Running version beside the menu's Changelog entry, on every signed-in page; a dot appears there and on the user block when a newer release exists |
 
 ## Data flow
 
@@ -43,7 +43,7 @@ Only published, non-prerelease releases whose tag is a product version (`vMAJOR.
 
 `GITHUB_REPO` is public information and belongs in the tracked example. `GITHUB_TOKEN` is a secret and must never be committed — see [deployment.md](./deployment.md).
 
-A missing or misconfigured `GITHUB_REPO` degrades gracefully: the endpoint still returns the running version so the sidebar version badge keeps working, with `available: false`, an `error` and an empty release list; the page then says release notes are unavailable.
+A missing or misconfigured `GITHUB_REPO` degrades gracefully: the endpoint still returns the running version so the account menu's version badge keeps working, with `available: false`, an `error` and an empty release list; the page then says release notes are unavailable.
 
 ## Caching and rate limits
 

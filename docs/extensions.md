@@ -100,12 +100,11 @@ The optional `own_bars` lets the extension put bars before the upstream windows 
 
 ```ts
 export interface ShellOptions {
-  changelog?: boolean                 // false: no Changelog link, no version badge, no /changelog route, no /api/changelog request
-  docs?: "sidebar" | "accountMenu"    // where the Documentation link lives; "sidebar" is the default
+  changelog?: boolean   // false: no Changelog entry or version in the account menu, no /changelog route, no /api/changelog request
 }
 ```
 
-Both exist for an instance whose release notes are not written for the people signed in to it. Hiding the page does not unmount `/api/changelog`: a composing binary that hides it lists that path in `Extensions::shadowed_paths` and answers it itself, or leaves `GITHUB_REPO` unset so the core's route reports unavailable.
+It exists for an instance whose release notes are not written for the people signed in to it. Hiding the page does not unmount `/api/changelog`: a composing binary that hides it lists that path in `Extensions::shadowed_paths` and answers it itself, or leaves `GITHUB_REPO` unset so the core's route reports unavailable.
 
 `settingsSections` adds sections to the Settings dialog after the core's General and Account ([admin-ui.md](./admin-ui.md) § Settings dialog):
 
@@ -164,4 +163,4 @@ These stay in the library, with their tests, but nothing in this repository uses
 - `RequestPolicy` (`AppStateBuilder::request_policy`): a middleware that runs after API-key authentication on every model-request surface and may answer without calling the next layer or wrap the response. The server binary passes none.
 - `Extensions::shadowed_paths`: the server binary passes an empty list, so the core's `/api/changelog` answers on every instance.
 - `AppStateBuilder::service_name`: the `service` field of `GET /health`. The server binary keeps the default, `kano-proxy`.
-- On the web, `settingsSections` and `shell`: the app's `main.ts` passes neither, so the Changelog link, the version badge and the sidebar Documentation link show on every instance.
+- On the web, `settingsSections` and `shell`: the app's `main.ts` passes neither, so the account menu's Changelog entry and its version show on every instance.

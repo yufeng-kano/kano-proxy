@@ -11,7 +11,7 @@ export interface NavigationItem {
 /**
  * An entry in the signed-in shell's account menu, under the user block.
  * Destinations main.ts adds that are about the account rather than about
- * the proxy — the core itself adds none. Same shape as a navigation item.
+ * the proxy, shown after the core's Settings. Same shape as a navigation item.
  */
 export type AccountMenuItem = NavigationItem
 
@@ -36,13 +36,11 @@ export interface SettingsSection {
  */
 export interface ShellOptions {
   /**
-   * `false` removes the Changelog link, the version badge and the `/changelog`
-   * route, and the shell never asks `/api/changelog`. For an instance whose
+   * `false` removes the account menu's Changelog entry and its version and the
+   * `/changelog` route, and the shell never asks `/api/changelog`. For an instance whose
    * release notes are not written for the people signed in to it.
    */
   changelog?: boolean
-  /** Where the Documentation link lives. `"sidebar"` is the default. */
-  docs?: "sidebar" | "accountMenu"
 }
 
 /** A link in the sign-in page's footer, after Documentation: the operator's terms or privacy notice. */
