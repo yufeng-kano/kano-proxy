@@ -19,6 +19,7 @@ use serde_json::{json, Map, Value};
 
 use crate::app::now_seconds;
 use crate::convert::anthropic_client_tools;
+use crate::convert::anthropic_sse::{AnthropicSseWriter, BlockKind, PromptInclusiveUsage};
 use crate::convert::backpressure::{backpressured_byte_stream, Emitter};
 use crate::convert::sse_lines::read_sse_lines_default;
 use crate::upstream::transport::ByteStream;
@@ -1010,7 +1011,6 @@ pub fn anthropic_to_openai_response(message: &Map<String, Value>, model: &str) -
 
 struct LiveTool {
     openai_index: i64,
-    block_index: i64,
     id: String,
     id_synthesized: bool,
 }
@@ -1025,26 +1025,16 @@ struct DeferredTool {
 /// Incremental OpenAI → Anthropic SSE conversion. Handles text deltas, streamed tool_calls and
 /// the reasoning/thinking mapping (required for Claude Code on /anthropic → grok|codex).
 struct OpenAiToAnthropic {
-    emitter: Emitter,
-    model: String,
-    msg_id: String,
-    started: bool,
-    text_block_open: bool,
-    text_block_index: i64,
-    thinking_block_open: bool,
-    thinking_block_index: i64,
+    sse: AnthropicSseWriter,
     /// Reasoning that arrives after a text/tool block is already open; flushed whole at finish.
     pending_thinking: String,
-    next_block_index: i64,
+    /// The character estimate, a floor for providers that report no usage.
     output_tokens: i64,
     stopped: bool,
     saw_tool_call: bool,
     /// finish_reason seen, mapped to an Anthropic stop_reason; `None` until then.
     stop_reason: Option<&'static str>,
-    prompt_tokens: Option<i64>,
-    completion_tokens: Option<i64>,
-    cache_read_input_tokens: Option<i64>,
-    cache_creation_input_tokens: Option<i64>,
+    usage: PromptInclusiveUsage,
     /// Anthropic content blocks are strictly sequential, an OpenAI chunk stream is not: the
     /// first tool call streams live into an open block, text arriving while it is open is
     /// buffered, and every other tool call accumulates and is emitted complete at the end.
@@ -1059,26 +1049,15 @@ struct OpenAiToAnthropic {
 }
 
 impl OpenAiToAnthropic {
-    fn new(emitter: Emitter, model: &str) -> Self {
+    fn new(model: &str) -> Self {
         Self {
-            emitter,
-            model: model.to_string(),
-            msg_id: format!("msg_{}", random_id_suffix()),
-            started: false,
-            text_block_open: false,
-            text_block_index: -1,
-            thinking_block_open: false,
-            thinking_block_index: -1,
+            sse: AnthropicSseWriter::new(format!("msg_{}", random_id_suffix()), model),
             pending_thinking: String::new(),
-            next_block_index: 0,
             output_tokens: 0,
             stopped: false,
             saw_tool_call: false,
             stop_reason: None,
-            prompt_tokens: None,
-            completion_tokens: None,
-            cache_read_input_tokens: None,
-            cache_creation_input_tokens: None,
+            usage: PromptInclusiveUsage::default(),
             live_tool: None,
             deferred_tools: Vec::new(),
             pending_text: String::new(),
@@ -1087,211 +1066,60 @@ impl OpenAiToAnthropic {
         }
     }
 
-    async fn emit_event(&self, event: &str, data: &Value) -> Result<(), io::Error> {
-        self.emitter.enqueue_str(&format!("event: {event}\ndata: {data}\n\n")).await
-    }
-
-    fn input_tokens(&self) -> Option<i64> {
-        self.prompt_tokens.map(|prompt| {
-            prompt - self.cache_read_input_tokens.unwrap_or(0) - self.cache_creation_input_tokens.unwrap_or(0)
-        })
-    }
-
-    /// `message_start.usage.input_tokens` is what an Anthropic client shows as its context size,
-    /// so it carries the real count whenever the upstream has already reported one. OpenAI-shaped
-    /// upstreams normally report usage only on a final chunk — after this event must be on the
-    /// wire — and then it stays `0`; there is no honest number to invent and the stream cannot be
-    /// buffered to wait for one.
-    async fn ensure_start(&mut self) -> Result<(), io::Error> {
-        if self.started {
-            return Ok(());
+    fn ensure_start(&mut self) {
+        if !self.sse.started() {
+            self.sse.start(self.usage.at_start());
         }
-        self.started = true;
-        let input = self.input_tokens().unwrap_or(0).max(0);
-        let mut usage = Map::new();
-        usage.insert("input_tokens".into(), json!(input));
-        usage.insert("output_tokens".into(), json!(0));
-        if let Some(value) = self.cache_read_input_tokens {
-            usage.insert("cache_read_input_tokens".into(), json!(value));
-        }
-        if let Some(value) = self.cache_creation_input_tokens {
-            usage.insert("cache_creation_input_tokens".into(), json!(value));
-        }
-        let data = json!({
-            "type": "message_start",
-            "message": {
-                "id": self.msg_id,
-                "type": "message",
-                "role": "assistant",
-                "model": self.model,
-                "content": [],
-                "stop_reason": null,
-                "stop_sequence": null,
-                "usage": Value::Object(usage),
-            }
-        });
-        self.emit_event("message_start", &data).await
     }
 
-    async fn emit_block_stop(&self, index: i64) -> Result<(), io::Error> {
-        self.emit_event("content_block_stop", &json!({ "type": "content_block_stop", "index": index })).await
-    }
-
-    async fn close_text_block(&mut self) -> Result<(), io::Error> {
-        if !self.text_block_open {
-            return Ok(());
-        }
-        let index = self.text_block_index;
-        self.text_block_open = false;
-        self.emit_block_stop(index).await
-    }
-
-    async fn close_tool_block(&mut self) -> Result<(), io::Error> {
-        let Some(tool) = self.live_tool.take() else { return Ok(()) };
-        self.emit_block_stop(tool.block_index).await
-    }
-
-    async fn close_thinking_block(&mut self) -> Result<(), io::Error> {
-        if !self.thinking_block_open {
-            return Ok(());
-        }
-        let index = self.thinking_block_index;
-        self.thinking_block_open = false;
-        self.emit_block_stop(index).await
-    }
-
-    /// Emit buffered reasoning as a complete thinking block of its own.
-    async fn flush_pending_thinking(&mut self) -> Result<(), io::Error> {
-        if self.pending_thinking.is_empty() {
-            return Ok(());
-        }
-        let thinking = std::mem::take(&mut self.pending_thinking);
-        let index = self.next_block_index;
-        self.next_block_index += 1;
-        self.emit_event(
-            "content_block_start",
-            &json!({ "type": "content_block_start", "index": index, "content_block": { "type": "thinking", "thinking": "" } }),
-        )
-        .await?;
-        self.emit_event(
-            "content_block_delta",
-            &json!({ "type": "content_block_delta", "index": index, "delta": { "type": "thinking_delta", "thinking": thinking } }),
-        )
-        .await?;
-        self.emit_block_stop(index).await
-    }
-
-    async fn append_thinking(&mut self, text: &str) -> Result<(), io::Error> {
-        self.ensure_start().await?;
+    fn append_thinking(&mut self, text: &str) {
+        self.ensure_start();
         // Reasoning normally precedes everything else. If a text or tool block is already open
         // (a late/out-of-order fragment), do not interleave — buffer it and flush as one
         // complete block at the end, same treatment as pending_text below.
-        if self.text_block_open || self.live_tool.is_some() {
-            self.pending_thinking.push_str(text);
-            return Ok(());
+        match self.sse.open_block() {
+            None => self.sse.open_thinking(),
+            Some(BlockKind::Thinking) => {}
+            Some(_) => return self.pending_thinking.push_str(text),
         }
-        if !self.thinking_block_open {
-            self.thinking_block_index = self.next_block_index;
-            self.next_block_index += 1;
-            self.thinking_block_open = true;
-            self.emit_event(
-                "content_block_start",
-                &json!({ "type": "content_block_start", "index": self.thinking_block_index, "content_block": { "type": "thinking", "thinking": "" } }),
-            )
-            .await?;
-        }
-        self.emit_event(
-            "content_block_delta",
-            &json!({ "type": "content_block_delta", "index": self.thinking_block_index, "delta": { "type": "thinking_delta", "thinking": text } }),
-        )
-        .await
+        self.sse.thinking_delta(text);
     }
 
-    /// Emit buffered post-tool text as a complete block of its own.
-    async fn flush_pending_text(&mut self) -> Result<(), io::Error> {
-        if self.pending_text.is_empty() {
-            return Ok(());
-        }
-        let text = std::mem::take(&mut self.pending_text);
-        let index = self.next_block_index;
-        self.next_block_index += 1;
-        self.emit_event(
-            "content_block_start",
-            &json!({ "type": "content_block_start", "index": index, "content_block": { "type": "text", "text": "" } }),
-        )
-        .await?;
-        self.emit_event(
-            "content_block_delta",
-            &json!({ "type": "content_block_delta", "index": index, "delta": { "type": "text_delta", "text": text } }),
-        )
-        .await?;
-        self.emit_block_stop(index).await
-    }
-
-    async fn append_text(&mut self, text: &str) -> Result<(), io::Error> {
-        self.ensure_start().await?;
-        // Reasoning (if any) always finishes before real content.
-        self.close_thinking_block().await?;
+    fn append_text(&mut self, text: &str) {
+        self.ensure_start();
         // Never close an open tool block for text — that would split its arguments JSON across
-        // two blocks sharing one tool_use id.
-        if self.live_tool.is_some() {
-            self.pending_text.push_str(text);
-            return Ok(());
+        // two blocks sharing one tool_use id. Reasoning (if any) always finishes first.
+        match self.sse.open_block() {
+            Some(BlockKind::Text) => {}
+            Some(BlockKind::ToolUse) => return self.pending_text.push_str(text),
+            _ => self.sse.open_text(),
         }
-        if !self.text_block_open {
-            self.text_block_index = self.next_block_index;
-            self.next_block_index += 1;
-            self.text_block_open = true;
-            self.emit_event(
-                "content_block_start",
-                &json!({ "type": "content_block_start", "index": self.text_block_index, "content_block": { "type": "text", "text": "" } }),
-            )
-            .await?;
-        }
-        self.emit_event(
-            "content_block_delta",
-            &json!({ "type": "content_block_delta", "index": self.text_block_index, "delta": { "type": "text_delta", "text": text } }),
-        )
-        .await
-    }
-
-    async fn emit_args(&self, index: i64, args: &str) -> Result<(), io::Error> {
-        self.emit_event(
-            "content_block_delta",
-            &json!({ "type": "content_block_delta", "index": index, "delta": { "type": "input_json_delta", "partial_json": args } }),
-        )
-        .await
+        self.sse.text_delta(text);
     }
 
     fn fallback_tool_id(&self, openai_index: i64) -> String {
-        format!("toolu_{openai_index}_{}", &self.msg_id[4..12])
+        format!("toolu_{openai_index}_{}", &self.sse.msg_id()[4..12])
     }
 
     /// A whole tool_use block at once, for calls that were held back.
-    async fn emit_complete_tool_block(
+    fn emit_complete_tool_block(
         &mut self,
         openai_index: i64,
         id: Option<&str>,
         name: Option<&str>,
         args: &str,
-    ) -> Result<(), io::Error> {
-        let index = self.next_block_index;
-        self.next_block_index += 1;
+    ) {
         self.saw_tool_call = true;
         let id = match id.filter(|i| !i.is_empty()) {
             Some(id) => id.to_string(),
             None => self.fallback_tool_id(openai_index),
         };
         let name = name.filter(|n| !n.is_empty()).unwrap_or("unknown");
-        self.emit_event(
-            "content_block_start",
-            &json!({ "type": "content_block_start", "index": index, "content_block": { "type": "tool_use", "id": id, "name": name, "input": {} } }),
-        )
-        .await?;
+        self.sse.open_tool_use(&id, name);
         if !args.is_empty() {
-            self.emit_args(index, args).await?;
+            self.sse.input_json_delta(args);
         }
-        self.emit_block_stop(index).await
+        self.sse.close();
     }
 
     fn take_name(&mut self, openai_index: i64, name: Option<&str>) -> Option<String> {
@@ -1303,14 +1131,14 @@ impl OpenAiToAnthropic {
         resolved
     }
 
-    async fn route_tool_fragment(
+    fn route_tool_fragment(
         &mut self,
         openai_index: i64,
         id: Option<&str>,
         name: Option<&str>,
         args: Option<&str>,
-    ) -> Result<(), io::Error> {
-        self.ensure_start().await?;
+    ) {
+        self.ensure_start();
         // Once an index is deferred its later fragments must follow it, or a continuation would
         // be appended to whichever call is live instead.
         if let Some(position) = self.deferred_tools.iter().rposition(|t| t.openai_index == openai_index) {
@@ -1331,7 +1159,7 @@ impl OpenAiToAnthropic {
                     args: args.unwrap_or("").to_string(),
                 });
                 self.opened_tool_indexes.insert(openai_index);
-                return Ok(());
+                return;
             }
             let deferred = &mut self.deferred_tools[position];
             if let Some(id) = id.filter(|i| !i.is_empty()) {
@@ -1343,7 +1171,7 @@ impl OpenAiToAnthropic {
                 }
             }
             deferred.args.push_str(args.unwrap_or(""));
-            return Ok(());
+            return;
         }
 
         let continues_live = match &self.live_tool {
@@ -1362,10 +1190,9 @@ impl OpenAiToAnthropic {
                 }
             }
             if let Some(args) = args.filter(|a| !a.is_empty()) {
-                let index = self.live_tool.as_ref().expect("live tool").block_index;
-                self.emit_args(index, args).await?;
+                self.sse.input_json_delta(args);
             }
-            return Ok(());
+            return;
         }
         if self.live_tool.is_some() {
             // Another call while one is streaming: hold it back so the live block stays open and
@@ -1378,51 +1205,41 @@ impl OpenAiToAnthropic {
                 args: args.unwrap_or("").to_string(),
             });
             self.opened_tool_indexes.insert(openai_index);
-            return Ok(());
+            return;
         }
 
-        self.close_text_block().await?;
-        self.close_thinking_block().await?;
-        let block_index = self.next_block_index;
-        self.next_block_index += 1;
         let resolved_id = match id.filter(|i| !i.is_empty()) {
             Some(id) => id.to_string(),
             None => self.fallback_tool_id(openai_index),
         };
         let resolved_name = self.take_name(openai_index, name).unwrap_or_else(|| "unknown".to_string());
-        self.live_tool = Some(LiveTool {
-            openai_index,
-            block_index,
-            id: resolved_id.clone(),
-            id_synthesized: id.is_none(),
-        });
+        self.sse.open_tool_use(&resolved_id, &resolved_name);
+        if let Some(args) = args.filter(|a| !a.is_empty()) {
+            self.sse.input_json_delta(args);
+        }
+        self.live_tool = Some(LiveTool { openai_index, id: resolved_id, id_synthesized: id.is_none() });
         self.opened_tool_indexes.insert(openai_index);
         self.saw_tool_call = true;
-        self.emit_event(
-            "content_block_start",
-            &json!({ "type": "content_block_start", "index": block_index, "content_block": { "type": "tool_use", "id": resolved_id, "name": resolved_name, "input": {} } }),
-        )
-        .await?;
-        if let Some(args) = args.filter(|a| !a.is_empty()) {
-            self.emit_args(block_index, args).await?;
-        }
-        Ok(())
     }
 
-    async fn finish(&mut self) -> Result<(), io::Error> {
+    fn finish(&mut self) {
         if self.stopped {
-            return Ok(());
+            return;
         }
         self.stopped = true;
-        self.ensure_start().await?;
-        self.close_text_block().await?;
-        self.close_tool_block().await?;
-        self.close_thinking_block().await?;
-        self.flush_pending_text().await?;
-        self.flush_pending_thinking().await?;
+        self.ensure_start();
+        self.sse.close();
+        self.live_tool = None;
+        if !self.pending_text.is_empty() {
+            self.sse.open_text();
+            self.sse.text_delta(&std::mem::take(&mut self.pending_text));
+        }
+        if !self.pending_thinking.is_empty() {
+            self.sse.open_thinking();
+            self.sse.thinking_delta(&std::mem::take(&mut self.pending_thinking));
+        }
         for tool in std::mem::take(&mut self.deferred_tools) {
-            self.emit_complete_tool_block(tool.openai_index, tool.id.as_deref(), tool.name.as_deref(), &tool.args)
-                .await?;
+            self.emit_complete_tool_block(tool.openai_index, tool.id.as_deref(), tool.name.as_deref(), &tool.args);
         }
         // A call announced by name only, with no id and no arguments, still has to reach the
         // client — as the zero-argument call it is. An index that already produced a block is a
@@ -1431,51 +1248,20 @@ impl OpenAiToAnthropic {
             if self.opened_tool_indexes.contains(&openai_index) {
                 continue;
             }
-            self.emit_complete_tool_block(openai_index, None, Some(&name), "").await?;
+            self.emit_complete_tool_block(openai_index, None, Some(&name), "");
         }
-        if self.next_block_index == 0 {
+        if self.sse.next_index() == 0 {
             // Upstream sent no usable events. An SSE response carrying no content block is a
             // protocol error to Anthropic clients, which retry the turn; emit a well-formed
             // empty message instead.
-            let index = self.next_block_index;
-            self.emit_event(
-                "content_block_start",
-                &json!({ "type": "content_block_start", "index": index, "content_block": { "type": "text", "text": "" } }),
-            )
-            .await?;
-            self.next_block_index += 1;
-            self.emit_block_stop(index).await?;
+            self.sse.open_text();
         }
         // Prefer tool_use if we streamed any tools even when finish_reason was missing.
         let reason = match self.stop_reason.unwrap_or("end_turn") {
             "end_turn" if self.saw_tool_call => "tool_use",
             reason => reason,
         };
-        // Anthropic input_tokens excludes cached reads; OpenAI prompt_tokens does not.
-        let input_tokens = self.input_tokens();
-        let mut usage = Map::new();
-        if let Some(input_tokens) = input_tokens {
-            usage.insert("input_tokens".into(), json!(input_tokens));
-        }
-        // Real upstream counts when the provider reports them; the character estimate is only a
-        // floor for providers that report nothing.
-        usage.insert("output_tokens".into(), json!(self.completion_tokens.unwrap_or(self.output_tokens)));
-        if let Some(value) = self.cache_read_input_tokens {
-            usage.insert("cache_read_input_tokens".into(), json!(value));
-        }
-        if let Some(value) = self.cache_creation_input_tokens {
-            usage.insert("cache_creation_input_tokens".into(), json!(value));
-        }
-        self.emit_event(
-            "message_delta",
-            &json!({
-                "type": "message_delta",
-                "delta": { "stop_reason": reason, "stop_sequence": null },
-                "usage": Value::Object(usage),
-            }),
-        )
-        .await?;
-        self.emit_event("message_stop", &json!({ "type": "message_stop" })).await
+        self.sse.finish(reason, self.usage.at_finish(self.output_tokens));
     }
 
     /// `max(1, ceil(chars / 4))` — the character estimate used when the upstream reports no
@@ -1485,18 +1271,18 @@ impl OpenAiToAnthropic {
         std::cmp::max(1, len.div_ceil(4)) as i64
     }
 
-    async fn handle_line(&mut self, line: &str) -> Result<(), io::Error> {
-        let Some(rest) = line.strip_prefix("data:") else { return Ok(()) };
+    fn handle_line(&mut self, line: &str) {
+        let Some(rest) = line.strip_prefix("data:") else { return };
         let data = rest.trim();
         if data.is_empty() {
-            return Ok(());
+            return;
         }
         if data == "[DONE]" {
-            return self.finish().await;
+            return self.finish();
         }
-        let Ok(json) = serde_json::from_str::<Value>(data) else { return Ok(()) };
+        let Ok(json) = serde_json::from_str::<Value>(data) else { return };
         if self.stopped {
-            return Ok(());
+            return;
         }
         // A top-level `error` object with no `choices` (a codex mid-turn failure relayed as an
         // OpenAI-shaped error line) has no Anthropic chunk equivalent — surface it as its own
@@ -1504,48 +1290,44 @@ impl OpenAiToAnthropic {
         if let Some(error) = json.get("error").filter(|e| truthy(Some(e))) {
             if json.get("choices").is_none() {
                 let message = as_str(error.get("message")).filter(|m| !m.is_empty()).unwrap_or("upstream error");
-                self.emit_event(
-                    "error",
-                    &json!({ "type": "error", "error": { "type": "api_error", "message": message } }),
-                )
-                .await?;
+                self.sse.error(message);
                 self.stopped = true;
-                return Ok(());
+                return;
             }
         }
         // Usage rides on a final chunk that carries no choices, so read it before the choice
         // guard below discards that chunk.
         if let Some(usage) = json.get("usage").filter(|u| truthy(Some(u))) {
             if let Some(value) = as_i64(usage.get("prompt_tokens")) {
-                self.prompt_tokens = Some(value);
+                self.usage.prompt = Some(value);
             }
             if let Some(value) = as_i64(usage.get("completion_tokens")) {
-                self.completion_tokens = Some(value);
+                self.usage.completion = Some(value);
             }
             let details = usage.get("prompt_tokens_details");
             if let Some(value) = as_i64(details.and_then(|d| d.get("cached_tokens"))) {
-                self.cache_read_input_tokens = Some(value);
+                self.usage.cache_read = Some(value);
             }
             if let Some(value) = as_i64(details.and_then(|d| d.get("cache_write_tokens"))) {
-                self.cache_creation_input_tokens = Some(value);
+                self.usage.cache_creation = Some(value);
             }
         }
-        let Some(choice) = array(json.get("choices")).and_then(|c| c.first()) else { return Ok(()) };
+        let Some(choice) = array(json.get("choices")).and_then(|c| c.first()) else { return };
         // The turn is over once finish_reason lands; anything after it would have to be emitted
         // past message_stop.
         if self.stop_reason.is_some() {
-            return Ok(());
+            return;
         }
         let delta = choice.get("delta");
         // Reasoning (grok include_reasoning / codex reasoning summary) arrives before real
         // content — see append_thinking above.
         if let Some(reasoning) = as_str(delta.and_then(|d| d.get("reasoning_content"))).filter(|r| !r.is_empty()) {
             self.output_tokens += Self::estimate_tokens(reasoning);
-            self.append_thinking(reasoning).await?;
+            self.append_thinking(reasoning);
         }
         if let Some(content) = as_str(delta.and_then(|d| d.get("content"))).filter(|c| !c.is_empty()) {
             self.output_tokens += Self::estimate_tokens(content);
-            self.append_text(content).await?;
+            self.append_text(content);
         }
 
         if let Some(tool_calls) = array(delta.and_then(|d| d.get("tool_calls"))) {
@@ -1561,7 +1343,7 @@ impl OpenAiToAnthropic {
                     if let Some(args) = args.filter(|a| !a.is_empty()) {
                         self.output_tokens += Self::estimate_tokens(args);
                     }
-                    self.route_tool_fragment(openai_index, id, name, args).await?;
+                    self.route_tool_fragment(openai_index, id, name, args);
                 } else if let Some(name) = name.filter(|n| !n.is_empty()) {
                     // Name alone cannot open a block yet; remember it for the fragment that can.
                     self.pending_tool_names.insert(openai_index, name.to_string());
@@ -1574,7 +1356,6 @@ impl OpenAiToAnthropic {
             // before [DONE].
             self.stop_reason = Some(anthropic_stop_reason(finish_reason.as_str()));
         }
-        Ok(())
     }
 }
 
@@ -1582,14 +1363,23 @@ impl OpenAiToAnthropic {
 pub fn openai_sse_to_anthropic_stream(body: ByteStream, model: &str) -> ByteStream {
     let model = model.to_string();
     backpressured_byte_stream(move |emitter| async move {
-        let mut converter = OpenAiToAnthropic::new(emitter, &model);
+        let mut converter = OpenAiToAnthropic::new(&model);
         let mut lines = read_sse_lines_default(body);
         use futures::StreamExt;
         while let Some(line) = lines.next().await {
-            converter.handle_line(&line?).await?;
+            converter.handle_line(&line?);
+            let written = converter.sse.take();
+            if !written.is_empty() {
+                emitter.enqueue(written).await?;
+            }
         }
         // An upstream that ends without [DONE] still gets a well-formed message end.
-        converter.finish().await
+        converter.finish();
+        let written = converter.sse.take();
+        if written.is_empty() {
+            return Ok(());
+        }
+        emitter.enqueue(written).await
     })
 }
 

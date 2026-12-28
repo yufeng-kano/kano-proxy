@@ -13,6 +13,7 @@ use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Map, Value};
 
 use crate::convert::anthropic_client_tools;
+use crate::convert::anthropic_sse::{AnthropicSseWriter, BlockKind, PromptInclusiveUsage};
 use crate::convert::gemini_wire::{truthy, UPSTREAM_HEARTBEAT};
 use crate::convert::grok_encrypted_content::is_valid_grok_encrypted_content;
 use crate::convert::openai_anthropic::{anthropic_output_format, strip_cache_control};
@@ -570,7 +571,7 @@ where
             match lines.next().await {
                 Some(Ok(line)) => {
                     converter.handle_line(&line);
-                    let out = converter.take_output();
+                    let out = converter.sse.take();
                     if !out.is_empty() {
                         return Some((Ok(out), (lines, converter, false)));
                     }
@@ -580,14 +581,14 @@ where
                     // `message_start`: a heartbeat before any real frame would count as client
                     // output and cost a failed turn its pre-first-byte error frame and lease
                     // release.
-                    if line.starts_with("data:") && converter.started && converter.reasoning_open && !converter.stopped {
+                    if line.starts_with("data:") && converter.sse.started() && converter.reasoning_open && !converter.stopped {
                         return Some((Ok(Bytes::from_static(UPSTREAM_HEARTBEAT)), (lines, converter, false)));
                     }
                 }
                 Some(Err(e)) => return Some((Err(e), (lines, converter, true))),
                 None => {
                     converter.end_of_stream();
-                    let out = converter.take_output();
+                    let out = converter.sse.take();
                     return if out.is_empty() { None } else { Some((Ok(out), (lines, converter, true))) };
                 }
             }
@@ -605,26 +606,17 @@ enum Deferred {
 
 struct LiveTool {
     item_id: String,
-    block_index: i64,
     saw_args: bool,
 }
 
 struct Converter {
-    model: String,
+    sse: AnthropicSseWriter,
     emit_thinking: bool,
-    msg_id: String,
-    started: bool,
     stopped: bool,
-    next_block_index: i64,
-    text_block_open: bool,
-    text_block_index: i64,
-    thinking_block_open: bool,
-    thinking_block_index: i64,
+    /// Reasoning that arrives while a text or tool block is open; flushed whole at finish.
     pending_thinking: String,
     saw_tool_call: bool,
-    prompt_tokens: Option<i64>,
-    completion_tokens: Option<i64>,
-    cache_read_input_tokens: Option<i64>,
+    usage: PromptInclusiveUsage,
     assistant_text: String,
     encrypted_content: String,
     thinking_signature_pending: String,
@@ -637,27 +629,17 @@ struct Converter {
     live_tool: Option<LiveTool>,
     pending_args: HashMap<String, String>,
     on_turn_outcome: Option<TurnOutcomeSink>,
-    out: Vec<u8>,
 }
 
 impl Converter {
     fn new(model: &str, opts: GrokStreamOptions) -> Self {
         Self {
-            model: model.to_string(),
+            sse: AnthropicSseWriter::new(new_message_id(), model),
             emit_thinking: opts.thinking_mode != GrokThinkingMode::Disabled,
-            msg_id: new_message_id(),
-            started: false,
             stopped: false,
-            next_block_index: 0,
-            text_block_open: false,
-            text_block_index: -1,
-            thinking_block_open: false,
-            thinking_block_index: -1,
             pending_thinking: String::new(),
             saw_tool_call: false,
-            prompt_tokens: None,
-            completion_tokens: None,
-            cache_read_input_tokens: None,
+            usage: PromptInclusiveUsage::default(),
             assistant_text: String::new(),
             encrypted_content: String::new(),
             thinking_signature_pending: String::new(),
@@ -666,16 +648,7 @@ impl Converter {
             live_tool: None,
             pending_args: HashMap::new(),
             on_turn_outcome: opts.on_turn_outcome,
-            out: Vec::new(),
         }
-    }
-
-    fn take_output(&mut self) -> Bytes {
-        Bytes::from(std::mem::take(&mut self.out))
-    }
-
-    fn emit_event(&mut self, event: &str, data: Value) {
-        self.out.extend_from_slice(format!("event: {event}\ndata: {data}\n\n").as_bytes());
     }
 
     fn flush_deferred(&mut self) {
@@ -699,59 +672,27 @@ impl Converter {
             Deferred::AppendText(text) => self.append_text(&text),
             Deferred::ToolAdded { item_id, call_id, name } => {
                 if self.live_tool.as_ref().is_none_or(|t| t.item_id != item_id) {
-                    if self.live_tool.is_some() {
-                        self.close_tool();
-                    }
                     self.open_tool(&item_id, &call_id, &name);
                 }
             }
-            Deferred::ToolArgsDelta { item_id, delta } => {
-                let matched = self.live_tool.as_ref().is_some_and(|t| t.item_id == item_id);
-                if matched {
-                    let index = {
-                        let tool = self.live_tool.as_mut().expect("matched");
-                        tool.saw_args = true;
-                        tool.block_index
-                    };
-                    self.emit_event(
-                        "content_block_delta",
-                        json!({
-                            "type": "content_block_delta",
-                            "index": index,
-                            "delta": { "type": "input_json_delta", "partial_json": delta },
-                        }),
-                    );
-                } else {
-                    self.pending_args.entry(item_id).or_default().push_str(&delta);
+            Deferred::ToolArgsDelta { item_id, delta } => match self.live_tool.as_mut().filter(|t| t.item_id == item_id) {
+                Some(tool) => {
+                    tool.saw_args = true;
+                    self.sse.input_json_delta(&delta);
                 }
-            }
+                None => self.pending_args.entry(item_id).or_default().push_str(&delta),
+            },
             Deferred::ToolDone { item_id, call_id, name, args } => {
                 if self.live_tool.as_ref().is_none_or(|t| t.item_id != item_id) {
-                    if self.live_tool.is_some() {
-                        self.close_tool();
-                    }
                     let open_id =
-                        if item_id.is_empty() { format!("item_{}", self.next_block_index) } else { item_id.clone() };
+                        if item_id.is_empty() { format!("item_{}", self.sse.next_index()) } else { item_id.clone() };
                     self.open_tool(&open_id, &call_id, &name);
                 }
-                let pending = match (&self.live_tool, &args) {
-                    (Some(tool), Some(args)) if !tool.saw_args && !args.is_empty() => Some((tool.block_index, args.clone())),
-                    _ => None,
-                };
-                if let Some((index, args)) = pending {
-                    if let Some(tool) = self.live_tool.as_mut() {
-                        tool.saw_args = true;
-                    }
-                    self.emit_event(
-                        "content_block_delta",
-                        json!({
-                            "type": "content_block_delta",
-                            "index": index,
-                            "delta": { "type": "input_json_delta", "partial_json": args },
-                        }),
-                    );
+                if let Some(args) = args.filter(|a| !a.is_empty() && self.live_tool.as_ref().is_some_and(|t| !t.saw_args)) {
+                    self.sse.input_json_delta(&args);
                 }
-                self.close_tool();
+                self.sse.close();
+                self.live_tool = None;
             }
         }
     }
@@ -765,158 +706,64 @@ impl Converter {
             _ => return,
         };
         if let Some(v) = as_number(usage.get("input_tokens")) {
-            self.prompt_tokens = Some(v);
+            self.usage.prompt = Some(v);
         }
         // Responses output_tokens already includes reasoning for xAI.
         if let Some(v) = as_number(usage.get("output_tokens")) {
-            self.completion_tokens = Some(v);
+            self.usage.completion = Some(v);
         }
         if let Some(v) = as_number(usage.get("input_tokens_details").and_then(|d| d.get("cached_tokens"))) {
-            self.cache_read_input_tokens = Some(v);
+            self.usage.cache_read = Some(v);
         }
     }
 
     fn ensure_start(&mut self) {
-        if self.started {
-            return;
+        if !self.sse.started() {
+            self.sse.start(self.usage.at_start());
         }
-        self.started = true;
-        let input = match self.prompt_tokens {
-            Some(p) => p - self.cache_read_input_tokens.unwrap_or(0),
-            None => 0,
-        };
-        let mut usage = Map::new();
-        usage.insert("input_tokens".into(), json!(input.max(0)));
-        usage.insert("output_tokens".into(), json!(0));
-        if let Some(cache) = self.cache_read_input_tokens {
-            usage.insert("cache_read_input_tokens".into(), json!(cache));
-        }
-        let model = self.model.clone();
-        let msg_id = self.msg_id.clone();
-        self.emit_event(
-            "message_start",
-            json!({
-                "type": "message_start",
-                "message": {
-                    "id": msg_id,
-                    "type": "message",
-                    "role": "assistant",
-                    "model": model,
-                    "content": [],
-                    "stop_reason": null,
-                    "stop_sequence": null,
-                    "usage": Value::Object(usage),
-                },
-            }),
-        );
-    }
-
-    fn close_text(&mut self) {
-        if !self.text_block_open {
-            return;
-        }
-        let index = self.text_block_index;
-        self.emit_event("content_block_stop", json!({ "type": "content_block_stop", "index": index }));
-        self.text_block_open = false;
-    }
-
-    fn close_tool(&mut self) {
-        let index = match &self.live_tool {
-            Some(tool) => tool.block_index,
-            None => return,
-        };
-        self.emit_event("content_block_stop", json!({ "type": "content_block_stop", "index": index }));
-        self.live_tool = None;
     }
 
     fn close_thinking(&mut self) {
-        if !self.thinking_block_open {
+        if self.sse.open_block() != Some(BlockKind::Thinking) {
             return;
         }
-        let index = self.thinking_block_index;
         if !self.thinking_signature_pending.is_empty() {
-            let signature = std::mem::take(&mut self.thinking_signature_pending);
-            self.emit_event(
-                "content_block_delta",
-                json!({
-                    "type": "content_block_delta",
-                    "index": index,
-                    "delta": { "type": "signature_delta", "signature": signature },
-                }),
-            );
+            self.sse.signature_delta(&std::mem::take(&mut self.thinking_signature_pending));
         }
-        self.emit_event("content_block_stop", json!({ "type": "content_block_stop", "index": index }));
-        self.thinking_block_open = false;
+        self.sse.close();
     }
 
+    /// Only where nothing else is open: reasoning never cuts into a text or tool block.
     fn open_thinking(&mut self) {
-        if !self.emit_thinking || self.thinking_block_open {
-            return;
+        if self.emit_thinking && self.sse.open_block().is_none() {
+            self.ensure_start();
+            self.sse.open_thinking();
         }
-        if self.text_block_open || self.live_tool.is_some() {
-            return;
-        }
-        self.ensure_start();
-        self.thinking_block_index = self.next_block_index;
-        self.next_block_index += 1;
-        self.thinking_block_open = true;
-        let index = self.thinking_block_index;
-        self.emit_event(
-            "content_block_start",
-            json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": { "type": "thinking", "thinking": "" },
-            }),
-        );
     }
 
     fn append_thinking(&mut self, text: &str) {
         if !self.emit_thinking || text.is_empty() {
             return;
         }
-        if self.text_block_open || self.live_tool.is_some() {
-            self.pending_thinking.push_str(text);
-            return;
-        }
         self.open_thinking();
-        let index = self.thinking_block_index;
-        self.emit_event(
-            "content_block_delta",
-            json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": { "type": "thinking_delta", "thinking": text },
-            }),
-        );
+        if self.sse.open_block() == Some(BlockKind::Thinking) {
+            self.sse.thinking_delta(text);
+        } else {
+            self.pending_thinking.push_str(text);
+        }
     }
 
     fn flush_pending_thinking(&mut self) {
         if self.pending_thinking.is_empty() {
             return;
         }
-        let thinking = std::mem::take(&mut self.pending_thinking);
-        let index = self.next_block_index;
-        self.next_block_index += 1;
-        let mut content_block = Map::new();
-        content_block.insert("type".into(), Value::String("thinking".into()));
-        content_block.insert("thinking".into(), Value::String(String::new()));
+        let mut content_block = json!({ "type": "thinking", "thinking": "" });
         if !self.encrypted_content.is_empty() {
-            content_block.insert("signature".into(), Value::String(self.encrypted_content.clone()));
+            content_block["signature"] = json!(self.encrypted_content);
         }
-        self.emit_event(
-            "content_block_start",
-            json!({ "type": "content_block_start", "index": index, "content_block": Value::Object(content_block) }),
-        );
-        self.emit_event(
-            "content_block_delta",
-            json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": { "type": "thinking_delta", "thinking": thinking },
-            }),
-        );
-        self.emit_event("content_block_stop", json!({ "type": "content_block_stop", "index": index }));
+        self.sse.open(BlockKind::Thinking, content_block);
+        self.sse.thinking_delta(&std::mem::take(&mut self.pending_thinking));
+        self.sse.close();
     }
 
     fn append_text(&mut self, text: &str) {
@@ -929,61 +776,22 @@ impl Converter {
             return;
         }
         self.assistant_text.push_str(text);
-        if !self.text_block_open {
-            self.text_block_index = self.next_block_index;
-            self.next_block_index += 1;
-            self.text_block_open = true;
-            let index = self.text_block_index;
-            self.emit_event(
-                "content_block_start",
-                json!({
-                    "type": "content_block_start",
-                    "index": index,
-                    "content_block": { "type": "text", "text": "" },
-                }),
-            );
+        if self.sse.open_block().is_none() {
+            self.sse.open_text();
         }
-        let index = self.text_block_index;
-        self.emit_event(
-            "content_block_delta",
-            json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": { "type": "text_delta", "text": text },
-            }),
-        );
+        self.sse.text_delta(text);
     }
 
     fn open_tool(&mut self, item_id: &str, call_id: &str, name: &str) {
         self.ensure_start();
-        self.close_text();
         self.close_thinking();
-        let block_index = self.next_block_index;
-        self.next_block_index += 1;
-        self.live_tool = Some(LiveTool { item_id: item_id.to_string(), block_index, saw_args: false });
         self.saw_tool_call = true;
-        let tool_name = if name.is_empty() { "unknown" } else { name };
-        self.emit_event(
-            "content_block_start",
-            json!({
-                "type": "content_block_start",
-                "index": block_index,
-                "content_block": { "type": "tool_use", "id": call_id, "name": tool_name, "input": {} },
-            }),
-        );
-        if let Some(stashed) = self.pending_args.remove(item_id).filter(|s| !s.is_empty()) {
-            if let Some(tool) = self.live_tool.as_mut() {
-                tool.saw_args = true;
-            }
-            self.emit_event(
-                "content_block_delta",
-                json!({
-                    "type": "content_block_delta",
-                    "index": block_index,
-                    "delta": { "type": "input_json_delta", "partial_json": stashed },
-                }),
-            );
+        self.sse.open_tool_use(call_id, if name.is_empty() { "unknown" } else { name });
+        let stashed = self.pending_args.remove(item_id).filter(|s| !s.is_empty());
+        if let Some(args) = &stashed {
+            self.sse.input_json_delta(args);
         }
+        self.live_tool = Some(LiveTool { item_id: item_id.to_string(), saw_args: stashed.is_some() });
     }
 
     fn emit_upstream_error(&mut self, message: &str) {
@@ -991,7 +799,7 @@ impl Converter {
             return;
         }
         self.stopped = true;
-        self.emit_event("error", json!({ "type": "error", "error": { "type": "api_error", "message": message } }));
+        self.sse.error(message);
     }
 
     fn finish(&mut self, reason: &str) {
@@ -1005,44 +813,14 @@ impl Converter {
         self.close_thinking();
         self.reasoning_open = false;
         self.flush_deferred();
-        self.close_text();
-        self.close_tool();
+        self.sse.close();
+        self.live_tool = None;
         self.flush_pending_thinking();
-        if self.next_block_index == 0 {
-            let index = self.next_block_index;
-            self.emit_event(
-                "content_block_start",
-                json!({
-                    "type": "content_block_start",
-                    "index": index,
-                    "content_block": { "type": "text", "text": "" },
-                }),
-            );
-            self.emit_event("content_block_stop", json!({ "type": "content_block_stop", "index": index }));
-            self.next_block_index += 1;
+        if self.sse.next_index() == 0 {
+            self.sse.open_text();
         }
         let final_reason = if reason == "end_turn" && self.saw_tool_call { "tool_use" } else { reason };
-        let input_tokens = match (self.prompt_tokens, self.cache_read_input_tokens) {
-            (Some(p), Some(c)) => Some(p - c),
-            _ => self.prompt_tokens,
-        };
-        let mut usage = Map::new();
-        if let Some(input_tokens) = input_tokens {
-            usage.insert("input_tokens".into(), json!(input_tokens));
-        }
-        usage.insert("output_tokens".into(), json!(self.completion_tokens.unwrap_or(0)));
-        if let Some(cache) = self.cache_read_input_tokens {
-            usage.insert("cache_read_input_tokens".into(), json!(cache));
-        }
-        self.emit_event(
-            "message_delta",
-            json!({
-                "type": "message_delta",
-                "delta": { "stop_reason": final_reason, "stop_sequence": null },
-                "usage": Value::Object(usage),
-            }),
-        );
-        self.emit_event("message_stop", json!({ "type": "message_stop" }));
+        self.sse.finish(final_reason, self.usage.at_finish(0));
 
         if self.on_turn_outcome.is_none() {
             return;
@@ -1149,7 +927,7 @@ impl Converter {
             } else if !raw_call_id.is_empty() {
                 raw_call_id.clone()
             } else {
-                format!("item_{}", self.next_block_index)
+                format!("item_{}", self.sse.next_index())
             };
             let call_id = if raw_call_id.is_empty() { item_id.clone() } else { raw_call_id };
             let name = non_empty_or(str_field(item, "name"), "unknown");
@@ -1171,7 +949,7 @@ impl Converter {
             } else if !item_id.is_empty() {
                 item_id.clone()
             } else {
-                format!("call_{}", self.next_block_index)
+                format!("call_{}", self.sse.next_index())
             };
             let name = non_empty_or(str_field(item, "name"), "unknown");
             let args = item.get("arguments").and_then(Value::as_str).map(str::to_string);

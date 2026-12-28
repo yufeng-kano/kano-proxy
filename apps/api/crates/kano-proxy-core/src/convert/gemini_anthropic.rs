@@ -15,12 +15,13 @@
 //! gets: `cache_control` has no Gemini equivalent and is dropped, and the tool
 //! loop guard therefore applies on this ingress like it does for grok.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
 
 use crate::convert::anthropic_client_tools;
+use crate::convert::anthropic_sse::{AnthropicSseWriter, BlockKind};
 use crate::convert::gemini_wire::{
     anthropic_stop_reason, block_reason, effort_thinking_config, empty_turn_failure, first_finish_reason,
     gemini_parts, inline_data_of, inline_part, normalize_gemini_usage, open_with_user_turn, prompt_blocked,
@@ -740,25 +741,13 @@ pub fn gemini_response_to_anthropic(
 
 // ── Streaming ──────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Only text and thinking blocks stay open across parts; a tool_use or image
-/// block opens, delivers and stops within one frame.
-enum BlockKind {
-    Text,
-    Thinking,
-}
-
 struct AnthropicStream {
     lines: SseDataLines,
-    msg_id: String,
-    model: String,
+    sse: AnthropicSseWriter,
     emit_thinking: bool,
-    out: VecDeque<Bytes>,
     /// The turn is over: nothing more is emitted and the stream ends once what
-    /// is queued has been handed downstream.
+    /// is written has been handed downstream.
     done: bool,
-    next_index: usize,
-    open: Option<(BlockKind, usize)>,
     pending_signature: String,
     saw_tool_call: bool,
     /// The candidate `finishReason`, set by Gemini's terminal frame. A clean EOF
@@ -772,97 +761,48 @@ struct AnthropicStream {
     usage: Map<String, Value>,
     /// A frame has reported `promptTokenCount`, so `input_tokens` is real.
     saw_input_tokens: bool,
-    message_started: bool,
 }
 
 impl AnthropicStream {
-    fn emit_raw(&mut self, event: &str, data: Value) {
-        let text = format!(
-            "event: {event}\ndata: {}\n\n",
-            serde_json::to_string(&data).unwrap_or_default()
-        );
-        self.out.push_back(Bytes::from(text));
+    fn fail(&mut self, message: &str) {
+        self.sse.error(message);
+        self.done = true;
     }
 
-    /// Every event except `error` is preceded by `message_start`, which is held
-    /// back until a frame reported `promptTokenCount`. If content is ready and no
-    /// count ever arrived, the turn fails instead of shipping a zero: a wrong
-    /// context size is worse than a visible error, and there is no honest number
-    /// to substitute (docs/api.md § Streaming).
-    fn emit(&mut self, event: &str, data: Value) {
-        if self.done {
-            return;
+    /// Whether the message is open for content. `message_start` is held back until a
+    /// frame reported `promptTokenCount`. If content is ready and no count ever
+    /// arrived, the turn fails instead of shipping a zero: a wrong context size is
+    /// worse than a visible error, and there is no honest number to substitute
+    /// (docs/api.md § Streaming).
+    fn start(&mut self) -> bool {
+        if self.done || self.sse.started() {
+            return !self.done;
         }
-        if event != "error" && !self.message_started {
-            if !self.saw_input_tokens {
-                self.emit_raw(
-                    "error",
-                    json!({
-                        "type": "error",
-                        "error": {
-                            "type": "api_error",
-                            "message": "upstream reported no prompt token count before its first content frame"
-                        }
-                    }),
-                );
-                self.done = true;
-                return;
-            }
-            self.message_started = true;
-            let mut usage = self.usage.clone();
-            usage.insert("output_tokens".into(), json!(0));
-            let start = json!({
-                "type": "message_start",
-                "message": {
-                    "id": self.msg_id,
-                    "type": "message",
-                    "role": "assistant",
-                    "model": self.model,
-                    "content": [],
-                    "stop_reason": Value::Null,
-                    "stop_sequence": Value::Null,
-                    "usage": Value::Object(usage)
-                }
-            });
-            self.emit_raw("message_start", start);
+        if !self.saw_input_tokens {
+            self.fail("upstream reported no prompt token count before its first content frame");
+            return false;
         }
-        self.emit_raw(event, data);
+        let mut usage = self.usage.clone();
+        usage.insert("output_tokens".into(), json!(0));
+        self.sse.start(usage);
+        true
     }
 
     fn close_block(&mut self) {
-        let Some((kind, index)) = self.open else {
-            return;
-        };
-        if kind == BlockKind::Thinking && !self.pending_signature.is_empty() {
+        if self.sse.open_block() == Some(BlockKind::Thinking) && !self.pending_signature.is_empty() {
             let signature = mark_signature(&std::mem::take(&mut self.pending_signature));
-            self.emit(
-                "content_block_delta",
-                json!({
-                    "type": "content_block_delta",
-                    "index": index,
-                    "delta": { "type": "signature_delta", "signature": signature }
-                }),
-            );
+            self.sse.signature_delta(&signature);
         }
-        self.emit(
-            "content_block_stop",
-            json!({ "type": "content_block_stop", "index": index }),
-        );
-        self.open = None;
+        self.sse.close();
     }
 
-    fn open_block(&mut self, kind: BlockKind, block: Value) {
-        if self.open.map(|(k, _)| k) == Some(kind) {
-            return;
+    /// Only text and thinking blocks stay open across parts; a tool_use or image
+    /// block opens, delivers and stops within one frame.
+    fn open_thinking(&mut self) {
+        if self.sse.open_block() != Some(BlockKind::Thinking) {
+            self.close_block();
+            self.sse.open_thinking();
         }
-        self.close_block();
-        let index = self.next_index;
-        self.next_index += 1;
-        self.open = Some((kind, index));
-        self.emit(
-            "content_block_start",
-            json!({ "type": "content_block_start", "index": index, "content_block": block }),
-        );
     }
 
     /// A clean EOF is not a completion: without a terminal Gemini frame the
@@ -874,26 +814,13 @@ impl AnthropicStream {
         self.close_block();
         let saw_terminal = self.finish_reason.is_some();
         if !saw_terminal && !self.saw_block_reason {
-            self.emit(
-                "error",
-                json!({
-                    "type": "error",
-                    "error": { "type": "api_error", "message": "upstream stream ended before completion" }
-                }),
-            );
-            self.done = true;
-            return;
+            return self.fail("upstream stream ended before completion");
         }
         // A terminal frame that ends a turn with nothing in it is only an answer for the
         // reasons that say so (`empty_turn_failure`); anything else fails visibly.
         if saw_terminal && !self.saw_output {
             if let Some(message) = empty_turn_failure(self.finish_reason.as_deref()) {
-                self.emit(
-                    "error",
-                    json!({ "type": "error", "error": { "type": "api_error", "message": message } }),
-                );
-                self.done = true;
-                return;
+                return self.fail(&message);
             }
         }
         let stop_reason = if saw_terminal {
@@ -905,17 +832,10 @@ impl AnthropicStream {
         // counts on the same frames, and `message_start` went out before any of
         // them arrived, so this is the client's only chance to learn them (the
         // repo's Anthropic usage sniffer merges field-wise).
-        let usage = Value::Object(self.usage.clone());
-        self.emit(
-            "message_delta",
-            json!({
-                "type": "message_delta",
-                "delta": { "stop_reason": stop_reason, "stop_sequence": Value::Null },
-                "usage": usage
-            }),
-        );
-        self.emit("message_stop", json!({ "type": "message_stop" }));
-        self.done = true;
+        if self.start() {
+            self.sse.finish(stop_reason, self.usage.clone());
+            self.done = true;
+        }
     }
 
     fn frame(&mut self, data: &str) {
@@ -950,87 +870,59 @@ impl AnthropicStream {
                 // the tool_use block opens.
                 if self.emit_thinking {
                     if let Some(sig) = signature {
-                        self.open_block(BlockKind::Thinking, json!({ "type": "thinking", "thinking": "" }));
+                        if !self.start() {
+                            return;
+                        }
+                        self.open_thinking();
                         self.pending_signature = sig.to_string();
                     }
                 }
                 self.close_block();
-                let Some(Value::Object(mut content_block)) = tool_use_block(part, self.next_index) else {
+                let Some(Value::Object(mut content_block)) = tool_use_block(part, self.sse.next_index()) else {
                     continue;
                 };
+                if !self.start() {
+                    return;
+                }
                 self.saw_tool_call = true;
                 self.saw_output = true;
-                let index = self.next_index;
-                self.next_index += 1;
-                let input = content_block.insert("input".into(), json!({})).unwrap_or_else(|| json!({}));
-                self.emit(
-                    "content_block_start",
-                    json!({
-                        "type": "content_block_start",
-                        "index": index,
-                        "content_block": Value::Object(content_block)
-                    }),
-                );
                 // Gemini delivers a complete `args` object in one frame, so the whole
                 // JSON goes out as a single partial_json delta.
-                let partial = serde_json::to_string(&input).unwrap_or_else(|_| "{}".into());
-                self.emit(
-                    "content_block_delta",
-                    json!({
-                        "type": "content_block_delta",
-                        "index": index,
-                        "delta": { "type": "input_json_delta", "partial_json": partial }
-                    }),
-                );
-                self.emit(
-                    "content_block_stop",
-                    json!({ "type": "content_block_stop", "index": index }),
-                );
+                let input = content_block.insert("input".into(), json!({})).unwrap_or_else(|| json!({}));
+                self.sse.open(BlockKind::ToolUse, Value::Object(content_block));
+                self.sse.input_json_delta(&input.to_string());
+                self.sse.close();
                 continue;
             }
             if let Some(inline) = inline_data_of(part) {
+                if !self.start() {
+                    return;
+                }
                 self.saw_output = true;
                 self.close_block();
-                let index = self.next_index;
-                self.next_index += 1;
-                self.emit(
-                    "content_block_start",
+                self.sse.open(
+                    BlockKind::Image,
                     json!({
-                        "type": "content_block_start",
-                        "index": index,
-                        "content_block": {
-                            "type": "image",
-                            "source": { "type": "base64", "media_type": inline.mime_type, "data": inline.data }
-                        }
+                        "type": "image",
+                        "source": { "type": "base64", "media_type": inline.mime_type, "data": inline.data }
                     }),
                 );
-                self.emit(
-                    "content_block_stop",
-                    json!({ "type": "content_block_stop", "index": index }),
-                );
+                self.sse.close();
                 continue;
             }
             let part_text = part.get("text").and_then(Value::as_str).unwrap_or("");
             if part.get("thought").is_some_and(truthy) {
-                if !self.emit_thinking {
-                    continue;
-                }
-                // A signature-only thought part (no text) is a valid shape — the block
+                // A signature-only thought part (no text) is a valid shape: the block
                 // still opens so close_block emits its signature_delta.
-                if part_text.is_empty() && signature.is_none() {
+                if !self.emit_thinking || (part_text.is_empty() && signature.is_none()) {
                     continue;
                 }
-                self.open_block(BlockKind::Thinking, json!({ "type": "thinking", "thinking": "" }));
+                if !self.start() {
+                    return;
+                }
+                self.open_thinking();
                 if !part_text.is_empty() {
-                    let index = self.open.map(|(_, i)| i).unwrap_or(0);
-                    self.emit(
-                        "content_block_delta",
-                        json!({
-                            "type": "content_block_delta",
-                            "index": index,
-                            "delta": { "type": "thinking_delta", "thinking": part_text }
-                        }),
-                    );
+                    self.sse.thinking_delta(part_text);
                 }
                 if let Some(sig) = signature {
                     self.pending_signature = sig.to_string();
@@ -1040,26 +932,24 @@ impl AnthropicStream {
             if part_text.is_empty() {
                 continue;
             }
+            if !self.start() {
+                return;
+            }
             // A signature on a plain text part rides on the adjacent thinking block
             // (opened empty when nothing was streaming), whose closing
             // signature_delta goes out right before the text block opens.
             if self.emit_thinking {
                 if let Some(sig) = signature {
-                    self.open_block(BlockKind::Thinking, json!({ "type": "thinking", "thinking": "" }));
+                    self.open_thinking();
                     self.pending_signature = sig.to_string();
                 }
             }
             self.saw_output = true;
-            self.open_block(BlockKind::Text, json!({ "type": "text", "text": "" }));
-            let index = self.open.map(|(_, i)| i).unwrap_or(0);
-            self.emit(
-                "content_block_delta",
-                json!({
-                    "type": "content_block_delta",
-                    "index": index,
-                    "delta": { "type": "text_delta", "text": part_text }
-                }),
-            );
+            if self.sse.open_block() != Some(BlockKind::Text) {
+                self.close_block();
+                self.sse.open_text();
+            }
+            self.sse.text_delta(part_text);
         }
 
         if let Some(reason) = first_finish_reason(resp).filter(|r| !r.is_empty()) {
@@ -1069,8 +959,9 @@ impl AnthropicStream {
 
     async fn step(&mut self) -> Option<Bytes> {
         loop {
-            if let Some(bytes) = self.out.pop_front() {
-                return Some(bytes);
+            let written = self.sse.take();
+            if !written.is_empty() {
+                return Some(written);
             }
             if self.done {
                 return None;
@@ -1080,19 +971,12 @@ impl AnthropicStream {
                 Some(Ok(data)) if data == "[DONE]" => self.terminal(),
                 Some(Ok(data)) => {
                     self.frame(&data);
-                    if self.out.is_empty() {
-                        return Some(Bytes::from_static(UPSTREAM_HEARTBEAT));
-                    }
+                    let written = self.sse.take();
+                    return Some(if written.is_empty() { Bytes::from_static(UPSTREAM_HEARTBEAT) } else { written });
                 }
                 // Mid-stream failure ends the turn as an Anthropic `error` event,
                 // not a fabricated message_stop (docs/api.md § Errors).
-                Some(Err(e)) => {
-                    self.emit(
-                        "error",
-                        json!({ "type": "error", "error": { "type": "api_error", "message": e.to_string() } }),
-                    );
-                    self.done = true;
-                }
+                Some(Err(e)) => self.fail(&e.to_string()),
             }
         }
     }
@@ -1121,13 +1005,9 @@ pub fn gemini_sse_to_anthropic_stream(
     usage.insert("output_tokens".into(), json!(0));
     let state = AnthropicStream {
         lines: SseDataLines::new(body),
-        msg_id: format!("msg_{}", random_hex(24)),
-        model: model.to_string(),
+        sse: AnthropicSseWriter::new(format!("msg_{}", random_hex(24)), model),
         emit_thinking: thinking_mode != GeminiThinkingMode::Disabled,
-        out: VecDeque::new(),
         done: false,
-        next_index: 0,
-        open: None,
         pending_signature: String::new(),
         saw_tool_call: false,
         finish_reason: None,
@@ -1135,7 +1015,6 @@ pub fn gemini_sse_to_anthropic_stream(
         saw_block_reason: false,
         usage,
         saw_input_tokens: false,
-        message_started: false,
     };
     Box::pin(futures::stream::unfold(state, |mut state| async move {
         state.step().await.map(|bytes| (Ok(bytes), state))

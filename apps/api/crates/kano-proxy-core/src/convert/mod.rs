@@ -3,6 +3,7 @@
 //! so `providers` and `proxy` both build on it.
 
 pub mod anthropic_client_tools;
+pub mod anthropic_sse;
 pub mod backpressure;
 pub mod codex_openai;
 pub mod gemini_anthropic;
