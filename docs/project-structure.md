@@ -66,7 +66,8 @@ kano-proxy/
         pages/           # one component per page; TeamPage.vue, RemoteControlPage.vue and ConnectAuthorizePage.vue among them
         config/          # site.ts (contact address), operator.ts (the public-site switch and the operator, from VITE_ variables)
         i18n/            # the message catalog; copy.ts (Teams, App connect and public-page copy); legal.ts (Terms of Service and Privacy Notice)
-        router/, components/, composables/, services/, types/
+        components/      # shared dialogs; ui/ the primitives; a page's or a dialog's own parts in a folder: groups/, overview/, providers/, access/, settings/, remote/
+        router/, composables/, services/, types/
       tests/             # vitest, node environment (`pnpm test`); browser-team.mjs serves the Team page against fixture APIs for a browser check
       vite.config.ts     # dev proxy, the public-site checks and the static copies of the public pages
       package.json, pnpm-lock.yaml
@@ -99,7 +100,7 @@ Every app owns its own manifest, lockfile and build, and nothing language-specif
 - `pool/*` — bench, sign-in state (`sign_in.rs`) and credential persistence; provider-agnostic. `extension.rs` holds the **optional** `PoolExtension` contract a composing binary may pass to `AppStateBuilder::pool_extension` ([extensions.md](./extensions.md) § Pool extension) — the types plus the helpers every core reader shares (lease settlement, the shared custom-endpoint lookup, the borrower header filter); the core reaches the extension only through `AppState`, never as a module-level registry. With no pool extension, nothing is ever lent.
 - `kano-proxy-api` `teams/*` — the one implementation of `PoolExtension`. `routes.rs` holds HTTP validation; `store.rs`, `limits.rs` and `windows.rs` hold storage, the reservation ledger and the limit windows. Shared authentication, credential encryption, providers, routing and protocol conversion stay in the core.
 - `kano-proxy-api` `connect/*` — mints and deletes keys through the core's `db::keys` functions, inside its own transaction; it never writes `api_keys` rows itself.
-- Vue: thin `App.vue`; logic in composables/services. Pages render state and call client actions; only the server enforces team limits.
+- Vue: thin `App.vue`; logic in composables/services. A page or dialog keeps what its parts share (what is selected, what is open, save and delete) and splits the rest into the parts' folder under `components/`. `useRemoteSession` holds Remote Control's socket and transcript; `useTargetAccounts` holds what a group's targets can run on, one instance per open dialog. Pages render state and call client actions; only the server enforces team limits.
 - `apps/docs` — content only. No calls to `/api/*`, no session awareness, no shared code with `apps/web` beyond being copied into its `dist/`. The one piece of script is the origin fill ([docs-site.md](./docs-site.md)).
 
 ## Composition
