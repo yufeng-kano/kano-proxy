@@ -27,11 +27,8 @@ import SettingsDialog from "@/components/settings/SettingsDialog.vue"
 import { TOUCH, useBackLayer } from "@/services/backLayers"
 
 const { navigation = [], accountMenu = [], shell = {} } = useWebExtensions()
-// Shell options for the chrome itself (docs/admin-ui.md § Layout). By default
-// the shell shows the Changelog link and keeps Documentation in the sidebar;
-// the `shell` option may drop the first and move the second into the menu.
+// The `shell` option may drop the Changelog entry (docs/admin-ui.md § Layout).
 const showChangelog = shell.changelog !== false
-const docsInAccountMenu = shell.docs === "accountMenu"
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
@@ -64,7 +61,7 @@ const NAV = [
 /** Blank until the first load resolves, so the badge never shows a wrong version. */
 const version = computed(() => changelog.value?.current ?? "")
 /** Server-computed — a local build ahead of the newest release is not an update. */
-const updateAvailable = computed(() => changelog.value?.updateAvailable === true)
+const updateAvailable = computed(() => showChangelog && changelog.value?.updateAvailable === true)
 
 const userLabel = computed(() => user.value?.name?.trim() || "")
 
@@ -269,24 +266,6 @@ async function onSignOut() {
         </RouterLink>
       </nav>
 
-      <!-- mt-auto: pinned to the bottom of the scroll area, above the user block. -->
-      <div v-if="!docsInAccountMenu || showChangelog" class="sidebar-secondary">
-        <!-- Plain anchor: /docs/ is the static docs site, outside the router. -->
-        <a v-if="!docsInAccountMenu" href="/docs/" class="nav-item subtle" target="_blank" rel="noopener">
-          <NavIcon name="docs" />
-          <span class="nav-label">{{ t("nav.docs") }}</span>
-        </a>
-        <RouterLink v-if="showChangelog" to="/changelog" class="nav-item subtle" active-class="active">
-          <NavIcon name="changelog" />
-          <span class="nav-label">{{ t("nav.changelog") }}</span>
-          <span v-if="version" class="version">
-            {{ version }}
-            <span v-if="updateAvailable" class="update-dot" aria-hidden="true" />
-            <span v-if="updateAvailable" class="sr-only">{{ t("app.updateAvailable") }}</span>
-          </span>
-        </RouterLink>
-      </div>
-
       <div ref="accountRoot" class="sidebar-foot" @keydown="onAccountKeydown">
         <button
           ref="accountButton"
@@ -294,7 +273,7 @@ async function onSignOut() {
           class="user"
           aria-haspopup="menu"
           :aria-expanded="accountOpen"
-          :aria-label="userLabel || t('app.account')"
+          :aria-label="[userLabel || t('app.account'), updateAvailable && t('app.updateAvailable')].filter(Boolean).join(', ')"
           @click="accountOpen = !accountOpen"
         >
           <img
@@ -308,6 +287,7 @@ async function onSignOut() {
             {{ (userLabel[0] ?? "?").toUpperCase() }}
           </span>
           <span class="user-label" :title="userLabel">{{ userLabel }}</span>
+          <span v-if="updateAvailable" class="update-dot" aria-hidden="true" />
           <svg class="chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M5 10l3-3 3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
@@ -336,19 +316,27 @@ async function onSignOut() {
             <component :is="item.icon" />
             <span class="menu-label">{{ item.label }}</span>
           </RouterLink>
-          <!-- Same static site as the sidebar link; a plain anchor, and it opens a new tab so the menu's page stays put. -->
+          <!-- Plain anchor: /docs/ is the static docs site, outside the router. -->
           <a
-            v-if="docsInAccountMenu"
             href="/docs/"
             role="menuitem"
             class="menu-item"
             target="_blank"
             rel="noopener"
-            @click="accountOpen = false"
+            @click="closeAccount"
           >
             <NavIcon name="docs" />
             <span class="menu-label">{{ t("nav.docs") }}</span>
           </a>
+          <RouterLink v-if="showChangelog" to="/changelog" role="menuitem" class="menu-item" @click="closeAccount">
+            <NavIcon name="changelog" />
+            <span class="menu-label">{{ t("nav.changelog") }}</span>
+            <span v-if="version" class="version">
+              {{ version }}
+              <span v-if="updateAvailable" class="update-dot" aria-hidden="true" />
+              <span v-if="updateAvailable" class="sr-only">{{ t("app.updateAvailable") }}</span>
+            </span>
+          </RouterLink>
           <div class="menu-rule" role="separator" />
           <button type="button" role="menuitem" class="menu-item" @click="onSignOut">
             <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -532,20 +520,6 @@ async function onSignOut() {
   white-space: nowrap;
 }
 
-.sidebar-secondary {
-  margin-top: auto;
-  padding-top: var(--space-2);
-}
-
-.nav-item.subtle {
-  color: var(--faint);
-}
-
-.nav-item.subtle:hover,
-.nav-item.subtle.active {
-  color: var(--text-secondary);
-}
-
 .version {
   display: inline-flex;
   align-items: center;
@@ -557,26 +531,21 @@ async function onSignOut() {
   color: var(--faint);
 }
 
-/* Never color-only: the dot is paired with an sr-only label. */
+/* Never color-only: the dot is paired with an sr-only label in the menu and
+   named in the user block's own label. */
 .update-dot {
+  flex-shrink: 0;
   width: 5px;
   height: 5px;
   border-radius: var(--radius-full);
   background: var(--chart-input);
 }
 
-/* Pinned to the bottom. With the secondary group present that group takes the
-   auto margin and the footer follows it; without it (a `shell` option that
-   dropped both links) the footer takes the auto margin itself. */
 .sidebar-foot {
   position: relative;
   padding-top: var(--space-2);
   margin-top: auto;
   border-top: 1px solid var(--border);
-}
-
-.sidebar-secondary + .sidebar-foot {
-  margin-top: var(--space-1);
 }
 
 .user {
