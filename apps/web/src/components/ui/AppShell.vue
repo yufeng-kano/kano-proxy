@@ -234,7 +234,7 @@ async function onSignOut() {
     <aside ref="sidebar" class="sidebar" :class="{ open: drawerOpen }">
       <div class="sidebar-head">
         <RouterLink to="/overview" class="brand">
-          <span class="brand-mark" aria-hidden="true">k</span>
+          <img class="brand-mark" src="/favicon.svg" alt="" />
           <span class="brand-name">{{ SITE.name }}</span>
         </RouterLink>
         <button
@@ -369,7 +369,7 @@ async function onSignOut() {
           </svg>
         </button>
         <span class="mobile-brand">
-          <span class="brand-mark" aria-hidden="true">k</span>
+          <img class="brand-mark" src="/favicon.svg" alt="" />
           {{ SITE.name }}
         </span>
       </header>
@@ -443,16 +443,9 @@ async function onSignOut() {
 }
 
 .brand-mark {
-  display: inline-grid;
-  place-items: center;
   width: 24px;
   height: 24px;
   flex-shrink: 0;
-  border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-bold);
 }
 
 .brand-name {

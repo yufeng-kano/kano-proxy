@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./apps/web/public/favicon.svg" width="72" height="72" alt="" />
+</p>
+
 # Kano Proxy
 
 <p align="center">
