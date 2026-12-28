@@ -19,6 +19,7 @@ pub mod grok_encrypted_content;
 pub mod grok_reasoning_cache;
 pub mod grok_reasoning_recovery;
 pub mod identity;
+pub mod login;
 pub mod opencode_go;
 pub mod refresh;
 pub mod registry;

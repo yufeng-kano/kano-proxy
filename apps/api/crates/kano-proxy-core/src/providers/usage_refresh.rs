@@ -1,7 +1,7 @@
 //! Provider usage refresh (docs/providers.md § Usage cache).
 //!
 //! The single-flight lock/fetch/write machinery shared by `GET
-//! /api/providers/:provider/accounts` (routes/providers.rs) and the routing module's
+//! /api/providers/:provider/accounts` (routes/providers/accounts.rs) and the routing module's
 //! background refresh fired on every dispatch (docs/providers.md § Routing module "Facts").
 //! The lock primitives themselves (`acquire_usage_lock` / `write_usage_snapshot` /
 //! `release_usage_lock` — the compare-and-swap) live in `db::accounts` and are never

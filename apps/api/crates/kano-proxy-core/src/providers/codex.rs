@@ -44,7 +44,7 @@ use super::types::{
 };
 use super::ProviderId;
 
-const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
+pub(crate) const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 const DEFAULT_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const CODEX_RESPONSES_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
 
@@ -58,7 +58,7 @@ const CODEX_ORIGINATOR: &str = "codex-tui";
 // Credential refresh
 // ---------------------------------------------------------------------------
 
-fn client_id(cx: &AppState) -> String {
+pub(crate) fn client_id(cx: &AppState) -> String {
     cx.config()
         .codex_oauth_client_id
         .clone()

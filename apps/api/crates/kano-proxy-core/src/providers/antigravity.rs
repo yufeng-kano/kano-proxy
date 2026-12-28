@@ -21,7 +21,6 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::app::now_ms;
-use crate::auth::provider_oauth::{antigravity_oauth_client, AntigravityOAuth};
 use crate::db::accounts::parse_iso_ms;
 use crate::ids::random_uuid;
 use crate::pool::acquire::{save_credential, AcquiredAccount, StoredCredential};
@@ -45,6 +44,7 @@ use super::types::{
 /// Tried in order. `daily-` is the one the desktop app prefers and is the higher-capacity of
 /// the two; `cloudcode-pa` is the fallback. CLIProxyAPI `antigravityBaseURLFallbackOrder`
 /// (executor_request.go).
+pub(crate) const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const BASE_URLS: [&str; 2] =
     ["https://daily-cloudcode-pa.googleapis.com", "https://cloudcode-pa.googleapis.com"];
 
@@ -129,6 +129,16 @@ fn api_request(cx: &AppState, url: String, access_token: &str, accept: &str) -> 
 
 // ── OAuth refresh ──────────────────────────────────────────────────────────
 
+/// `None` unless the operator configured **both** halves — a client id without its secret
+/// cannot complete the exchange, so half a pair is treated as none rather than failing later
+/// with an opaque Google error.
+pub(crate) fn oauth_client(cx: &AppState) -> Option<(String, String)> {
+    let config = cx.config();
+    let id = config.antigravity_oauth_client_id.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    let secret = config.antigravity_oauth_client_secret.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    Some((id.to_string(), secret.to_string()))
+}
+
 async fn refresh_antigravity(cx: &AppState, account: AcquiredAccount) -> AcquiredAccount {
     refresh_oauth_credential(
         cx,
@@ -158,10 +168,10 @@ async fn refresh_antigravity_credential(
     // none unless the operator configured the pair. Keep the stored credential rather than
     // burning the refresh token on a call that cannot succeed — the eventual 401 benches the
     // account with a real cause.
-    let (configured_id, configured_secret) = antigravity_oauth_client(cx).ok_or(RefreshError::NotAttempted)?;
+    let (configured_id, configured_secret) = oauth_client(cx).ok_or(RefreshError::NotAttempted)?;
     let refresh_token = credential.refresh_token.clone().ok_or(RefreshError::NotAttempted)?;
     let client_id = credential.client_id.clone().filter(|v| !v.is_empty()).unwrap_or(configured_id);
-    let url = credential.token_endpoint.clone().filter(|v| !v.is_empty()).unwrap_or_else(|| AntigravityOAuth::TOKEN_URL.to_string());
+    let url = credential.token_endpoint.clone().filter(|v| !v.is_empty()).unwrap_or_else(|| TOKEN_URL.to_string());
     let body = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("grant_type", "refresh_token")
         .append_pair("refresh_token", &refresh_token)
@@ -1381,6 +1391,15 @@ mod tests {
     }
 
     // ── refresh_if_needed ───────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn the_client_pair_is_all_or_nothing() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let mut config = crate::db::test_support::test_config();
+        config.antigravity_oauth_client_id = Some("id".into());
+        let state = crate::AppState::builder(config, pool).transport(MockTransport::new()).build();
+        assert_eq!(oauth_client(&state), None, "an id without a secret is no client");
+    }
 
     #[tokio::test]
     async fn rejects_on_a_failed_project_bootstrap_so_dispatch_skips_the_candidate() {

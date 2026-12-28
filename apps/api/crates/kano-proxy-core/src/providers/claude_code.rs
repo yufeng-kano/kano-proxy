@@ -33,14 +33,14 @@ use crate::utils::reasoning::map_reasoning;
 use crate::AppState;
 
 const ANTHROPIC_API: &str = "https://api.anthropic.com";
-const OAUTH_TOKEN: &str = "https://console.anthropic.com/v1/oauth/token";
+pub(crate) const OAUTH_TOKEN: &str = "https://console.anthropic.com/v1/oauth/token";
 /// Claude Code's interactive line, the one the "Remove the Claude Code line" switch removes too.
 const REQUIRED_SYSTEM: &str = CLAUDE_CODE_LINES[1];
 /// What Claude Code's interactive line and its Agent SDK variant both start with: a client
 /// system that already has it needs no second copy.
 const CLAUDE_CODE_LINE_PREFIX: &str = "You are Claude Code, Anthropic's official CLI for Claude";
 
-const DEFAULT_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+pub(crate) const DEFAULT_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 
 /// The Claude Code user agent sent when a client sends none of its own.
 pub(crate) const FALLBACK_USER_AGENT: &str = "claude-cli/2.1.280 (external, cli)";
@@ -76,7 +76,7 @@ fn with_client_fingerprint(mut req: UpstreamRequest, headers: Option<&HeaderMap>
     req
 }
 
-fn client_id(cx: &AppState) -> String {
+pub(crate) fn client_id(cx: &AppState) -> String {
     cx.config().claude_code_oauth_client_id.clone().unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string())
 }
 
