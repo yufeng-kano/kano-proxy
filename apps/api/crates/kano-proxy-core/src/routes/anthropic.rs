@@ -913,6 +913,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_403_puts_upstreams_reason_in_the_server_log_for_builtins_only() {
+        let Some(f) = fixture().await else { return skip_without_db() };
+        f.account("claude-code").await;
+        custom_gateway(&f).await;
+        f.account("opencode-go").await;
+        f.group("team", "coder", &["claude-code/claude-opus-5", "mygw/some-model", "opencode-go/kimi-k3"]).await;
+        // Answered by URL: each attempt also starts a background usage read, which would take a
+        // queued answer meant for the next candidate.
+        for _ in 0..8 {
+            f.mock.expect(|req| {
+                let refusal = |message: &str| {
+                    let body = json!({ "type": "error", "error": { "type": "permission_error", "message": message } });
+                    Ok(crate::upstream::UpstreamResponse::json(StatusCode::FORBIDDEN, &body))
+                };
+                if req.url.contains("anthropic.com") {
+                    return refusal(&format!("OAuth authentication is currently not allowed. {}", "x".repeat(400)));
+                }
+                if req.url.starts_with(BASE_URL) {
+                    return refusal("gateway text that may quote the request");
+                }
+                Ok(crate::upstream::UpstreamResponse::json(StatusCode::OK, &anthropic_ok()))
+            });
+        }
+
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || LogWriter(writer.clone()))
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        let body = json!({ "model": "coder", "max_tokens": 16, "messages": user_message() });
+        let response = f.router().oneshot(f.post("/g/team/anthropic/v1/messages", body)).await.unwrap();
+        drop(guard);
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-kano-upstream-model"], "kimi-k3");
+        let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        let line = log.lines().find(|l| l.contains("Upstream refused the account")).expect("the refusal is logged");
+        assert!(line.contains("OAuth authentication is currently not allowed."), "{line}");
+        assert!(line.contains("provider=claude-code") && line.contains("model=claude-opus-5") && line.contains("account_id="), "{line}");
+        assert!(!line.contains(&"x".repeat(200)), "the reason is cut at 200 characters: {line}");
+        assert!(!log.contains("gateway text"), "a custom endpoint's error text stays out of the log: {log}");
+    }
+
+    struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
     async fn a_model_refusal_moves_on_without_benching_and_the_last_one_reaches_the_client() {
         let Some(f) = fixture().await else { return skip_without_db() };
         f.account("opencode-go").await;

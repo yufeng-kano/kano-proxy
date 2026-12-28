@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use axum::body::Body;
 use axum::response::Response;
+use futures::StreamExt;
 use rand::Rng;
 
 use crate::app::now_ms;
@@ -24,6 +26,7 @@ use crate::pool::extension::{settle_lease, AttemptLease, LeaseOutcome, ReserveCo
 use crate::pool::sign_in::{clear_sign_in_failure, mark_sign_in_rejected, read_refresh_failure};
 use crate::providers::types::{AdapterError, CallExtras, RequestEdits};
 use crate::providers::ProviderId;
+use crate::proxy::dispatch::message_from_upstream_error_body;
 use crate::proxy::request_edits::parse_request_body_json;
 use crate::routing::facts::{candidate_facts_list, earliest_unusable_until};
 use crate::routing::feedback::{
@@ -340,6 +343,40 @@ async fn persist_edge_timeout_strike(cx: &AppState, candidate: &RoutingCandidate
     }
 }
 
+/// Bounds on reading a refused response for its reason, so an upstream that stalls or floods the
+/// body cannot hold up the next candidate.
+const REFUSAL_BODY_LIMIT: usize = 16 * 1024;
+const REFUSAL_BODY_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The first 200 characters of upstream's error message, from however much of the body arrived
+/// within the bounds: the start of an oversized block page still says what it is.
+async fn refusal_reason(body: Body) -> String {
+    let mut chunks = body.into_data_stream();
+    let mut read = Vec::new();
+    let _ = tokio::time::timeout(REFUSAL_BODY_TIMEOUT, async {
+        while read.len() < REFUSAL_BODY_LIMIT {
+            let Some(Ok(chunk)) = chunks.next().await else { break };
+            read.extend_from_slice(&chunk);
+        }
+    })
+    .await;
+    message_from_upstream_error_body(&String::from_utf8_lossy(&read), "no error text").chars().take(200).collect()
+}
+
+/// Why upstream answered `403`, to the server log (docs/logging.md § Allowed). The bench keeps
+/// only the status and the walk drops the response, so nothing else says whether the account was
+/// suspended, lost its subscription access or was blocked at the edge.
+async fn log_refusal(candidate: &RoutingCandidate, response: Response) {
+    let reason = refusal_reason(response.into_body()).await;
+    tracing::warn!(
+        account_id = %candidate.account.id,
+        provider = %candidate.provider,
+        model = %candidate.upstream_model,
+        reason,
+        "Upstream refused the account (403)"
+    );
+}
+
 /// Apply feedback and decide whether this pre-stream response must fail over.
 /// `status` and `headers` rather than the whole response: an `axum::Response` is not `Sync`,
 /// and this runs inside the eager transport's `Send` producer future.
@@ -585,7 +622,13 @@ pub async fn walk_candidates(cx: &AppState, opts: WalkOpts<'_>) -> WalkOutcome {
         if should_fail_over_for_response(cx, &candidate, status, response.headers()).await {
             // Benched / edge-timed-out / retried: this attempt produced nothing.
             settle_lease(lease.as_deref(), LeaseOutcome::Released).await;
-            drop(response);
+            // Builtins only: a custom endpoint's or a CLI's error text is its owner's, and may
+            // quote the request or its key.
+            if status == 403 && ProviderId::parse(&candidate.provider).is_some() {
+                log_refusal(&candidate, response).await;
+            } else {
+                drop(response);
+            }
             last_benched = Some(candidate);
             continue;
         }
@@ -603,5 +646,22 @@ pub async fn walk_candidates(cx: &AppState, opts: WalkOpts<'_>) -> WalkOutcome {
     WalkOutcome::Exhausted {
         tried: ordered.into_iter().take(idx).collect(),
         last_benched: if ran_out_of_candidates { last_benched } else { None },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::stream;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_reason_survives_an_oversized_or_stalled_body() {
+        let page = format!("<title>Attention Required</title>{}", "x".repeat(REFUSAL_BODY_LIMIT * 2));
+        assert!(refusal_reason(Body::from(page)).await.starts_with("<title>Attention Required</title>"));
+
+        let first = stream::iter([Ok::<_, std::io::Error>("blocked")]);
+        assert_eq!(refusal_reason(Body::from_stream(first.chain(stream::pending()))).await, "blocked");
+
+        assert_eq!(refusal_reason(Body::empty()).await, "no error text");
     }
 }

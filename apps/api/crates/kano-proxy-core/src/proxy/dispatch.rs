@@ -135,7 +135,7 @@ fn upstream_unavailable_response(body: &Value, until_ms: Option<i64>) -> Respons
 }
 
 /// Best-effort message extraction from an upstream error JSON body.
-fn message_from_upstream_error_body(text: &str, fallback: &str) -> String {
+pub(crate) fn message_from_upstream_error_body(text: &str, fallback: &str) -> String {
     if let Ok(value) = serde_json::from_str::<Value>(text) {
         if let Some(message) = value.get("error").and_then(|e| e.get("message")).and_then(Value::as_str) {
             if !message.is_empty() {
