@@ -23,7 +23,7 @@ pub struct GoogleLogin {
 }
 
 /// `application/x-www-form-urlencoded` pairs, for a query string or a token-exchange body.
-pub(super) fn form(pairs: &[(&str, &str)]) -> String {
+pub(crate) fn form(pairs: &[(&str, &str)]) -> String {
     let mut ser = url::form_urlencoded::Serializer::new(String::new());
     for (k, v) in pairs {
         ser.append_pair(k, v);

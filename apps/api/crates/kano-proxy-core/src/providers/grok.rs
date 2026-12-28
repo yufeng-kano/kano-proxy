@@ -100,7 +100,7 @@ fn affinity_from_headers(headers: &HeaderMap) -> AffinityIds {
 }
 
 /// Config values are already trimmed and never empty (`config::opt`).
-fn client_id(cx: &AppState) -> String {
+pub(crate) fn client_id(cx: &AppState) -> String {
     cx.config().grok_oauth_client_id.clone().unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string())
 }
 

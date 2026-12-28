@@ -25,10 +25,10 @@ kano-proxy/
             upstream/    # outbound HTTP transport (stubbed in tests)
             db/          # pool, migration runner, one query module per table or table family
             crypto/      # credential encryption, key hashing, session signing
-            auth/        # sessions, Google OIDC, the usage notice, API keys, provider OAuth
+            auth/        # sessions, Google OIDC, the usage notice, API keys
             routes/      # every HTTP surface: the LLM bases, the admin API, /cli/v1
             proxy/       # protocol conversion, SSE handling, dispatch and the candidate walk
-            providers/   # claude-code, codex, grok, antigravity, opencode-go, the two BYO adapters and the CLI tunnel adapter
+            providers/   # claude-code, codex, grok, antigravity, opencode-go, the two BYO adapters and the CLI tunnel adapter; login/ has one sign-in flow per builtin provider
             routing/     # candidates -> facts -> strategy -> feedback: who to try, in what order
             pool/        # acquire, bench, sign-in state, credential persistence, the pool-extension contract
             tunnel/      # the in-process registry and WebSocket half of the CLI tunnel
@@ -90,8 +90,8 @@ Every app owns its own manifest, lockfile and build, and nothing language-specif
 
 ## Boundaries
 
-- `routes/*` — HTTP only, thin.
-- `providers/*` — upstream transport + usage + OAuth specifics. The two custom-endpoint adapters are built fresh per request from a `custom_providers` row — never added to the static builtin registry.
+- `routes/*` — HTTP only, thin. `routes/providers/` is the Providers page: `accounts.rs` the list with its usage and status dot, `login.rs` what every sign-in shares (the pending row, the reconnect guard, the encrypted account), `mod.rs` the writes to one account or pool.
+- `providers/*` — upstream transport + usage + OAuth specifics. `providers/login/*` starts and completes a sign-in against the provider and returns the account to bind; it never touches the database. A client id or token URL that a sign-in and a refresh both use is defined once, in the adapter. The two custom-endpoint adapters are built fresh per request from a `custom_providers` row — never added to the static builtin registry.
 - `proxy/*` — format conversion and streaming. `dispatch_walk` is the **only** candidate loop: it plans, acquires, fetches (first-byte timeout, one 529 retry), asks `routing/feedback` whether to fail over, cancels superseded upstream bodies, and returns a `WalkOutcome` (`NoAccount` / `Unavailable` / `Exhausted` / `FetchError` / `Cancelled` / `Response`) — it never decides who to try and never touches the client response. `dispatch` holds the two transports that turn an outcome into a client response: eager (walk runs inside the already-committed SSE stream, failures become terminal frames, one log row on close) and non-stream (walk runs first, HTTP status mirrors the outcome, `Retry-After` recomputed on exhaustion). Everything protocol-specific — SSE error/stall frames, JSON error envelopes, error-type extraction, usage sniffer/parser — lives behind the `Wire` interface (`wire_openai`, `wire_anthropic`); transports never branch on protocol. Audio transcriptions and the Anthropic→OpenAI conversion path are separate modules that reuse the walk, not copies of it. `safeguard` (auto mode's proxy-side classifier) and `advisor` (the advisor tool off `claude-code`: request rewrite, consultation, continuation) wrap the `/anthropic/v1/messages` route and call back into it for every upstream request they make, so routing, failover and logging stay the route's.
 - `routing/*` — the single owner of account/target selection (docs/providers.md § Routing module): expand → flat candidate list, usability facts, ordering strategy, outcome penalties. Used identically by a group alias and a direct `provider/model` call.
 - `pool/*` — bench, sign-in state (`sign_in.rs`) and credential persistence; provider-agnostic. `extension.rs` holds the **optional** `PoolExtension` contract a composing binary may pass to `AppStateBuilder::pool_extension` ([extensions.md](./extensions.md) § Pool extension) — the types plus the helpers every core reader shares (lease settlement, the shared custom-endpoint lookup, the borrower header filter); the core reaches the extension only through `AppState`, never as a module-level registry. With no pool extension, nothing is ever lent.
