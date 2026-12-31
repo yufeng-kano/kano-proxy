@@ -102,13 +102,13 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
 
-  if (!res.ok) throw failure(res.status, data)
+  if (!res.ok) throw failure(path, res.status, data)
 
   return data as T
 }
 
-/** The error a refused call throws, from its status and parsed body. */
-function failure(status: number, data: unknown): ApiError {
+/** The error a refused call throws, from its path, status and parsed body. */
+function failure(path: string, status: number, data: unknown): ApiError {
   const msg =
     typeof data === "object" &&
     data !== null &&
@@ -122,6 +122,13 @@ function failure(status: number, data: unknown): ApiError {
   if (status === 403 && msg === "notice_required" && window.location.pathname !== "/notice") {
     const here = window.location.pathname + window.location.search
     window.location.assign(`/notice?redirect=${encodeURIComponent(here)}`)
+  }
+  // The session ended while the app was open: no call can succeed until the user signs in
+  // again (docs/auth.md § Admin UI). `me` is how the app asks whether there is a
+  // session at all, so its 401 is an answer the router acts on, not a session that ended.
+  if (status === 401 && path !== "/api/auth/me" && window.location.pathname !== "/login") {
+    const here = window.location.pathname + window.location.search
+    window.location.assign(`/login?redirect=${encodeURIComponent(here)}`)
   }
   return new ApiError(status, msg, data)
 }
@@ -644,7 +651,7 @@ export async function downloadLogsExport(
     } catch {
       /* a non-JSON refusal keeps the status line */
     }
-    throw failure(res.status, data)
+    throw failure("/api/logs/export", res.status, data)
   }
   // Held whole before saving: a page cannot hand a stream to the downloads
   // folder without the File System Access API, which Safari and Firefox lack.
