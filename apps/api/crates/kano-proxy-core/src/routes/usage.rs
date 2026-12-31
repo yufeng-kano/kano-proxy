@@ -894,6 +894,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_user_with_no_requests_gets_an_empty_summary() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let state = test_state(pool, offline());
+        let (_, cookie) = signed_in(&state, "empty@example.com").await;
+        let response =
+            get(&state, &cookie, "/api/usage/summary?from=2026-08-15T00:00:00.000Z&to=2026-08-15T23:59:59.999Z&grain=hour").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = body_json(response).await;
+        assert_eq!(
+            json["totals"],
+            json!({ "requests": 0, "errors": 0, "avg_latency_ms": null, "cost": null, "cost_known_requests": 0 })
+        );
+        assert_eq!(json["models"], json!([]));
+        assert_eq!(json["series"], json!([]));
+    }
+
+    #[tokio::test]
     async fn from_to_grain_and_offset_are_validated() {
         let Some(pool) = test_pool().await else { return skip_without_db() };
         let state = test_state(pool, offline());

@@ -340,8 +340,9 @@ function coverageNote(row: ModelUsageRow): string | null {
       </template>
     </PageHeader>
 
-    <!-- Non-blocking: whatever was cached stays on screen underneath, and the
-         banner offers the one control that can fix it. -->
+    <!-- Non-blocking: whatever was loaded stays on screen underneath, and the
+         banner offers the one control that can fix it. With nothing loaded the
+         banner stands alone: zeros would claim a quiet range nobody measured. -->
     <div v-if="error" class="page-alert">
       <Banner tone="warn">
         {{ t("overview.error.load") }}
@@ -363,7 +364,7 @@ function coverageNote(row: ModelUsageRow): string | null {
       </EmptyState>
     </AppCard>
 
-    <div v-else class="region">
+    <div v-else-if="summary || !error" class="region">
       <!-- The container the cards size against: the content region's width,
            not the viewport's — the sidebar collapsing changes one, not the
            other. -->
