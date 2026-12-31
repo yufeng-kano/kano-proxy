@@ -102,15 +102,12 @@ pub fn logout_cookie(secure: bool) -> String {
 }
 
 /// The signed-in user whatever their usage-notice state. The first extractor in a request
-/// loads the session and leaves it in the extensions; any later one reads it from there. A
-/// session that could not be read is refused with a 500.
-async fn signed_in_user(parts: &mut Parts, state: &AppState) -> Result<Option<SessionUser>, Response> {
+/// loads the session and leaves it in the extensions; any later one reads it from there.
+async fn signed_in_user(parts: &mut Parts, state: &AppState) -> Result<Option<SessionUser>, sqlx::Error> {
     if let Some(found) = parts.extensions.get::<SessionUser>() {
         return Ok(Some(found.clone()));
     }
-    let loaded = load_session_user(state, cookie_header(parts))
-        .await
-        .map_err(|_| internal_error())?;
+    let loaded = load_session_user(state, cookie_header(parts)).await?;
     if let Some(found) = &loaded {
         parts.extensions.insert(found.clone());
     }
@@ -124,7 +121,7 @@ impl FromRequestParts<AppState> for SessionUser {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
-        let found = signed_in_user(parts, state).await?.ok_or_else(unauthorized_response)?;
+        let found = signed_in_user(parts, state).await.map_err(|_| internal_error())?.ok_or_else(unauthorized_response)?;
         if !state.notice().accepted_by(&found.user) {
             return Err(notice_required_response());
         }
@@ -141,7 +138,7 @@ impl FromRequestParts<AppState> for UngatedSessionUser {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
-        signed_in_user(parts, state).await?.map(UngatedSessionUser).ok_or_else(unauthorized_response)
+        signed_in_user(parts, state).await.map_err(|_| internal_error())?.map(UngatedSessionUser).ok_or_else(unauthorized_response)
     }
 }
 
@@ -154,7 +151,7 @@ impl FromRequestParts<AppState> for MaybeSessionUser {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
-        Ok(MaybeSessionUser(signed_in_user(parts, state).await?))
+        Ok(MaybeSessionUser(signed_in_user(parts, state).await.map_err(|_| internal_error())?))
     }
 }
 
