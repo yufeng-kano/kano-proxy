@@ -6,6 +6,7 @@
 - Flow: Authorization Code + PKCE.
 - Session: HTTP-only cookie (`kano-proxy_session`), HMAC-signed with `SESSION_SECRET`. The `Secure` attribute is set whenever the request that issued it was HTTPS — `create_session(state, user_id, secure)` and `logout_cookie(secure)` take an explicit flag; the callback and logout routes derive it with `is_secure_request` (the request's own scheme, or `x-forwarded-proto` behind a reverse proxy) — so local HTTP dev still gets a working cookie while production (always HTTPS) gets `Secure`.
 - Cookie signature verification (`load_session_user` → `crypto::session::verified_session_id`) uses a constant-time comparison (`crypto::timing_safe_equal`), so response timing cannot be used to guess the HMAC byte-by-byte.
+- **A session that ends while the web app is open.** Any API call except `GET /api/auth/me` that answers `401` loads `/login?redirect=<current path>` in place of the current page, so signing in again returns to it. A page never shows the `401` as a failed load. `/login` opened while signed in forwards to its `?redirect=`, or to Overview. A session the server could not read (a database error) answers `500`, never `401`, so a brief fault does not take a signed-in user off an open page. During the first load, a `me` that fails still lands on `/login`, with the error shown.
 - CSRF: state param on OAuth; same-site cookies for mutating `/api/*`.
 
 ### Config placeholders (never commit real values)

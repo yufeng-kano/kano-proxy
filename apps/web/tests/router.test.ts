@@ -128,3 +128,9 @@ it("sends a signed-out visitor on /notice through sign-in", async () => {
   session.signedIn = false
   expect((await boot({}, "/notice")).currentRoute.value.fullPath).toBe("/login?redirect=/notice")
 })
+
+it("sends a signed-in visitor on /login to the page it was opened for", async () => {
+  expect((await boot({}, "/login?redirect=%2Fteam%3Fa%3D1")).currentRoute.value.fullPath).toBe("/team?a=1")
+  expect((await boot({}, "/login")).currentRoute.value.path).toBe("/overview")
+  expect((await boot({}, "/login?redirect=%2Flogin")).currentRoute.value.path).toBe("/overview")
+})

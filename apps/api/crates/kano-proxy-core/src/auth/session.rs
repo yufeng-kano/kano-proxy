@@ -14,6 +14,7 @@ use crate::auth::notice::notice_required_response;
 use crate::crypto::session::{clear_session_cookie, session_cookie, unverified_session_id, verified_session_id};
 use crate::db::sessions;
 use crate::db::users::UserRow;
+use crate::http::errors::internal_error;
 use crate::AppState;
 
 /// The signed-in admin, loaded once per request by the session extractors and kept in the
@@ -49,15 +50,26 @@ pub fn is_secure_request(parts: &Parts) -> bool {
 
 /// Verifies the cookie signature, then reads the session row with its user and checks the
 /// expiry. An expired session is deleted on the way out so a stale cookie stops costing a read.
-pub async fn load_session_user(state: &AppState, cookie: Option<&str>) -> Option<SessionUser> {
-    let secret = state.config().session_secret.as_deref()?;
-    let session_id = verified_session_id(secret, cookie?)?;
-    let (user, expires_at) = sessions::get_session_user(state.pool(), &session_id).await.ok().flatten()?;
+/// A failed read is an error, not "no session": the web app leaves the page for sign-in on a
+/// 401, and a database hiccup must not do that to a signed-in user.
+pub async fn load_session_user(state: &AppState, cookie: Option<&str>) -> Result<Option<SessionUser>, sqlx::Error> {
+    let Some(session_id) = state
+        .config()
+        .session_secret
+        .as_deref()
+        .zip(cookie)
+        .and_then(|(secret, cookie)| verified_session_id(secret, cookie))
+    else {
+        return Ok(None);
+    };
+    let Some((user, expires_at)) = sessions::get_session_user(state.pool(), &session_id).await? else {
+        return Ok(None);
+    };
     if crate::db::accounts::parse_iso_ms(&expires_at).is_none_or(|at| at < state.now_ms()) {
         let _ = sessions::delete_session(state.pool(), &session_id).await;
-        return None;
+        return Ok(None);
     }
-    Some(SessionUser { user })
+    Ok(Some(SessionUser { user }))
 }
 
 /// Issues a session row and its `Set-Cookie` value. Fails when `SESSION_SECRET` is unset —
@@ -91,13 +103,15 @@ pub fn logout_cookie(secure: bool) -> String {
 
 /// The signed-in user whatever their usage-notice state. The first extractor in a request
 /// loads the session and leaves it in the extensions; any later one reads it from there.
-async fn signed_in_user(parts: &mut Parts, state: &AppState) -> Option<SessionUser> {
+async fn signed_in_user(parts: &mut Parts, state: &AppState) -> Result<Option<SessionUser>, sqlx::Error> {
     if let Some(found) = parts.extensions.get::<SessionUser>() {
-        return Some(found.clone());
+        return Ok(Some(found.clone()));
     }
     let loaded = load_session_user(state, cookie_header(parts)).await?;
-    parts.extensions.insert(loaded.clone());
-    Some(loaded)
+    if let Some(found) = &loaded {
+        parts.extensions.insert(found.clone());
+    }
+    Ok(loaded)
 }
 
 /// Extractor for a route that requires a signed-in admin who accepted the current usage notice
@@ -107,7 +121,7 @@ impl FromRequestParts<AppState> for SessionUser {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
-        let found = signed_in_user(parts, state).await.ok_or_else(unauthorized_response)?;
+        let found = signed_in_user(parts, state).await.map_err(|_| internal_error())?.ok_or_else(unauthorized_response)?;
         if !state.notice().accepted_by(&found.user) {
             return Err(notice_required_response());
         }
@@ -124,20 +138,20 @@ impl FromRequestParts<AppState> for UngatedSessionUser {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
-        signed_in_user(parts, state).await.map(UngatedSessionUser).ok_or_else(unauthorized_response)
+        signed_in_user(parts, state).await.map_err(|_| internal_error())?.map(UngatedSessionUser).ok_or_else(unauthorized_response)
     }
 }
 
-/// Extractor that never rejects — for surfaces that render differently when signed in
-/// (`GET /api/auth/me`). Ungated: `me` is where the SPA learns the notice is due.
+/// Extractor that admits a signed-out request — for surfaces that render differently when signed
+/// in (`GET /api/auth/me`). It rejects only when the session could not be read. Ungated: `me` is where the SPA learns the notice is due.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaybeSessionUser(pub Option<SessionUser>);
 
 impl FromRequestParts<AppState> for MaybeSessionUser {
-    type Rejection = std::convert::Infallible;
+    type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
-        Ok(MaybeSessionUser(signed_in_user(parts, state).await))
+        Ok(MaybeSessionUser(signed_in_user(parts, state).await.map_err(|_| internal_error())?))
     }
 }
 
@@ -188,19 +202,19 @@ mod tests {
         assert!(create_session(&state, &user.id, true).await.unwrap().1.ends_with("; Secure"));
 
         let header = cookie.split(';').next().unwrap().to_string();
-        let loaded = load_session_user(&state, Some(&header)).await.unwrap();
+        let loaded = load_session_user(&state, Some(&header)).await.unwrap().unwrap();
         assert_eq!(loaded.user.id, user.id);
 
         // A tampered signature, a foreign secret, no signature and no cookie are all "no session".
         let tampered = format!("{header}0");
-        assert!(load_session_user(&state, Some(&tampered)).await.is_none());
+        assert!(load_session_user(&state, Some(&tampered)).await.unwrap().is_none());
         let foreign = crate::crypto::session::session_cookie("not-this-deploys-secret", &id, false);
-        assert!(load_session_user(&state, foreign.split(';').next()).await.is_none());
-        assert!(load_session_user(&state, Some(&format!("{COOKIE_NAME}={id}"))).await.is_none());
-        assert!(load_session_user(&state, None).await.is_none());
+        assert!(load_session_user(&state, foreign.split(';').next()).await.unwrap().is_none());
+        assert!(load_session_user(&state, Some(&format!("{COOKIE_NAME}={id}"))).await.unwrap().is_none());
+        assert!(load_session_user(&state, None).await.unwrap().is_none());
 
         destroy_session(&state, &id).await.unwrap();
-        assert!(load_session_user(&state, Some(&header)).await.is_none(), "a destroyed session is gone");
+        assert!(load_session_user(&state, Some(&header)).await.unwrap().is_none(), "a destroyed session is gone");
     }
 
     #[tokio::test]
@@ -216,7 +230,21 @@ mod tests {
             .await
             .unwrap();
         let header = cookie.split(';').next().unwrap().to_string();
-        assert!(load_session_user(&state, Some(&header)).await.is_none());
+        assert!(load_session_user(&state, Some(&header)).await.unwrap().is_none());
         assert!(crate::db::sessions::get_session(state.pool(), &id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_session_that_cannot_be_read_is_an_error_not_a_sign_out() {
+        let Some(pool) = test_pool().await else { return skip_without_db() };
+        let state = test_state(pool, MockTransport::new());
+        let user = insert_user(state.pool(), "dberror@example.com").await;
+        let (_, cookie) = create_session(&state, &user.id, false).await.unwrap();
+        let mut parts = parts_with(cookie.split(';').next());
+        state.pool().close().await;
+        let refusal = SessionUser::from_request_parts(&mut parts, &state).await.unwrap_err();
+        assert_eq!(refusal.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let refusal = MaybeSessionUser::from_request_parts(&mut parts, &state).await.unwrap_err();
+        assert_eq!(refusal.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

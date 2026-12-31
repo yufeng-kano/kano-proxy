@@ -153,7 +153,10 @@ export function createAppRouter(extraRoutes: RouteRecordRaw[] = [], options: Rou
 
     if (to.meta.public) {
       if (isAuthenticated.value && to.name === "login") {
-        return { name: "overview" }
+        // Signed in again elsewhere since this page was sent here: go where it was going.
+        const target = typeof to.query.redirect === "string" && to.query.redirect.startsWith("/") ? to.query.redirect : "/overview"
+        // A redirect back onto /login would loop.
+        return router.resolve(target).name === "login" ? { name: "overview" } : target
       }
       return true
     }

@@ -16,20 +16,25 @@ use super::errors::api_error;
 
 /// Loads the session (from the request extensions when a middleware already did, otherwise
 /// from the cookie) and puts it back into the extensions for the handler's extractor.
-pub async fn resolve_session(state: &AppState, req: &mut Request) -> Option<SessionUser> {
+pub async fn resolve_session(state: &AppState, req: &mut Request) -> Result<Option<SessionUser>, sqlx::Error> {
     if let Some(found) = req.extensions().get::<SessionUser>() {
-        return Some(found.clone());
+        return Ok(Some(found.clone()));
     }
     let cookie = req.headers().get(header::COOKIE).and_then(|v| v.to_str().ok()).map(str::to_string);
     let user = load_session_user(state, cookie.as_deref()).await?;
-    req.extensions_mut().insert(user.clone());
-    Some(user)
+    if let Some(found) = &user {
+        req.extensions_mut().insert(found.clone());
+    }
+    Ok(user)
 }
 
 /// `None` admits the request. `Some(response)` is the refusal, already `no-store`.
 pub async fn check(state: &AppState, req: &mut Request, unauthorized: &str) -> Option<Response> {
-    let Some(session) = resolve_session(state, req).await else {
-        return Some(api_error(StatusCode::UNAUTHORIZED, unauthorized));
+    let session = match resolve_session(state, req).await {
+        Ok(Some(session)) => session,
+        Ok(None) => return Some(api_error(StatusCode::UNAUTHORIZED, unauthorized)),
+        // Not a 401: the web app leaves the page for sign-in on one.
+        Err(_) => return Some(api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error")),
     };
     // The body the SPA keys on to open the notice page, as the core answers it.
     if !state.notice().accepted_by(&session.user) {
