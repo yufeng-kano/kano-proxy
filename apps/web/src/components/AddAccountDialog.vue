@@ -49,6 +49,8 @@ const loginId = ref<string | null>(null)
 const authUrl = ref<string | null>(null)
 const userCode = ref<string | null>(null)
 const verificationUri = ref<string | null>(null)
+let signInTab: Window | null = null
+const tabOpened = ref(false)
 const pasteCode = ref("")
 const importToken = ref("")
 const importRefresh = ref("")
@@ -87,7 +89,22 @@ function clearPoll() {
   }
 }
 
-onUnmounted(clearPoll)
+onUnmounted(() => {
+  clearPoll()
+  signInTab?.close()
+})
+
+/**
+ * One tab per sign-in: opening the page again replaces the tab, and closing
+ * the dialog closes it. `noopener` would return null for an opened tab too, so
+ * it could be neither closed nor told from a blocked one. A provider page with
+ * `Cross-Origin-Opener-Policy` (claude.ai) cuts the handle, and its tab stays.
+ */
+function openSignInPage(url: string) {
+  signInTab?.close()
+  signInTab = window.open(url, "_blank")
+  tabOpened.value = signInTab !== null
+}
 
 function startPoll(intervalMs: number) {
   clearPoll()
@@ -120,16 +137,14 @@ async function beginOAuth() {
     if (PASTE_PROVIDERS.has(props.provider)) {
       step.value = "paste"
       authUrl.value = res.authorization_url ?? null
-      if (authUrl.value) window.open(authUrl.value, "_blank", "noopener")
+      if (authUrl.value) openSignInPage(authUrl.value)
     } else {
       // Every device flow is the same, start to finish: show a code, open the
       // verification page, poll the same endpoint until approval.
       step.value = "device"
       userCode.value = res.user_code ?? null
       verificationUri.value = res.verification_uri_complete || res.verification_uri || null
-      if (verificationUri.value) {
-        window.open(verificationUri.value, "_blank", "noopener")
-      }
+      if (verificationUri.value) openSignInPage(verificationUri.value)
       startPoll(Math.max(3, res.interval ?? 5) * 1000)
     }
   } catch (e) {
@@ -254,8 +269,13 @@ function backToStart() {
           <li v-for="(instruction, i) in pasteSteps" :key="i">{{ instruction }}</li>
         </ol>
 
-        <AppButton v-if="authUrl" :href="authUrl">
-          {{ t("addAccount.openAuth") }}
+        <AppButton
+          v-if="authUrl"
+          :href="authUrl"
+          :variant="tabOpened ? 'ghost' : 'secondary'"
+          @click.exact.prevent="openSignInPage(authUrl)"
+        >
+          {{ t(tabOpened ? "addAccount.reopenAuth" : "addAccount.openAuth") }}
         </AppButton>
 
         <FormField v-slot="field" :label="pasteLabel">
@@ -273,8 +293,13 @@ function backToStart() {
       <template v-else-if="step === 'device'">
         <p class="lede">{{ t("addAccount.device.intro") }}</p>
         <p v-if="userCode" class="code mono">{{ userCode }}</p>
-        <AppButton v-if="verificationUri" :href="verificationUri">
-          {{ t("addAccount.openAuth") }}
+        <AppButton
+          v-if="verificationUri"
+          :href="verificationUri"
+          :variant="tabOpened ? 'ghost' : 'secondary'"
+          @click.exact.prevent="openSignInPage(verificationUri)"
+        >
+          {{ t(tabOpened ? "addAccount.reopenAuth" : "addAccount.openAuth") }}
         </AppButton>
         <!-- Polite, not assertive: this repeats on every poll tick, and an
              alert would re-announce "still waiting" every few seconds. -->

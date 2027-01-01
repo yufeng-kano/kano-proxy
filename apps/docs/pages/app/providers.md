@@ -140,7 +140,7 @@ Disable a vendor's default injected system prompt alongside cache settings:
 ### Connect a subscription account
 
 1. Choose the plus button (**Add account**) in the provider's card. The dialog opens with a short warning: using a subscription account outside the provider's own app may break its terms. Its **Risks and terms** link opens [Risks and terms](/guide/risks).
-2. Choose **Continue**. The provider's own sign-in page opens in a new tab. If your browser blocked it, choose **Open sign-in page**.
+2. Choose **Continue**. The provider's own sign-in page opens in a new tab. If your browser blocked it, choose **Open sign-in page**. Finishing or closing the dialog closes that tab too. Claude Code's page does not allow this, so close it yourself.
 3. Finish the sign-in the way the dialog describes for that provider:
    - **Claude Code.** Approve access, copy the authorization code you are given, paste it into the dialog, then choose **Finish**.
    - **Codex**, **Grok** and **OpenCode Go.** Enter the code the dialog shows on the page that opened, then approve. The dialog notices on its own after a few seconds; **I've approved it** checks right away.
