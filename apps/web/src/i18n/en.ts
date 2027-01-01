@@ -378,6 +378,7 @@ export const en = {
   "addAccount.manual": "Enter tokens manually",
   "addAccount.reconnect.title": "Sign in again as {name}",
   "addAccount.openAuth": "Open sign-in page",
+  "addAccount.reopenAuth": "Open sign-in page again",
   "addAccount.claude.step1": "Approve access on the page that opened.",
   "addAccount.claude.step2": "Copy the code you're given and paste it below.",
   "addAccount.claude.label": "Authorization code",
